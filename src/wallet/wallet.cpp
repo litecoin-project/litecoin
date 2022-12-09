@@ -703,8 +703,7 @@ bool CWallet::HasWalletSpend(const CWalletTx& wtx) const
 {
     AssertLockHeld(cs_wallet);
     for (const AnyOutputID& output_id : wtx.GetOutputIDs()) {
-        auto iter = mapTxSpends.find(output_id);
-        if (iter != mapTxSpends.end()) {
+        if (IsSpent(output_id)) {
             return true;
         }
     }
