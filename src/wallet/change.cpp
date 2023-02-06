@@ -12,7 +12,26 @@
 
 namespace wallet {
 
-ChangeBuilder ChangeBuilder::New(const CWallet& wallet, const CCoinControl& coin_control, const CRecipients& recipients, const std::optional<int>& change_position)
+util::Result<CTxDestination> ChangeReservations::Get(OutputType type)
+{
+    auto& reservation = type == OutputType::MWEB ? m_mweb : m_ltc;
+    if (!reservation) {
+        reservation.emplace(&m_wallet, type);
+    }
+    return reservation->GetReservedDestination(/*internal=*/true);
+}
+
+void ChangeReservations::Keep(const ChangePosition& position)
+{
+    if ((position.IsLTC() || position.IsPegout()) && m_ltc) {
+        m_ltc->KeepDestination();
+    } else if (position.IsMWEB() && m_mweb && m_wallet.IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        // Legacy wallets use a fixed MWEB change address outside the keypool.
+        m_mweb->KeepDestination();
+    }
+}
+
+ChangeBuilder ChangeBuilder::New(const CWallet& wallet, const CCoinControl& coin_control, const CRecipients& recipients, const std::optional<int>& change_position, ChangeReservations& reservations)
 {
     ChangeBuilder change_builder;
 
@@ -35,8 +54,7 @@ ChangeBuilder ChangeBuilder::New(const CWallet& wallet, const CCoinControl& coin
         CTxDestination dest;
     
         const OutputType change_type = wallet.TransactionChangeType(coin_control.m_change_type ? *coin_control.m_change_type : wallet.m_default_change_type, recipients.All());
-        change_builder.reserve_dest = std::make_shared<ReserveDestination>(&wallet, change_type);
-        auto op_dest = change_builder.reserve_dest->GetReservedDestination(true);
+        auto op_dest = reservations.Get(change_type);
         if (!op_dest) {
             change_builder.error = _("Transaction needs a change address, but we can't generate it.") + Untranslated(" ") + util::ErrorString(op_dest);
         } else {

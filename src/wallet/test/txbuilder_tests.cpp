@@ -1979,6 +1979,42 @@ BOOST_AUTO_TEST_CASE(MWEBChangeReservationsFollowBuildOutcome)
     BOOST_CHECK_EQUAL(WITH_LOCK(internal->cs_desc_man, return internal->GetWalletDescriptor().next_index), initial_index + 1);
 }
 
+// Comparing signed peg-ins must use one MWEB change key and return the unused transparent key.
+BOOST_AUTO_TEST_CASE(MWEBChangeWithPartialSpendAvoidance)
+{
+    LOCK(m_wallet.cs_wallet);
+    auto* mweb = dynamic_cast<DescriptorScriptPubKeyMan*>(m_wallet.GetScriptPubKeyMan(OutputType::MWEB, true));
+    auto* ltc = dynamic_cast<DescriptorScriptPubKeyMan*>(m_wallet.GetScriptPubKeyMan(OutputType::BECH32, true));
+    BOOST_REQUIRE(mweb && ltc);
+
+    // Reserve and return the next address so the descriptor has advanced past the reserved MWEB indices.
+    ReserveDestination reservation(&m_wallet, OutputType::MWEB);
+    const auto expected = reservation.GetReservedDestination(/*internal=*/true);
+    BOOST_REQUIRE(expected);
+    reservation.ReturnDestination();
+    const auto mweb_index = WITH_LOCK(mweb->cs_desc_man, return mweb->GetWalletDescriptor().next_index);
+    const auto ltc_index = WITH_LOCK(ltc->cs_desc_man, return ltc->GetWalletDescriptor().next_index);
+
+    CCoinControl control;
+    control.Select(SmallestCoin(AvailableLTCCoins()).GetID());
+    control.m_change_type = OutputType::BECH32;
+    control.m_avoid_partial_spends = false;
+    auto result = CreateTransaction(m_wallet, {{StealthAddress::Random(), COIN, false}}, -1, control, std::nullopt, std::nullopt, /*sign=*/true);
+    BOOST_REQUIRE(result);
+    BOOST_REQUIRE(result->change_pos.IsMWEB());
+    const auto& change_id = result->change_pos.ToMWEB().hash;
+    BOOST_REQUIRE(change_id);
+    const auto& outputs = result->tx.mweb_tx.outputs;
+    const auto change = std::find_if(outputs.begin(), outputs.end(), [&](const mw::MutableOutput& output) {
+        return output.CalcOutputID() == change_id;
+    });
+    BOOST_REQUIRE(change != outputs.end());
+    BOOST_REQUIRE(change->address);
+    BOOST_CHECK(GenericAddress(*change->address) == GenericAddress(*expected));
+    BOOST_CHECK_EQUAL(WITH_LOCK(mweb->cs_desc_man, return mweb->GetWalletDescriptor().next_index), mweb_index + 1);
+    BOOST_CHECK_EQUAL(WITH_LOCK(ltc->cs_desc_man, return ltc->GetWalletDescriptor().next_index), ltc_index);
+}
+
 // A wallet without an internal MWEB descriptor can make exact spends or use explicit change, but cannot invent automatic change.
 BOOST_AUTO_TEST_CASE(MWEBChangeRequiresInternalDescriptorOnlyWhenNeeded)
 {

@@ -979,7 +979,8 @@ util::Result<CreatedTransactionResult> CreateTransaction(
     LOCK(wallet.cs_wallet);
 
     const std::optional<int> opt_change_pos = (change_pos != -1) ? std::make_optional<int>(change_pos) : std::nullopt;
-    auto res = TxBuilder::New(wallet, coin_control, vecSend, opt_change_pos)->Build(nVersion, nLockTime, sign);
+    ChangeReservations reservations{wallet};
+    auto res = TxBuilder::New(wallet, coin_control, vecSend, opt_change_pos)->BuildCandidate(nVersion, nLockTime, sign, reservations);
     TRACE4(coin_selection, normal_create_tx_internal, wallet.GetName().c_str(), bool(res),
            res ? res->fee : 0, res ? res->change_pos : 0);
     if (!res) return res;
@@ -989,7 +990,7 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         TRACE1(coin_selection, attempting_aps_create_tx, wallet.GetName().c_str());
         CCoinControl tmp_cc = coin_control;
         tmp_cc.m_avoid_partial_spends = true;
-        auto txr_grouped = TxBuilder::New(wallet, tmp_cc, vecSend, opt_change_pos)->Build(nVersion, nLockTime, sign);
+        auto txr_grouped = TxBuilder::New(wallet, tmp_cc, vecSend, opt_change_pos)->BuildCandidate(nVersion, nLockTime, sign, reservations);
         // if fee of this alternative one is within the range of the max fee, we use this one
         const bool use_aps{txr_grouped.has_value() ? (txr_grouped->fee <= txr_ungrouped.fee + wallet.m_max_aps_fee) : false};
         TRACE5(coin_selection, aps_create_tx_internal, wallet.GetName().c_str(), use_aps, txr_grouped.has_value(),
@@ -997,9 +998,12 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         if (txr_grouped) {
             wallet.WalletLogPrintf("Fee non-grouped = %lld, grouped = %lld, using %s\n",
                 txr_ungrouped.fee, txr_grouped->fee, use_aps ? "grouped" : "non-grouped");
-            if (use_aps) return txr_grouped;
+            if (use_aps) {
+                res = std::move(txr_grouped);
+            }
         }
     }
+    reservations.Keep(res->change_pos);
     return res;
 }
 } // namespace wallet

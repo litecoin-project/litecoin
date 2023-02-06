@@ -20,6 +20,7 @@ class TxBuilder
     FastRandomContext m_rng_fast;
     CoinSelectionParams m_selection_params;
     CRecipients m_recipients;
+    const std::optional<int> m_change_position;
 
     // Mutable fields
     std::vector<AnyWalletUTXO> m_selected_coins;
@@ -33,9 +34,12 @@ public:
 
     util::Result<CreatedTransactionResult> Build(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
 
+    //! When comparing candidates the caller keeps the winning change reservation.
+    util::Result<CreatedTransactionResult> BuildCandidate(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign, ChangeReservations& reservations) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
+
 private:
-    TxBuilder(const CWallet& wallet, const CCoinControl& coin_control, std::vector<CRecipient> recipients, ChangeBuilder&& change)
-        : m_wallet(wallet), m_coin_control(coin_control), m_rng_fast{}, m_selection_params{m_rng_fast}, m_recipients(std::move(recipients)), m_tx(), m_change(std::move(change)) { }
+    TxBuilder(const CWallet& wallet, const CCoinControl& coin_control, std::vector<CRecipient> recipients, std::optional<int> change_position)
+        : m_wallet(wallet), m_coin_control(coin_control), m_rng_fast{}, m_selection_params{m_rng_fast}, m_recipients(std::move(recipients)), m_change_position(change_position) { }
     
     // Attempts to select inputs from the available coins provided.
     // 
@@ -48,8 +52,8 @@ private:
     CAmount CalcSelectionTarget(const TxType& tx_type) const;
 
     void AddInputs(const std::vector<AnyWalletUTXO>& shuffled_inputs);
-    std::optional<util::Error> AddOutputs(const SelectionResult& selection_result) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
-    std::optional<util::Error> AddChangeOutput(const SelectionResult& selection_result);
+    std::optional<util::Error> AddOutputs(const SelectionResult& selection_result, ChangeReservations& reservations) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
+    std::optional<util::Error> AddChangeOutput(const SelectionResult& selection_result, ChangeReservations& reservations);
     std::optional<util::Error> AddPeginOutput() EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     std::optional<util::Error> UpdatePeginOutput() EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     void GrowChangeBy(const CAmount growth_amount);

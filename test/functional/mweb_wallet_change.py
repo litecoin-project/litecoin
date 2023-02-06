@@ -38,6 +38,7 @@ class MWEBWalletChangeTest(LitecoinTestFramework):
         assert_equal(len(coins), 1)
         return coins[0]
 
+    # Comparing coin selections must consume exactly one automatic change address or none for explicit change.
     def spend(self, funder, signer, source, recipient, amount, custom_change=None):
         """Fund and sign a selected input, checking automatic change ownership and transaction accounting."""
         inputs = [{'mweb_out': source['mweb_out']}] if 'mweb_out' in source else [{'txid': source['txid'], 'vout': source['vout']}]
@@ -53,7 +54,7 @@ class MWEBWalletChangeTest(LitecoinTestFramework):
             assert signer.getaddressinfo(change_address)['ischange']
             assert change_address not in self.change_addresses
             self.change_addresses.add(change_address)
-            assert self.next_change_index(funder) > before
+            assert_equal(self.next_change_index(funder), before + 1)
         else:
             assert_equal(change_address, custom_change)
             assert_equal(self.next_change_index(funder), before)
