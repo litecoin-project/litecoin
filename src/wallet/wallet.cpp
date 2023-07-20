@@ -4865,7 +4865,7 @@ bool CWallet::ApplyMigrationData(MigrationData& data, bilingual_str& error)
             error = _("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.");
             return false;
         }
-        desc_spkm->WriteDescriptor(); // Throws if this fails. TopUp() ignores it, and then the keys would be lost.
+        desc_spkm->WriteDescriptor(); // Throws if this fails. Without the descriptor the keys would be lost.
         m_spk_managers[desc_spkm->GetID()] = std::move(desc_spkm);
     }
 

@@ -1409,9 +1409,9 @@ public:
     bool StartCursor() override { return true; }
     bool ReadAtCursor(CDataStream& ssKey, CDataStream& ssValue, bool& complete) override { return false; }
     void CloseCursor() override {}
-    bool TxnBegin() override { return false; }
-    bool TxnCommit() override { return false; }
-    bool TxnAbort() override { return false; }
+    bool TxnBegin() override { return m_pass; }
+    bool TxnCommit() override { return m_pass; }
+    bool TxnAbort() override { return m_pass; }
 };
 
 /** A dummy WalletDatabase that does nothing, only fails if needed.**/
@@ -1441,7 +1441,10 @@ enum class FaultPoint {
     WRITE_COIN,
     WRITE_TX,
     WRITE_MASTER_KEY,
+    WRITE_DESCRIPTOR,
+    WRITE_DESCRIPTOR_KEY,
     WRITE_DESCRIPTOR_CRYPTED_KEY,
+    WRITE_DESCRIPTOR_CACHE,
     ERASE_TX,
     ERASE_KEY,
     ERASE_DESCRIPTOR_KEY,
@@ -1467,6 +1470,7 @@ class FaultBatch : public DatabaseBatch
 {
     std::shared_ptr<FaultDatabaseState> m_state;
     std::optional<TestDatabaseRecords::const_iterator> m_cursor;
+    bool m_txn{false};
 
     TestDatabaseRecords& Records()
     {
@@ -1516,7 +1520,10 @@ class FaultBatch : public DatabaseBatch
             || (type == DBKeys::COIN && Fail(FaultPoint::WRITE_COIN))
             || (type == DBKeys::TX && Fail(FaultPoint::WRITE_TX))
             || (type == DBKeys::MASTER_KEY && Fail(FaultPoint::WRITE_MASTER_KEY))
-            || (type == DBKeys::WALLETDESCRIPTORCKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY))) {
+            || (type == DBKeys::WALLETDESCRIPTOR && Fail(FaultPoint::WRITE_DESCRIPTOR))
+            || (type == DBKeys::WALLETDESCRIPTORKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_KEY))
+            || (type == DBKeys::WALLETDESCRIPTORCKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY))
+            || (type == DBKeys::WALLETDESCRIPTORCACHE && Fail(FaultPoint::WRITE_DESCRIPTOR_CACHE))) {
             return false;
         }
 
@@ -1553,9 +1560,10 @@ class FaultBatch : public DatabaseBatch
 public:
     explicit FaultBatch(std::shared_ptr<FaultDatabaseState> state)
         : m_state(std::move(state)) { }
+    ~FaultBatch() override { Close(); }
 
     void Flush() override { }
-    void Close() override { }
+    void Close() override { if (m_txn) TxnAbort(); }
 
     bool StartCursor() override
     {
@@ -1590,6 +1598,7 @@ public:
         }
 
         m_state->transaction = m_state->records;
+        m_txn = true;
         return true;
     }
 
@@ -1601,6 +1610,7 @@ public:
 
         m_state->records = std::move(*m_state->transaction);
         m_state->transaction.reset();
+        m_txn = false;
         return true;
     }
 
@@ -1611,6 +1621,7 @@ public:
         }
 
         m_state->transaction.reset();
+        m_txn = false;
         return true;
     }
 };
@@ -2251,6 +2262,22 @@ BOOST_FIXTURE_TEST_CASE(ChangePassphraseWriteFailure, TestingSetup)
     BOOST_CHECK(wallet.IsLocked());
     BOOST_CHECK(!wallet.Unlock("old"));
     BOOST_CHECK(wallet.Unlock("new"));
+}
+
+// A wallet can't be loaded if it has a key without the descriptor, so both are saved or none.
+BOOST_FIXTURE_TEST_CASE(NewDescriptorIsSavedWithItsKey, TestingSetup)
+{
+    for (const FaultPoint fault : {FaultPoint::WRITE_DESCRIPTOR_KEY, FaultPoint::WRITE_DESCRIPTOR, FaultPoint::WRITE_DESCRIPTOR_CACHE, FaultPoint::COMMIT}) {
+        auto state = std::make_shared<FaultDatabaseState>();
+        CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        const TestDatabaseRecords empty = state->records;
+
+        state->fault = fault;
+        BOOST_CHECK_THROW(wallet.SetupDescriptorScriptPubKeyMans(), std::runtime_error);
+        BOOST_CHECK(state->records == empty);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
