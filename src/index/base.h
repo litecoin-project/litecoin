@@ -80,6 +80,9 @@ private:
     void ThreadSync();
 
     /// Write the current index state (eg. chain block locator and subclass-specific items) to disk.
+    /// Will skip the commit if the index's best block is ahead of the chainstate's last flushed
+    /// block. This avoids persisting state an unclean shutdown could not roll back from. A later
+    /// call commits when the chainstate has flushed far enough.
     ///
     /// Recommendations for error handling:
     /// If called on a successor of the previous committed best block in the index, the index can
