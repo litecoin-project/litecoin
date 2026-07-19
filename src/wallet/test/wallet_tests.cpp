@@ -1440,8 +1440,11 @@ enum class FaultPoint {
     WRITE_MINVERSION,
     WRITE_COIN,
     WRITE_TX,
+    WRITE_MASTER_KEY,
+    WRITE_DESCRIPTOR_CRYPTED_KEY,
     ERASE_TX,
     ERASE_KEY,
+    ERASE_DESCRIPTOR_KEY,
     ERASE_SCRUB,
     COMMIT,
     REWRITE,
@@ -1511,7 +1514,9 @@ class FaultBatch : public DatabaseBatch
         const std::string type = KeyType(key_bytes);
         if ((type == DBKeys::MINVERSION && Fail(FaultPoint::WRITE_MINVERSION))
             || (type == DBKeys::COIN && Fail(FaultPoint::WRITE_COIN))
-            || (type == DBKeys::TX && Fail(FaultPoint::WRITE_TX))) {
+            || (type == DBKeys::TX && Fail(FaultPoint::WRITE_TX))
+            || (type == DBKeys::MASTER_KEY && Fail(FaultPoint::WRITE_MASTER_KEY))
+            || (type == DBKeys::WALLETDESCRIPTORCKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY))) {
             return false;
         }
 
@@ -1530,6 +1535,7 @@ class FaultBatch : public DatabaseBatch
         const std::string type = KeyType(key_bytes);
         if ((type == DBKeys::TX && Fail(FaultPoint::ERASE_TX)) ||
             (type == DBKeys::KEY && Fail(FaultPoint::ERASE_KEY)) ||
+            (type == DBKeys::WALLETDESCRIPTORKEY && Fail(FaultPoint::ERASE_DESCRIPTOR_KEY)) ||
             (type == DBKeys::MWEB_SPEND_KEY_SCRUB && Fail(FaultPoint::ERASE_SCRUB))) {
             return false;
         }
@@ -2180,6 +2186,46 @@ BOOST_FIXTURE_TEST_CASE(EraseRecordsFailure, TestingSetup)
     BOOST_CHECK(!state->records.empty());
     BOOST_CHECK(batch.EraseRecords(DBKeys::LEGACY_TYPES));
     BOOST_CHECK(state->records.empty());
+}
+
+// If a write fails while the wallet is encrypted, the keys stay as they were.
+BOOST_FIXTURE_TEST_CASE(EncryptWalletWriteFailures, TestingSetup)
+{
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    const TestDatabaseRecords unencrypted = state->records;
+
+    // The encrypted keys would be worthless without the master key
+    state->fault = FaultPoint::WRITE_MASTER_KEY;
+    BOOST_CHECK(!wallet.EncryptWallet("passphrase"));
+    BOOST_CHECK(!wallet.IsCrypted());
+    BOOST_CHECK(state->records == unencrypted);
+
+    // Both the new encrypted key and the erased unencrypted one have to be written
+    const CKeyingMaterial master_key(WALLET_CRYPTO_KEY_SIZE, 1);
+    for (const FaultPoint fault : {FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY, FaultPoint::ERASE_DESCRIPTOR_KEY}) {
+        for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
+            WalletBatch batch{wallet.GetDatabase()};
+            BOOST_REQUIRE(batch.TxnBegin());
+            state->fault = fault;
+            BOOST_CHECK(!spk_man->Encrypt(master_key, &batch));
+            BOOST_REQUIRE(batch.TxnAbort());
+        }
+    }
+    BOOST_CHECK(state->records == unencrypted);
+
+    BOOST_CHECK(wallet.EncryptWallet("passphrase"));
+    BOOST_CHECK(wallet.IsCrypted());
+
+    CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
+    BOOST_CHECK(reopened.IsLocked());
+    BOOST_CHECK(reopened.Unlock("passphrase"));
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
