@@ -2228,6 +2228,31 @@ BOOST_FIXTURE_TEST_CASE(EncryptWalletWriteFailures, TestingSetup)
     BOOST_CHECK(reopened.Unlock("passphrase"));
 }
 
+// A new passphrase only counts once it's saved.
+BOOST_FIXTURE_TEST_CASE(ChangePassphraseWriteFailure, TestingSetup)
+{
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+    }
+    BOOST_REQUIRE(wallet.EncryptWallet("old"));
+
+    state->fault = FaultPoint::WRITE_MASTER_KEY;
+    BOOST_CHECK(!wallet.ChangeWalletPassphrase("old", "new"));
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK(!wallet.Unlock("new"));
+    BOOST_CHECK(wallet.Unlock("old"));
+    BOOST_CHECK(wallet.Lock());
+
+    BOOST_CHECK(wallet.ChangeWalletPassphrase("old", "new"));
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK(!wallet.Unlock("old"));
+    BOOST_CHECK(wallet.Unlock("new"));
+}
+
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
 {
     auto state = std::make_shared<FaultDatabaseState>();
