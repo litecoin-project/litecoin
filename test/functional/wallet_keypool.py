@@ -17,8 +17,34 @@ class KeyPoolTest(BitcoinTestFramework):
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
 
+    def test_refill_overflow(self):
+        # A refill to INT32_MAX only overflows the range end once a descriptor has advanced
+        # past index 0, because at next_index 0 the sum is exactly INT32_MAX. Advance every
+        # descriptor first so that the addition in TopUp is at least 1 + INT32_MAX.
+        self.nodes[0].createwallet(wallet_name="keypool_overflow")
+        wallet = self.nodes[0].get_wallet_rpc("keypool_overflow")
+        for address_type in ["legacy", "p2sh-segwit", "bech32", "bech32m", "mweb"]:
+            wallet.getnewaddress(address_type=address_type)
+            wallet.getrawchangeaddress(address_type=address_type)
+        descriptors_before = wallet.listdescriptors()["descriptors"]
+        assert all(desc["next_index"] > 0 for desc in descriptors_before)
+
+        # The refill cannot be satisfied, so it is reported as an error and the range is left
+        # as it was. Without the bound this addition is undefined behavior, detected by UBSan.
+        info_before = wallet.getwalletinfo()
+        assert_raises_rpc_error(-4, "Error refreshing keypool.", wallet.keypoolrefill, 2**31 - 1)
+        info_after = wallet.getwalletinfo()
+        assert_equal(info_after["keypoolsize"], info_before["keypoolsize"])
+        assert_equal(info_after["keypoolsize_hd_internal"], info_before["keypoolsize_hd_internal"])
+        assert_equal(wallet.listdescriptors()["descriptors"], descriptors_before)
+        wallet.unloadwallet()
+
     def run_test(self):
         nodes = self.nodes
+
+        if self.options.descriptors:
+            self.test_refill_overflow()
+
         addr_before_encrypting = nodes[0].getnewaddress()
         addr_before_encrypting_data = nodes[0].getaddressinfo(addr_before_encrypting)
         wallet_info_old = nodes[0].getwalletinfo()
