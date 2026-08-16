@@ -258,6 +258,13 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         self.test_importdesc({"desc": descsum_create(desc), "timestamp": "now", "range": [0, 1000001]},
                               success=False, error_code=-8, error_message='Range is too large')
 
+        # The wallet stores the descriptor range as int32_t and range_end is exclusive,
+        # so an inclusive endpoint of 2^31-1 has no representable end. It used to be
+        # truncated to a negative range_end, which aborted the node during keypool top up.
+        # Use an xpub: w1 rejects the xpriv above before the descriptor is added.
+        self.test_importdesc({"desc": descsum_create("wpkh(" + xpub + "/0/*)"), "timestamp": "now", "range": [2**31 - 1, 2**31 - 1]},
+                              success=False, error_code=-8, error_message='End of range is too high')
+
         self.log.info("Verify we can only extend descriptor's range")
         range_request = {"desc": descsum_create(desc), "timestamp": "now", "range": [5, 10], 'active': True}
         self.test_importdesc(range_request, wallet=wpriv, success=True)
@@ -666,6 +673,19 @@ class ImportDescriptorsTest(BitcoinTestFramework):
                               "timestamp": "now"},
                               success=True,
                               warnings=["Unknown output type, cannot set descriptor to active."])
+
+        self.log.info("A -keypool larger than the descriptor range is rejected on import")
+        # Without an explicit range the import falls back to -keypool, which is only
+        # bounded below. A value past the int32_t range_end used to be truncated to a
+        # negative range, aborting the node during keypool top up.
+        self.restart_node(1, extra_args=self.extra_args[1] + ["-keypool=3000000000"])
+        self.nodes[1].createwallet(wallet_name="keypool_bound", blank=True, descriptors=True)
+        wrpc = self.nodes[1].get_wallet_rpc("keypool_bound")
+        self.test_importdesc({"desc": descsum_create("wpkh(" + xpriv + "/0h/0h/*)"), "timestamp": "now"},
+                              success=False, error_code=-8, error_message='End of range is too high',
+                              warnings=['Range not given, using default keypool range'], wallet=wrpc)
+        # The node survived and no descriptor was added to the wallet.
+        assert_equal(wrpc.listdescriptors()['descriptors'], [])
 
 if __name__ == '__main__':
     ImportDescriptorsTest().main()
