@@ -50,6 +50,10 @@ CAmount OutputGetCredit(const CWallet& wallet, const CWalletTx& wtx, const AnyOu
     // The lock must be taken before GetValue: resolving a MWEB output's value
     // reads the wallet's coin map, which cs_wallet guards.
     LOCK(wallet.cs_wallet);
+    if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) {
+        return 0;
+    }
+
     CAmount amount = wallet.GetValue(wtx, output_id);
     if (!MoneyRange(amount))
         throw std::runtime_error(std::string(__func__) + ": value out of range");
@@ -131,6 +135,7 @@ bool OutputIsChange(const CWallet& wallet, const CWalletTx& wtx, const AnyOutput
 static CAmount OutputGetChange(const CWallet& wallet, const CWalletTx& wtx, const AnyOutputID& output_id) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
+    if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) return 0;
     const CAmount amount = wallet.GetValue(wtx, output_id);
     if (!MoneyRange(amount))
         throw std::runtime_error(std::string(__func__) + ": value out of range");
@@ -180,6 +185,11 @@ CAmount CachedTxGetCredit(const CWallet& wallet, const CWalletTx& wtx, const ism
     CAmount credit = 0;
     const isminefilter get_amount_filter{filter & ISMINE_ALL};
     if (get_amount_filter) {
+        // The owner of a contested MWEB output may change when another
+        // claimant's state changes, so its credit cannot be cached per tx.
+        if (wallet.HasContestedMWEBOutput(wtx)) {
+            return TxGetCredit(wallet, wtx, get_amount_filter);
+        }
         // GetBalance can assume transactions in mapWallet won't change
         credit += GetCachableAmount(wallet, wtx, CWalletTx::CREDIT, get_amount_filter);
     }
@@ -201,6 +211,13 @@ CAmount CachedTxGetDebit(const CWallet& wallet, const CWalletTx& wtx, const ismi
 
 CAmount CachedTxGetChange(const CWallet& wallet, const CWalletTx& wtx)
 {
+    if ((wtx.tx->HasMWEBTx() || wtx.GetMWEBReceivedOutputID())) {
+        const bool contested_mweb_output = WITH_LOCK(wallet.cs_wallet, return wallet.HasContestedMWEBOutput(wtx));
+        if (contested_mweb_output) {
+            return TxGetChange(wallet, wtx);
+        }
+    }
+
     if (wtx.fChangeCached)
         return wtx.nChangeCached;
     wtx.nChangeCached = TxGetChange(wallet, wtx);
@@ -224,7 +241,8 @@ CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, 
     AssertLockHeld(wallet.cs_wallet);
 
     // Avoid caching ismine for NO or ALL cases (could remove this check and simplify in the future).
-    bool allow_cache = (filter & ISMINE_ALL) && (filter & ISMINE_ALL) != ISMINE_ALL;
+    bool allow_cache = (filter & ISMINE_ALL) && (filter & ISMINE_ALL) != ISMINE_ALL &&
+                       !wallet.HasContestedMWEBOutput(wtx);
 
     // Must wait until coinbase is safely deep enough in the chain before valuing it
     if (wallet.IsTxImmature(wtx))
@@ -322,6 +340,7 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
     // Sent/received.
     for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS))
     {
+        const bool receive_output = !output_id.IsMWEB() || wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB());
         // The canonical peg-in output only bridges value into the MWEB
         // transaction. When the matching MWEB transaction is available, its
         // recipients describe the actual payment and the bridge output must
@@ -363,7 +382,7 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
             listSent.push_back(output_entry);
 
         // If we are receiving the output, add it as a "received" entry
-        if (fIsMine & filter)
+        if (receive_output && (fIsMine & filter))
             listReceived.push_back(output_entry);
     }
 
@@ -491,6 +510,7 @@ std::map<CTxDestination, CAmount> GetAddressBalances(const CWallet& wallet)
                 continue;
 
             for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+                if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) continue;
                 CTxDestination addr;
                 if (!wallet.IsMine(output_id))
                     continue;

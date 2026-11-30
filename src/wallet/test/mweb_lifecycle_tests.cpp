@@ -5,6 +5,7 @@
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <mweb/mweb_wallet.h>
+#include <mw/consensus/Aggregation.h>
 #include <mw/models/wallet/StealthAddress.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -297,6 +299,110 @@ BOOST_AUTO_TEST_CASE(IncomingPaymentMatchesLiveProcessingAndRescan)
     ScanToTip(m_rescan_wallet, scan_start, /*update=*/true);
     BOOST_CHECK_EQUAL(WITH_LOCK(m_rescan_wallet.cs_wallet, return m_rescan_wallet.mapWallet.size()), wallet_rows);
     ExpectConfirmedReceive(m_rescan_wallet, *payment.recipient_output, RECEIVE_AMOUNT, block.GetHash());
+}
+
+// A stored transaction sharing a mined MWEB body cannot confirm its unmined canonical payment.
+BOOST_AUTO_TEST_CASE(SharedMWEBBodyDoesNotConfirmUnminedCanonicalPayment)
+{
+    static constexpr CAmount REAL_AMOUNT{4 * COIN};
+    static constexpr CAmount FAKE_AMOUNT{2 * COIN};
+    const StealthAddress mweb_address = NewMWEBAddress(m_live_wallet);
+    const CTxDestination canonical_address = NewLTCAddress(m_live_wallet);
+    const BuiltTx real_payment = SendFromSender(mweb_address, REAL_AMOUNT);
+    BOOST_REQUIRE(real_payment.recipient_output);
+
+    CMutableTransaction variant(*real_payment.tx);
+    variant.vout.emplace_back(FAKE_AMOUNT, GetScriptForDestination(canonical_address));
+    const CTransactionRef fake_payment = MakeTransactionRef(variant);
+    BOOST_CHECK(fake_payment->GetHash() != real_payment.tx->GetHash());
+    CWalletTx* fake_wtx = m_live_wallet.AddToWallet(fake_payment, std::nullopt, TxStateInMempool{});
+    BOOST_REQUIRE(fake_wtx);
+
+    const CBlock block = MineAndScanSender();
+    Connect(m_live_wallet, block);
+    BOOST_CHECK(fake_wtx->state<TxStateInactive>() != nullptr);
+    const CWalletTx* real_receive = m_live_wallet.FindWalletTx(AnyOutputID{*real_payment.recipient_output});
+    BOOST_REQUIRE(real_receive);
+    BOOST_CHECK(real_receive->IsPartialMWEB());
+    const TxStateConfirmed* confirmed = real_receive->state<TxStateConfirmed>();
+    BOOST_REQUIRE(confirmed);
+    BOOST_CHECK_EQUAL(confirmed->confirmed_block_hash, block.GetHash());
+    const Balance balance = GetBalance(m_live_wallet);
+    BOOST_CHECK_EQUAL(balance.m_mine_trusted, REAL_AMOUNT);
+    BOOST_CHECK_EQUAL(balance.m_mine_untrusted_pending, 0);
+}
+
+// Live processing and rescan confirm only the mined component of a stored MWEB aggregate.
+BOOST_AUTO_TEST_CASE(PartiallyMinedMWEBBodyCreditsOnlyBlockOutputs)
+{
+    static constexpr CAmount REAL_AMOUNT{4 * COIN};
+    static constexpr CAmount FAKE_AMOUNT{COIN / 2};
+    const ChainTip scan_start = Tip();
+    const StealthAddress real_address = NewMWEBAddress(m_live_wallet);
+    const StealthAddress fake_address = NewMWEBAddress(m_live_wallet);
+    BOOST_CHECK(NewMWEBAddress(m_rescan_wallet) == real_address);
+    BOOST_CHECK(NewMWEBAddress(m_rescan_wallet) == fake_address);
+
+    const CoinsResult sender_coins = WITH_LOCK(m_sender.cs_wallet, return AvailableCoins(m_sender));
+    std::vector<AnyWalletUTXO> selected_canonical;
+    for (const AnyWalletUTXO& coin : sender_coins.All()) {
+        if (!coin.GetID().IsMWEB()) {
+            selected_canonical.push_back(coin);
+            break;
+        }
+    }
+    BOOST_REQUIRE(!selected_canonical.empty());
+    const BuiltTx real_payment = SendFromSender(real_address, REAL_AMOUNT, selected_canonical);
+    BOOST_REQUIRE(real_payment.recipient_output);
+    BOOST_REQUIRE(!real_payment.tx->IsMWEBOnly());
+
+    const std::vector<AnyWalletUTXO> mweb_coins = SenderMWEBOutputs();
+    BOOST_REQUIRE(!mweb_coins.empty());
+    CCoinControl coin_control;
+    coin_control.Select(mweb_coins.front().GetID());
+    coin_control.m_allow_other_inputs = false;
+    auto extra_result = WITH_LOCK(m_sender.cs_wallet, return TxBuilder::New(
+        m_sender, coin_control, {{fake_address, FAKE_AMOUNT, false}}, std::nullopt
+    )->Build(std::nullopt, std::nullopt, true));
+    BOOST_REQUIRE(extra_result);
+    const CTransactionRef extra_payment = MakeTransactionRef(extra_result->tx);
+    BOOST_REQUIRE(extra_payment->IsMWEBOnly());
+    const std::set<mw::Hash> extra_outputs = extra_payment->mweb_tx.GetOutputIDs();
+    BOOST_REQUIRE(!extra_outputs.empty());
+
+    const auto aggregate = Aggregation::Aggregate({real_payment.tx->mweb_tx.m_transaction, extra_payment->mweb_tx.m_transaction});
+    CMutableTransaction variant(*real_payment.tx);
+    variant.mweb_tx = mw::MutableTx::From(*aggregate);
+    const CTransactionRef aggregate_payment = MakeTransactionRef(variant);
+    BOOST_CHECK_EQUAL(aggregate_payment->GetHash(), real_payment.tx->GetHash());
+    m_live_wallet.transactionAddedToMempool(aggregate_payment, /*mempool_sequence=*/0);
+    m_rescan_wallet.transactionAddedToMempool(aggregate_payment, /*mempool_sequence=*/0);
+    BOOST_REQUIRE(m_live_wallet.GetWalletTx(aggregate_payment->GetHash()));
+
+    const CBlock block = MineAndScanSender();
+    Connect(m_live_wallet, block);
+    const CWalletTx* canonical = m_live_wallet.GetWalletTx(real_payment.tx->GetHash());
+    BOOST_REQUIRE(canonical);
+    BOOST_CHECK(canonical->state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK(!canonical->tx->HasMWEBTx());
+    const CWalletTx* real_receive = m_live_wallet.FindWalletTx(AnyOutputID{*real_payment.recipient_output});
+    BOOST_REQUIRE(real_receive);
+    BOOST_CHECK(real_receive->IsPartialMWEB());
+    BOOST_CHECK(real_receive->state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK(m_live_wallet.FindWalletTx(AnyOutputID{*extra_outputs.begin()}) == nullptr);
+    BOOST_CHECK_EQUAL(GetBalance(m_live_wallet).m_mine_trusted, REAL_AMOUNT);
+
+    ScanToTip(m_rescan_wallet, scan_start, /*update=*/true);
+    const CWalletTx* rescanned_canonical = m_rescan_wallet.GetWalletTx(real_payment.tx->GetHash());
+    BOOST_REQUIRE(rescanned_canonical);
+    BOOST_CHECK(rescanned_canonical->state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK(!rescanned_canonical->tx->HasMWEBTx());
+    const CWalletTx* rescanned_receive = m_rescan_wallet.FindWalletTx(AnyOutputID{*real_payment.recipient_output});
+    BOOST_REQUIRE(rescanned_receive);
+    BOOST_CHECK(rescanned_receive->IsPartialMWEB());
+    BOOST_CHECK(rescanned_receive->state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK(m_rescan_wallet.FindWalletTx(AnyOutputID{*extra_outputs.begin()}) == nullptr);
+    BOOST_CHECK_EQUAL(GetBalance(m_rescan_wallet).m_mine_trusted, REAL_AMOUNT);
 }
 
 // Disconnecting and later re-mining an MWEB receive preserves one history row and follows the active chain.

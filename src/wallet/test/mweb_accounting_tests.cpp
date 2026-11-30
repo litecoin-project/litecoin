@@ -4,6 +4,7 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <interfaces/chain.h>
 #include <key.h>
 #include <key_io.h>
 #include <mweb/mweb_wallet.h>
@@ -15,6 +16,7 @@
 #include <validation.h>
 #include <wallet/receive.h>
 #include <wallet/scriptpubkeyman.h>
+#include <wallet/spend.h>
 #include <wallet/txlist.h>
 #include <wallet/txrecord.h>
 #include <wallet/wallet.h>
@@ -789,6 +791,175 @@ BOOST_AUTO_TEST_CASE(PartialReceiveUpgradeDoesNotDoubleCountAccountingOrHistory)
     BOOST_REQUIRE_EQUAL(history.size(), 1U);
     BOOST_CHECK_EQUAL(history[0].credit, RECEIVE_AMOUNT);
     BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+}
+
+// An unmined full transaction sharing a confirmed output cannot absorb its block-backed receive row.
+BOOST_AUTO_TEST_CASE(UnminedMWEBBodyPreservesConfirmedPartialReceive)
+{
+    static constexpr CAmount RECEIVE_AMOUNT{6'000'000};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx full_tx = test::TxBuilder()
+        .AddPeginKernel(RECEIVE_AMOUNT, 0)
+        .AddOutput(RECEIVE_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    const test::TxOutput& output = full_tx.GetOutputs().front();
+    CWalletTx& partial = AddPartialReceive(output.GetOutputID(), RECEIVE_AMOUNT, address, Confirmed(6));
+    CWalletTx& unmined = AddWalletTx(MWEBOnly(full_tx), TxStateInMempool{});
+
+    BOOST_CHECK(partial.state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK(unmined.state<TxStateInMempool>() != nullptr);
+    BOOST_CHECK_EQUAL(WITH_LOCK(m_wallet.cs_wallet, return m_wallet.mapWallet.size()), 2U);
+    BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+    BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_untrusted_pending, 0);
+    const std::vector<WalletTxRecord> history = GetAllHistory();
+    BOOST_REQUIRE_EQUAL(history.size(), 1U);
+    BOOST_CHECK_EQUAL(history.front().credit, RECEIVE_AMOUNT);
+}
+
+// Two stored transactions carrying one MWEB output produce one balance, coin, and receive history entry.
+BOOST_AUTO_TEST_CASE(RepeatedMWEBOutputIsCreditedOnceAcrossWalletSurfaces)
+{
+    static constexpr CAmount RECEIVE_AMOUNT{5'000'000};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx receive_tx = test::TxBuilder()
+        .AddPeginKernel(RECEIVE_AMOUNT, 0)
+        .AddOutput(RECEIVE_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    const test::TxOutput& output = receive_tx.GetOutputs().front();
+    SaveMWEBOutput(output, address, /*owned=*/true);
+
+    CMutableTransaction first = MWEBOnly(receive_tx);
+    first.vout.emplace_back(1, GetScriptForDestination(NewExternalLTCAddress()));
+    CMutableTransaction second = first;
+    ++second.nLockTime;
+    CWalletTx& first_wtx = AddWalletTx(std::move(first), Confirmed(6));
+    CWalletTx& second_wtx = AddWalletTx(std::move(second), Confirmed(6));
+
+    BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+    BOOST_CHECK_EQUAL(GetAccounting(first_wtx).credit + GetAccounting(second_wtx).credit, RECEIVE_AMOUNT);
+    BOOST_CHECK_EQUAL(GetAccounting(first_wtx).available + GetAccounting(second_wtx).available, RECEIVE_AMOUNT);
+    const auto balances = GetAddressBalances(m_wallet);
+    BOOST_REQUIRE(balances.count(CTxDestination{address}) > 0);
+    BOOST_CHECK_EQUAL(balances.at(CTxDestination{address}), RECEIVE_AMOUNT);
+
+    const CoinsResult coins = WITH_LOCK(m_wallet.cs_wallet, return AvailableCoins(m_wallet));
+    BOOST_CHECK_EQUAL(coins.total_amount, RECEIVE_AMOUNT);
+    BOOST_REQUIRE_EQUAL(coins.coins.at(OutputType::MWEB).size(), 1U);
+    const std::vector<WalletTxRecord> history = GetAllHistory();
+    BOOST_REQUIRE_EQUAL(history.size(), 1U);
+    BOOST_CHECK_EQUAL(history.front().credit, RECEIVE_AMOUNT);
+}
+
+// A sole MWEB claimant caches its credit; a competing claimant invalidates and bypasses the cache.
+BOOST_AUTO_TEST_CASE(ContestedMWEBOutputDisablesCreditCaching)
+{
+    static constexpr CAmount RECEIVE_AMOUNT{7'000'000};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx receive_tx = test::TxBuilder()
+        .AddPeginKernel(RECEIVE_AMOUNT, 0)
+        .AddOutput(RECEIVE_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    SaveMWEBOutput(receive_tx.GetOutputs().front(), address, /*owned=*/true);
+    CWalletTx& first_wtx = AddWalletTx(MWEBOnly(receive_tx), Confirmed(6));
+
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK(!m_wallet.HasContestedMWEBOutput(first_wtx));
+        BOOST_CHECK_EQUAL(CachedTxGetAvailableCredit(m_wallet, first_wtx, ISMINE_SPENDABLE), RECEIVE_AMOUNT);
+        BOOST_CHECK(first_wtx.m_amounts[CWalletTx::AVAILABLE_CREDIT].m_cached[ISMINE_SPENDABLE]);
+    }
+
+    // Add the competing claimant directly: the AddWalletTx helper's wallet-wide
+    // MarkDirty would hide the targeted invalidation under test.
+    CMutableTransaction second = MWEBOnly(receive_tx);
+    second.vout.emplace_back(1, GetScriptForDestination(NewExternalLTCAddress()));
+    CWalletTx* second_wtx = m_wallet.AddToWallet(MakeTransactionRef(std::move(second)), std::nullopt, Confirmed(6));
+    BOOST_REQUIRE(second_wtx);
+
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK(m_wallet.HasContestedMWEBOutput(first_wtx));
+        BOOST_CHECK(m_wallet.HasContestedMWEBOutput(*second_wtx));
+        BOOST_CHECK(!first_wtx.m_amounts[CWalletTx::AVAILABLE_CREDIT].m_cached[ISMINE_SPENDABLE]);
+
+        // Contested reads credit the output once and do not repopulate the cache.
+        const CAmount total = CachedTxGetAvailableCredit(m_wallet, first_wtx, ISMINE_SPENDABLE) +
+                              CachedTxGetAvailableCredit(m_wallet, *second_wtx, ISMINE_SPENDABLE);
+        BOOST_CHECK_EQUAL(total, RECEIVE_AMOUNT);
+        BOOST_CHECK(!first_wtx.m_amounts[CWalletTx::AVAILABLE_CREDIT].m_cached[ISMINE_SPENDABLE]);
+        BOOST_CHECK(!second_wtx->m_amounts[CWalletTx::AVAILABLE_CREDIT].m_cached[ISMINE_SPENDABLE]);
+    }
+
+    BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+}
+
+// A relayed same-txid MWEB body variant cannot remove the active confirmation or credit of an earlier receive.
+BOOST_AUTO_TEST_CASE(RelayedMWEBVariantKeepsActiveConfirmation)
+{
+    static constexpr CAmount RECEIVE_AMOUNT{3'000'000};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx receive_tx = test::TxBuilder()
+        .AddPeginKernel(RECEIVE_AMOUNT, 0)
+        .AddOutput(RECEIVE_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    SaveMWEBOutput(receive_tx.GetOutputs().front(), address, /*owned=*/true);
+    CMutableTransaction original = MWEBOnly(receive_tx);
+    AddPeginOutput(original, RECEIVE_AMOUNT);
+    CWalletTx& mined = AddWalletTx(original, Confirmed(6));
+    const uint256 mined_hash = mined.GetHash();
+
+    CMutableTransaction variant = original;
+    variant.mweb_tx.outputs.clear();
+    BOOST_CHECK_EQUAL(MakeTransactionRef(variant)->GetHash(), mined_hash);
+    BOOST_REQUIRE(m_wallet.AddToWallet(MakeTransactionRef(variant), std::nullopt, TxStateInMempool{}));
+    BOOST_REQUIRE(m_wallet.AddToWallet(MakeTransactionRef(variant), std::nullopt, TxStateInactive{}));
+    BOOST_CHECK(mined.state<TxStateConfirmed>() != nullptr);
+    BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+}
+
+// Abandoning or conflicting an unmined output copy leaves its separately mined spend confirmed.
+BOOST_AUTO_TEST_CASE(RepeatedOutputAbandonAndConflictPreserveConfirmedSpend)
+{
+    static constexpr CAmount RECEIVE_AMOUNT{4'000'000};
+    static constexpr CAmount FEE{10'000};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx funding = test::TxBuilder()
+        .AddPeginKernel(RECEIVE_AMOUNT, 0)
+        .AddOutput(RECEIVE_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    const test::TxOutput& output = funding.GetOutputs().front();
+    SaveMWEBOutput(output, address, /*owned=*/true);
+    AddWalletTx(MWEBOnly(funding), Confirmed(6));
+
+    const test::Tx spend_tx = test::TxBuilder()
+        .AddInput(output)
+        .AddOutput(RECEIVE_AMOUNT - FEE)
+        .AddPlainKernel(FEE)
+        .Build();
+    CWalletTx& mined_spend = AddWalletTx(MWEBOnly(spend_tx), Confirmed(6));
+
+    CMutableTransaction duplicate = MWEBOnly(funding);
+    duplicate.vin.emplace_back(COutPoint{TipHash(), 0});
+    duplicate.vout.emplace_back(1, GetScriptForDestination(NewExternalLTCAddress()));
+    CWalletTx& unmined = AddWalletTx(std::move(duplicate), TxStateInactive{});
+    BOOST_CHECK(m_wallet.AbandonTransaction(unmined.GetHash()));
+    BOOST_CHECK(unmined.isAbandoned());
+    BOOST_CHECK(mined_spend.state<TxStateConfirmed>() != nullptr);
+
+    CMutableTransaction winner;
+    winner.vin.emplace_back(COutPoint{TipHash(), 0});
+    winner.vout.emplace_back(2, GetScriptForDestination(NewExternalLTCAddress()));
+    CBlock block;
+    block.hashPrevBlock = TipHash();
+    block.vtx.push_back(MakeTransactionRef(winner));
+    const uint256 block_hash = block.GetHash();
+    interfaces::BlockInfo info{block_hash};
+    info.prev_hash = &block.hashPrevBlock;
+    info.height = TipHeight() + 1;
+    info.data = &block;
+    m_wallet.blockConnected(info);
+    BOOST_CHECK(unmined.isConflicted());
+    BOOST_CHECK(mined_spend.state<TxStateConfirmed>() != nullptr);
 }
 
 // Mixed history components are stable and sort as transparent, MWEB, then pegout.

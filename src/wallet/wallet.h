@@ -216,12 +216,20 @@ private:
     /**
      * Used to keep track of which CWalletTx an MWEB output came from.
      */
-    std::map<mw::Hash, uint256> mapOutputsMWEB GUARDED_BY(cs_wallet);
+    std::multimap<mw::Hash, uint256> mapOutputsMWEB GUARDED_BY(cs_wallet);
     /**
      * Used to keep track of which CWalletTx an MWEB kernel is in.
      */
     std::map<mw::Hash, uint256> mapKernelsMWEB GUARDED_BY(cs_wallet); // MW: FUTURE - Could be multiple transactions. Need to handle conflicts?
     void AddMWEBOrigins(const CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Register a wallet transaction as a claimant of an MWEB output ID, invalidating
+     * all claimants' cached amounts when the output becomes contested. */
+    void AddMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Remove a wallet transaction's claim on an MWEB output ID, invalidating the
+     * remaining claimants' cached amounts when the output was contested. */
+    void RemoveMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Mark cached amounts dirty for every transaction claiming an MWEB output ID. */
+    void MarkMWEBOutputClaimantsDirty(const mw::Hash& output_id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Add a transaction to the wallet, or update it.  confirm.block_* should
@@ -239,7 +247,7 @@ private:
      * Should be called with rescanning_old_block set to true, if the transaction is
      * not discovered in real time, but during a rescan of old blocks.
      */
-    bool AddToWalletIfInvolvingMe(const CTransactionRef& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool fUpdate, bool rescanning_old_block) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool AddToWalletIfInvolvingMe(const CTransactionRef& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool fUpdate, bool rescanning_old_block, bool disconnected_block) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /** Mark a transaction (and its in-wallet descendants) as conflicting with a particular block. */
     void MarkConflicted(const uint256& hashBlock, int conflicting_height, const uint256& hashTx);
@@ -250,6 +258,9 @@ private:
     /** Reconcile the MWEB portion of a connected block with known and partial wallet transactions. */
     void SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int block_height, bool update_tx, bool rescanning_old_block, bool update_mempool_status) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    /** Confirm the canonical part of a block transaction without crediting an unrelated stored MWEB body. */
+    void SyncCanonicalBlockTransaction(const CTransactionRef& tx, const CBlock& block, const uint256& block_hash, int block_height, int index, bool update_tx, bool rescanning_old_block) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     /** Reverse MWEB confirmations and conflicts associated with a disconnected block. */
     void DisconnectMWEBBlock(const CBlock& block, const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
@@ -258,7 +269,7 @@ private:
 
     void SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator>) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
-    void SyncTransaction(const CTransactionRef& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool update_tx = true, bool rescanning_old_block = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void SyncTransaction(const CTransactionRef& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool update_tx = true, bool rescanning_old_block = false, bool disconnected_block = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /** WalletFlags set on this wallet. */
     std::atomic<uint64_t> m_wallet_flags{0};
@@ -478,6 +489,7 @@ public:
      * @return the recently added wtx pointer or nullptr if there was a db write error.
      */
     CWalletTx* AddToWallet(CTransactionRef tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const TxState& state, const UpdateWalletTxFn& update_wtx=nullptr, bool fFlushOnClose=true, bool rescanning_old_block = false);
+    CWalletTx* AddToWallet(CTransactionRef tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const TxState& state, const UpdateWalletTxFn& update_wtx, bool fFlushOnClose, bool rescanning_old_block, bool disconnected_block);
     bool LoadToWallet(const CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void transactionAddedToMempool(const CTransactionRef& tx, uint64_t mempool_sequence) override;
     void blockConnected(const interfaces::BlockInfo& block) override;
@@ -914,6 +926,22 @@ public:
     std::optional<StealthAddress> ExtractStealthAddress(const mw::Hash& output_id) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool ExtractOutputDestination(const CWalletTx& wtx, const AnyOutputID& output_id, CTxDestination& dest) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool ExtractOutputAddress(const CWalletTx& wtx, const AnyOutputID& output_id, GenericAddress& dest) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    /**
+     * An MWEB output ID can appear in more than one wallet transaction: a
+     * block-derived partial receive alongside a full transaction, a relayed
+     * same-txid variant, or an aggregated copy. The credit owner is the single
+     * transaction elected to carry the output's value in balances, history,
+     * and coin listings, so a repeated output is only ever counted once.
+     */
+    const CWalletTx* GetMWEBOutputCreditOwner(const mw::Hash& output_id) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool IsMWEBOutputCreditOwner(const CWalletTx& wtx, const mw::Hash& output_id) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Whether any MWEB output the transaction touches has more than one claimant.
+     * Cached amounts are only trusted for uncontested transactions: a sole claimant
+     * owns its output's credit regardless of transaction state, while a contested
+     * output's owner can change with any claimant's state, so contested transactions
+     * are recomputed on every read. Claimant-set changes dirty all affected caches. */
+    bool HasContestedMWEBOutput(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     const CWalletTx* FindWalletTxByKernelId(const mw::Hash& kernel_id) const;
     const CWalletTx* FindWalletTx(const AnyOutputID& output) const;

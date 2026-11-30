@@ -1233,7 +1233,18 @@ BOOST_FIXTURE_TEST_CASE(UpgradePartialMWEBReceiveToFullTransaction, TestChain100
     BOOST_REQUIRE(full_tx_ref->HasOutput(AnyOutputID(received_wallet_coin_1.output_id)));
     BOOST_REQUIRE(full_tx_ref->HasOutput(AnyOutputID(received_wallet_coin_2.output_id)));
 
+    // A confirmed partial receive is only absorbed by a full transaction
+    // confirmed in the same block. An unmined copy must not claim it.
     BOOST_REQUIRE(wallet->AddToWallet(full_tx_ref, std::nullopt, TxStateInMempool{}));
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(wallet->mapWallet.size(), 3U);
+        BOOST_CHECK_EQUAL(wallet->mapWallet.count(partial_hash_1), 1U);
+        BOOST_CHECK_EQUAL(wallet->mapWallet.count(partial_hash_2), 1U);
+        BOOST_CHECK(wallet->GetWalletTx(partial_hash_1)->state<TxStateConfirmed>() != nullptr);
+    }
+
+    BOOST_REQUIRE(wallet->AddToWallet(full_tx_ref, std::nullopt, TxStateConfirmed{tip_hash, tip_height, TxStateConfirmed::NO_POSITION_IN_BLOCK}));
 
     {
         LOCK(wallet->cs_wallet);
@@ -1245,7 +1256,9 @@ BOOST_FIXTURE_TEST_CASE(UpgradePartialMWEBReceiveToFullTransaction, TestChain100
         const CWalletTx* wtx = wallet->GetWalletTx(full_hash);
         BOOST_REQUIRE(wtx != nullptr);
         BOOST_CHECK(!wtx->IsPartialMWEB());
-        BOOST_CHECK(wtx->state<TxStateInMempool>() != nullptr);
+        const TxStateConfirmed* confirmed = wtx->state<TxStateConfirmed>();
+        BOOST_REQUIRE(confirmed != nullptr);
+        BOOST_CHECK_EQUAL(confirmed->confirmed_block_hash, tip_hash);
     }
 
     const CWalletTx* from_first_output = wallet->FindWalletTx(AnyOutputID(received_wallet_coin_1.output_id));

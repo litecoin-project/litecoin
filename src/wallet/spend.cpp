@@ -244,6 +244,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
         bool tx_from_me = CachedTxIsFromMe(wallet, wtx, ISMINE_ALL);
         
         for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+            if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) {
+                continue;
+            }
+
             if (output_id.IsMWEB() && IsFrozenMWEBOutput(output_id.ToMWEB())) {
                 continue;
             }

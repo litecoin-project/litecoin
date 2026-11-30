@@ -129,6 +129,35 @@ static int GetTxPositionInBlock(const CWalletTx& wtx, const std::vector<CTransac
     return TxStateConfirmed::NO_POSITION_IN_BLOCK;
 }
 
+static bool MWEBTxMatchesBlock(const CWalletTx& wtx, const CBlock& block,
+                               const std::set<mw::Hash>& block_kernel_ids,
+                               const std::set<mw::Hash>& block_output_ids,
+                               const std::set<mw::Hash>& block_spent_ids)
+{
+    if (!wtx.tx->HasMWEBTx()) {
+        return false;
+    }
+
+    const std::set<mw::Hash> tx_kernel_ids = wtx.tx->mweb_tx.GetKernelIDs();
+    if (tx_kernel_ids.empty()) {
+        return false;
+    }
+
+    const auto included = [](const auto& ids, const std::set<mw::Hash>& block_ids) {
+        return std::all_of(ids.begin(), ids.end(), [&](const mw::Hash& id) { return block_ids.count(id) > 0; });
+    };
+    if (!included(tx_kernel_ids, block_kernel_ids)) {
+        return false;
+    }
+
+    if (!wtx.tx->IsNull() && GetTxPositionInBlock(wtx, block.vtx) == TxStateConfirmed::NO_POSITION_IN_BLOCK) {
+        return false;
+    }
+
+    return included(wtx.tx->mweb_tx.GetOutputIDs(), block_output_ids)
+        && included(wtx.tx->mweb_tx.GetSpentIDs(), block_spent_ids);
+}
+
 static void UpdateHogExMWEBIndices(CWallet& wallet, const CBlock& block)
 {
     assert(!block.mweb_block.IsNull());
@@ -783,15 +812,59 @@ void CWallet::AddToSpends(const CWalletTx& wtx, WalletBatch* batch)
 void CWallet::AddMWEBOrigins(const CWalletTx& wtx)
 {
     for (const mw::Hash& output_id : wtx.tx->mweb_tx.GetOutputIDs()) {
-        mapOutputsMWEB[output_id] = wtx.GetHash();
+        AddMWEBOutputOrigin(output_id, wtx.GetHash());
     }
 
     if (wtx.mweb_wtx_info && wtx.mweb_wtx_info->received_output_id) {
-        mapOutputsMWEB[*wtx.mweb_wtx_info->received_output_id] = wtx.GetHash();
+        AddMWEBOutputOrigin(*wtx.mweb_wtx_info->received_output_id, wtx.GetHash());
     }
 
     for (const mw::Hash& kernel_id : wtx.tx->mweb_tx.GetKernelIDs()) {
         mapKernelsMWEB.insert(std::make_pair(kernel_id, wtx.GetHash()));
+    }
+}
+
+void CWallet::AddMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash)
+{
+    AssertLockHeld(cs_wallet);
+    const auto range = mapOutputsMWEB.equal_range(output_id);
+    for (auto origin = range.first; origin != range.second; ++origin) {
+        if (origin->second == wallet_tx_hash) {
+            return;
+        }
+    }
+    mapOutputsMWEB.emplace(output_id, wallet_tx_hash);
+
+    // The new claimant may take the output's credit from an existing one.
+    if (mapOutputsMWEB.count(output_id) > 1) {
+        MarkMWEBOutputClaimantsDirty(output_id);
+    }
+}
+
+void CWallet::RemoveMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash)
+{
+    AssertLockHeld(cs_wallet);
+    const bool contested = mapOutputsMWEB.count(output_id) > 1;
+    const auto range = mapOutputsMWEB.equal_range(output_id);
+    for (auto origin = range.first; origin != range.second;) {
+        origin = origin->second == wallet_tx_hash ? mapOutputsMWEB.erase(origin) : std::next(origin);
+    }
+
+    // A remaining claimant may become the output's credit owner.
+    if (contested) {
+        MarkMWEBOutputClaimantsDirty(output_id);
+    }
+}
+
+void CWallet::MarkMWEBOutputClaimantsDirty(const mw::Hash& output_id)
+{
+    AssertLockHeld(cs_wallet);
+    const auto range = mapOutputsMWEB.equal_range(output_id);
+    for (auto origin = range.first; origin != range.second; ++origin) {
+        const auto tx_iter = mapWallet.find(origin->second);
+        if (tx_iter != mapWallet.end()) {
+            tx_iter->second.MarkDirty();
+        }
     }
 }
 
@@ -1076,7 +1149,28 @@ bool CWallet::IsSpentKey(const CTxDestination& dest) const
 
 CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const TxState& state, const UpdateWalletTxFn& update_wtx, bool fFlushOnClose, bool rescanning_old_block)
 {
+    return AddToWallet(std::move(tx), mweb_wtx_info, state, update_wtx, fFlushOnClose, rescanning_old_block, /*disconnected_block=*/false);
+}
+
+CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const TxState& state, const UpdateWalletTxFn& update_wtx, bool fFlushOnClose, bool rescanning_old_block, bool disconnected_block)
+{
     LOCK(cs_wallet);
+
+    const uint256 hash = CWalletTx(tx, state, mweb_wtx_info).GetHash();
+    const auto existing = mapWallet.find(hash);
+    if (existing != mapWallet.end()) {
+        const TxStateConfirmed* confirmed = existing->second.state<TxStateConfirmed>();
+        const TxStateConfirmed* incoming = std::get_if<TxStateConfirmed>(&state);
+        if (!disconnected_block && confirmed != nullptr && (incoming == nullptr || incoming->confirmed_block_hash != confirmed->confirmed_block_hash)) {
+            bool active{false};
+            if (HaveChain() && chain().findBlock(confirmed->confirmed_block_hash, FoundBlock().inActiveChain(active)) && active) {
+                // A relayed transaction can reuse an MWEB txid without being
+                // the transaction mined in this block. Only a reorg may remove
+                // an active confirmation.
+                return &existing->second;
+            }
+        }
+    }
 
     WalletBatch batch(GetDatabase(), fFlushOnClose);
 
@@ -1088,7 +1182,6 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
     }
 
     CWalletTx tmp_wtx(tx, state, mweb_wtx_info);
-    uint256 hash = CWalletTx(tx, state, mweb_wtx_info).GetHash();
     std::vector<uint256> removed_partial_mweb_hashes;
 
     if (IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE)) {
@@ -1125,6 +1218,11 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
 
             const std::optional<mw::Hash> received_output_id = partial_wtx.GetMWEBReceivedOutputID();
             const std::optional<mw::Hash> spent_output_id = partial_wtx.mweb_wtx_info->spent_input;
+            const TxStateConfirmed* partial_confirmed = partial_wtx.state<TxStateConfirmed>();
+            const TxStateConfirmed* full_confirmed = std::get_if<TxStateConfirmed>(&state);
+            if (partial_confirmed != nullptr && (full_confirmed == nullptr || full_confirmed->confirmed_block_hash != partial_confirmed->confirmed_block_hash)) {
+                continue;
+            }
             const bool matches_receive = received_output_id && tx->HasOutput(AnyOutputID(*received_output_id));
             const bool matches_spend = spent_output_id && spent_ids.count(*spent_output_id) > 0;
             if (!matches_receive && !matches_spend) continue;
@@ -1147,7 +1245,7 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
 
             for (const auto& match : partial_matches) {
                 if (match.received_output_id) {
-                    mapOutputsMWEB[*match.received_output_id] = hash;
+                    RemoveMWEBOutputOrigin(*match.received_output_id, match.wallet_tx_hash);
                 }
                 if (match.spent_output_id) {
                     auto range = mapTxSpends.equal_range(*match.spent_output_id);
@@ -1228,7 +1326,7 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
             AddToSpends(wtx, &batch);
             AddMWEBOrigins(wtx);
             fUpdated = true;
-        } else if (tx->HasWitness() && !wtx.tx->HasWitness()) {
+        } else if (tx->HasWitness() && !wtx.tx->HasWitness() && !(wtx.tx->HasMWEBTx() && !tx->HasMWEBTx())) {
             // If we have a witness-stripped version of this transaction, and we
             // see a new version with a witness, then we must be upgrading a pre-segwit
             // wallet.  Store the new version of the transaction with the witness,
@@ -1372,7 +1470,7 @@ bool CWallet::LoadToWallet(const CWalletTx& wtx_in)
     return true;
 }
 
-bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool fUpdate, bool rescanning_old_block)
+bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool fUpdate, bool rescanning_old_block, bool disconnected_block)
 {
     TxState tx_state = std::visit([](auto&& s) -> TxState { return s; }, state);
     CWalletTx wtx(ptx, tx_state, mweb_wtx_info);
@@ -1448,7 +1546,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const std::op
 
             // Block disconnection override an abandoned tx as unconfirmed
             // which means user may have to call abandontransaction again
-            CWalletTx* wtx = AddToWallet(MakeTransactionRef(tx), mweb_wtx_info, tx_state, /*update_wtx=*/nullptr, /*fFlushOnClose=*/false, rescanning_old_block);
+            CWalletTx* wtx = AddToWallet(MakeTransactionRef(tx), mweb_wtx_info, tx_state, /*update_wtx=*/nullptr, /*fFlushOnClose=*/false, rescanning_old_block, disconnected_block);
             if (!wtx) {
                 // Can only be nullptr if there was a db write error (missing db, read-only db or a db engine internal writing error).
                 // As we only store arriving transaction in this process, and we don't want an inconsistent state, let's throw an error.
@@ -1478,6 +1576,64 @@ void CWallet::MarkInputsDirty(const CTransactionRef& tx, const std::optional<MWE
     }
 }
 
+void CWallet::SyncCanonicalBlockTransaction(const CTransactionRef& tx, const CBlock& block, const uint256& block_hash, int block_height, int index, bool update_tx, bool rescanning_old_block)
+{
+    AssertLockHeld(cs_wallet);
+    const auto existing = mapWallet.find(tx->GetHash());
+    const TxStateConfirmed* existing_confirmation = existing == mapWallet.end() ? nullptr : existing->second.state<TxStateConfirmed>();
+    const bool repair_confirmed_body = existing_confirmation != nullptr && existing_confirmation->confirmed_block_hash == block_hash;
+    bool canonical_receive{false};
+    if (!update_tx && !repair_confirmed_body && existing != mapWallet.end() && existing->second.tx->HasMWEBTx()) {
+        canonical_receive = std::any_of(tx->vout.begin(), tx->vout.end(), [&](const CTxOut& output) {
+            return !output.scriptPubKey.IsMWEBPegin() && IsMine(GenericAddress{output.scriptPubKey}) != ISMINE_NO;
+        });
+    }
+    if ((update_tx || repair_confirmed_body || canonical_receive) && existing != mapWallet.end() && existing->second.tx->HasMWEBTx()) {
+        bool body_matches{false};
+        if (!block.mweb_block.IsNull()) {
+            const auto output_ids = block.mweb_block.GetOutputIDs();
+            const auto spent_ids = block.mweb_block.GetSpentIDs();
+            body_matches = MWEBTxMatchesBlock(existing->second, block, block.mweb_block.GetKernelIDs(),
+                                              {output_ids.begin(), output_ids.end()}, {spent_ids.begin(), spent_ids.end()});
+        }
+        if (!body_matches) {
+            const CTransactionRef old_tx = existing->second.tx;
+            const std::optional<MWEB::WalletTxInfo> old_info = existing->second.mweb_wtx_info;
+            const uint256 wallet_txid = existing->first;
+            const auto strip_unmined_mweb_body = [&](CWalletTx& wtx, bool inserted) {
+                if (inserted || !wtx.tx->HasMWEBTx()) return false;
+                for (const mw::Hash& output_id : wtx.tx->mweb_tx.GetOutputIDs()) {
+                    RemoveMWEBOutputOrigin(output_id, wallet_txid);
+                }
+                if (wtx.GetMWEBReceivedOutputID()) {
+                    RemoveMWEBOutputOrigin(*wtx.GetMWEBReceivedOutputID(), wallet_txid);
+                }
+                for (const mw::Hash& kernel_id : wtx.tx->mweb_tx.GetKernelIDs()) {
+                    auto kernel = mapKernelsMWEB.find(kernel_id);
+                    if (kernel != mapKernelsMWEB.end() && kernel->second == wallet_txid) mapKernelsMWEB.erase(kernel);
+                }
+                for (const mw::Hash& spent_id : wtx.tx->mweb_tx.GetSpentIDs()) {
+                    const auto range = mapTxSpends.equal_range(spent_id);
+                    for (auto spend = range.first; spend != range.second;) {
+                        spend = spend->second == wallet_txid ? mapTxSpends.erase(spend) : std::next(spend);
+                    }
+                }
+                wtx.SetTx(tx);
+                wtx.mweb_wtx_info.reset();
+                wtx.MarkDirty();
+                return true;
+            };
+            if (AddToWallet(tx, std::nullopt, TxStateConfirmed{block_hash, block_height, index}, strip_unmined_mweb_body,
+                            /*fFlushOnClose=*/false, rescanning_old_block) == nullptr) {
+                throw std::runtime_error("DB error replacing unmined MWEB wallet body");
+            }
+            MarkInputsDirty(old_tx, old_info);
+        }
+    }
+
+    SyncTransaction(tx, std::nullopt, TxStateConfirmed{block_hash, block_height, index}, update_tx, rescanning_old_block);
+}
+
 void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int block_height, bool update_tx, bool rescanning_old_block, bool update_mempool_status)
 {
     AssertLockHeld(cs_wallet);
@@ -1486,24 +1642,47 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     UpdateHogExMWEBIndices(*this, block);
 
     const std::set<mw::Hash> block_kernel_ids = block.mweb_block.GetKernelIDs();
+    const auto output_ids = block.mweb_block.GetOutputIDs();
+    const auto spent_ids = block.mweb_block.GetSpentIDs();
+    const std::set<mw::Hash> block_output_ids(output_ids.begin(), output_ids.end());
+    const std::set<mw::Hash> block_spent_ids(spent_ids.begin(), spent_ids.end());
     std::vector<uint256> known_txids;
+    std::vector<uint256> invalid_confirmations;
+    std::vector<uint256> partially_mined_txids;
     for (const auto& [wallet_txid, wtx] : mapWallet) {
         if (wtx.IsPartialMWEB() || !wtx.tx->HasMWEBTx()) continue;
 
-        const std::set<mw::Hash> tx_kernel_ids = wtx.tx->mweb_tx.GetKernelIDs();
-        if (!tx_kernel_ids.empty() && std::all_of(tx_kernel_ids.begin(), tx_kernel_ids.end(), [&](const mw::Hash& kernel_id) {
-                return block_kernel_ids.count(kernel_id) > 0;
-            })) {
+        if (MWEBTxMatchesBlock(wtx, block, block_kernel_ids, block_output_ids, block_spent_ids)) {
             known_txids.push_back(wallet_txid);
+        } else if (const TxStateConfirmed* confirmed = wtx.state<TxStateConfirmed>()) {
+            if (confirmed->confirmed_block_hash == block_hash) invalid_confirmations.push_back(wallet_txid);
+        } else if (wtx.InMempool()) {
+            const std::set<mw::Hash> tx_kernel_ids = wtx.tx->mweb_tx.GetKernelIDs();
+            if (std::any_of(tx_kernel_ids.begin(), tx_kernel_ids.end(), [&](const mw::Hash& id) { return block_kernel_ids.count(id) > 0; })) {
+                partially_mined_txids.push_back(wallet_txid);
+            }
+        }
+    }
+
+    if (!invalid_confirmations.empty() || !partially_mined_txids.empty()) {
+        WalletBatch batch(GetDatabase(), /*flush_on_close=*/false);
+        invalid_confirmations.insert(invalid_confirmations.end(), partially_mined_txids.begin(), partially_mined_txids.end());
+        for (const uint256& wallet_txid : invalid_confirmations) {
+            CWalletTx& wtx = mapWallet.at(wallet_txid);
+            wtx.m_state = TxStateInactive{};
+            wtx.MarkDirty();
+            if (!batch.WriteTx(wtx)) throw std::runtime_error("DB error reconciling partial MWEB transaction");
+            NotifyTransactionChanged(wallet_txid, CT_UPDATED);
+            MarkInputsDirty(wtx.tx, wtx.mweb_wtx_info);
         }
     }
 
     std::set<uint256> confirmed_txids;
+    std::set<mw::Hash> confirmed_output_ids;
     for (const uint256& wallet_txid : known_txids) {
         CWalletTx* wtx = GetWalletTx(wallet_txid);
         if (wtx == nullptr) continue;
 
-        confirmed_txids.insert(wallet_txid);
         const CTransactionRef tx = wtx->tx;
         const std::optional<MWEB::WalletTxInfo> mweb_wtx_info = wtx->mweb_wtx_info;
         SyncTransaction(
@@ -1513,6 +1692,13 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
             update_tx,
             rescanning_old_block
         );
+        const CWalletTx* confirmed_wtx = GetWalletTx(wallet_txid);
+        const TxStateConfirmed* confirmed = confirmed_wtx == nullptr ? nullptr : confirmed_wtx->state<TxStateConfirmed>();
+        if (confirmed != nullptr && confirmed->confirmed_block_hash == block_hash) {
+            confirmed_txids.insert(wallet_txid);
+            const auto ids = tx->mweb_tx.GetOutputIDs();
+            confirmed_output_ids.insert(ids.begin(), ids.end());
+        }
 
         if (update_mempool_status) {
             transactionRemovedFromMempool(tx, MemPoolRemovalReason::BLOCK, 0 /* mempool_sequence */);
@@ -1533,7 +1719,14 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
             if (confirmed_txids.count(spend->second) > 0) {
                 known_winner = true;
             } else if (!spend_wtx.IsPartialMWEB()) {
-                losing_txids.push_back(spend->second);
+                const std::set<mw::Hash> spend_kernel_ids = spend_wtx.tx->mweb_tx.GetKernelIDs();
+                const bool kernel_in_block = std::any_of(spend_kernel_ids.begin(), spend_kernel_ids.end(), [&](const mw::Hash& id) {
+                    return block_kernel_ids.count(id) > 0;
+                });
+                // Aggregation can cut through a transaction's other outputs.
+                // Its input and kernel may still be mined even when the full
+                // stored body cannot be marked confirmed.
+                if (!kernel_in_block) losing_txids.push_back(spend->second);
             }
         }
 
@@ -1562,16 +1755,7 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     for (const mw::Output& output : block.mweb_block.m_block->GetOutputs()) {
         if (!mweb_wallet->RewindOutput(output)) continue;
 
-        const CWalletTx* wtx = FindWalletTx(output.GetOutputID());
-        if (wtx != nullptr) {
-            SyncTransaction(
-                wtx->tx,
-                wtx->mweb_wtx_info,
-                TxStateConfirmed{block_hash, block_height, GetTxPositionInBlock(*wtx, block.vtx)},
-                update_tx,
-                rescanning_old_block
-            );
-        } else {
+        if (confirmed_output_ids.count(output.GetOutputID()) == 0) {
             AddToWallet(
                 MakeTransactionRef(),
                 std::make_optional(MWEB::WalletTxInfo::Received(output.GetOutputID())),
@@ -1622,7 +1806,6 @@ void CWallet::DisconnectMWEBBlock(const CBlock& block, const uint256& block_hash
     AssertLockHeld(cs_wallet);
     assert(!block.mweb_block.IsNull());
 
-    const std::set<mw::Hash> block_kernel_ids = block.mweb_block.GetKernelIDs();
     std::vector<uint256> restore_txids;
     std::vector<uint256> partial_spend_txids;
 
@@ -1644,13 +1827,6 @@ void CWallet::DisconnectMWEBBlock(const CBlock& block, const uint256& block_hash
             continue;
         }
 
-        if (!wtx.tx->HasMWEBTx()) continue;
-        const std::set<mw::Hash> tx_kernel_ids = wtx.tx->mweb_tx.GetKernelIDs();
-        if (!tx_kernel_ids.empty() && std::all_of(tx_kernel_ids.begin(), tx_kernel_ids.end(), [&](const mw::Hash& kernel_id) {
-                return block_kernel_ids.count(kernel_id) > 0;
-            })) {
-            restore_txids.push_back(wallet_txid);
-        }
     }
 
     WalletBatch batch(GetDatabase(), /*flush_on_close=*/false);
@@ -1663,18 +1839,10 @@ void CWallet::DisconnectMWEBBlock(const CBlock& block, const uint256& block_hash
     for (const uint256& wallet_txid : restore_txids) {
         CWalletTx* wtx = GetWalletTx(wallet_txid);
         if (wtx != nullptr) {
-            SyncTransaction(wtx->tx, wtx->mweb_wtx_info, TxStateInactive{});
+            SyncTransaction(wtx->tx, wtx->mweb_wtx_info, TxStateInactive{}, /*update_tx=*/true, /*rescanning_old_block=*/false, /*disconnected_block=*/true);
         }
     }
 
-    for (const mw::Output& output : block.mweb_block.m_block->GetOutputs()) {
-        if (!mweb_wallet->RewindOutput(output)) continue;
-
-        const CWalletTx* wtx = FindWalletTx(output.GetOutputID());
-        if (wtx != nullptr) {
-            SyncTransaction(wtx->tx, wtx->mweb_wtx_info, TxStateInactive{});
-        }
-    }
 }
 
 bool CWallet::AbandonTransaction(const uint256& hashTx)
@@ -1704,12 +1872,13 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
         assert(it != mapWallet.end());
         CWalletTx& wtx = it->second;
         int currentconfirm = GetTxDepthInMainChain(wtx);
-        // If the orig tx was not in block, none of its spends can be
-        assert(currentconfirm <= 0);
+        // An MWEB output ID may also occur in an unrelated wallet transaction.
+        // Such a transaction can have a confirmed or mempool spend of its own.
+        if (currentconfirm > 0 || wtx.InMempool()) {
+            continue;
+        }
         // if (currentconfirm < 0) {Tx and spends are already conflicted, no need to abandon}
         if (currentconfirm == 0 && !wtx.isAbandoned()) {
-            // If the orig tx was not in block/mempool, none of its spends can be in mempool
-            assert(!wtx.InMempool());
             wtx.m_state = TxStateInactive{/*abandoned=*/true};
             wtx.MarkDirty();
             batch.WriteTx(wtx);
@@ -1803,6 +1972,14 @@ void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, c
         assert(it != mapWallet.end());
         CWalletTx& wtx = it->second;
         int currentconfirm = GetTxDepthInMainChain(wtx);
+        if (const TxStateConfirmed* confirmed = wtx.state<TxStateConfirmed>()) {
+            bool active{false};
+            if (HaveChain() && chain().findBlock(confirmed->confirmed_block_hash, FoundBlock().inActiveChain(active)) && active) {
+                // Sharing an MWEB output ID does not make an already mined
+                // spend a descendant of this conflicting transaction.
+                continue;
+            }
+        }
         if (conflictconfirms < currentconfirm) {
             // Block is 'more conflicted' than current confirm; update.
             // Mark transaction as conflicted with this block.
@@ -1826,9 +2003,9 @@ void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, c
     }
 }
 
-void CWallet::SyncTransaction(const CTransactionRef& ptx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool update_tx, bool rescanning_old_block)
+void CWallet::SyncTransaction(const CTransactionRef& ptx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info, const SyncTxState& state, bool update_tx, bool rescanning_old_block, bool disconnected_block)
 {
-    if (!AddToWalletIfInvolvingMe(ptx, mweb_wtx_info, state, update_tx, rescanning_old_block))
+    if (!AddToWalletIfInvolvingMe(ptx, mweb_wtx_info, state, update_tx, rescanning_old_block, disconnected_block))
         return; // Not one of ours
 
     // If a transaction changes 'conflicted' state, that changes the balance
@@ -1892,7 +2069,8 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
     m_last_block_processed_height = block.height;
     m_last_block_processed = block.hash;
     for (size_t index = 0; index < block.data->vtx.size(); index++) {
-        SyncTransaction(block.data->vtx[index], std::nullopt, TxStateConfirmed{block.hash, block.height, static_cast<int>(index)});
+        SyncCanonicalBlockTransaction(block.data->vtx[index], *block.data, block.hash, block.height, static_cast<int>(index),
+                                      /*update_tx=*/true, /*rescanning_old_block=*/false);
         transactionRemovedFromMempool(block.data->vtx[index], MemPoolRemovalReason::BLOCK, 0 /* mempool_sequence */);
     }
 
@@ -1913,7 +2091,10 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
     m_last_block_processed_height = block.height - 1;
     m_last_block_processed = *Assert(block.prev_hash);
     for (const CTransactionRef& ptx : Assert(block.data)->vtx) {
-        SyncTransaction(ptx, std::nullopt, TxStateInactive{});
+        const CWalletTx* wtx = GetWalletTx(ptx->GetHash());
+        const TxStateConfirmed* confirmed = wtx == nullptr ? nullptr : wtx->state<TxStateConfirmed>();
+        if (confirmed != nullptr && confirmed->confirmed_block_hash != block.hash) continue;
+        SyncTransaction(ptx, std::nullopt, TxStateInactive{}, /*update_tx=*/true, /*rescanning_old_block=*/false, /*disconnected_block=*/true);
     }
 
     if (!block.data->mweb_block.IsNull()) {
@@ -2392,7 +2573,8 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
                 break;
             }
             for (size_t posInBlock = 0; posInBlock < block.vtx.size(); ++posInBlock) {
-                SyncTransaction(block.vtx[posInBlock], std::nullopt, TxStateConfirmed{block_hash, block_height, static_cast<int>(posInBlock)}, fUpdate, /*rescanning_old_block=*/true);
+                SyncCanonicalBlockTransaction(block.vtx[posInBlock], block, block_hash, block_height, static_cast<int>(posInBlock),
+                                              fUpdate, /*rescanning_old_block=*/true);
             }
 
             if (!block.mweb_block.IsNull()) {
@@ -5008,6 +5190,55 @@ bool CWallet::ExtractOutputAddress(const CWalletTx& wtx, const AnyOutputID& outp
     return true;
 }
 
+const CWalletTx* CWallet::GetMWEBOutputCreditOwner(const mw::Hash& output_id) const
+{
+    AssertLockHeld(cs_wallet);
+    const CWalletTx* owner = nullptr;
+    int owner_rank = -1;
+    const auto range = mapOutputsMWEB.equal_range(output_id);
+    for (auto origin = range.first; origin != range.second; ++origin) {
+        const auto tx_iter = mapWallet.find(origin->second);
+        if (tx_iter == mapWallet.end()) continue;
+
+        const CWalletTx& candidate = tx_iter->second;
+        if (!candidate.tx->HasOutput(AnyOutputID(output_id)) && candidate.GetMWEBReceivedOutputID() != output_id) continue;
+
+        // An ID-only receive is created from the block's actual output. Give
+        // it precedence over a full transaction that may only share the ID.
+        const int rank = candidate.isConfirmed() ? (candidate.IsPartialMWEB() ? 5 : 4)
+                       : candidate.InMempool() ? (candidate.IsPartialMWEB() ? 3 : 2)
+                       : candidate.isConflicted() || candidate.isAbandoned() ? 0 : 1;
+        if (rank > owner_rank || (rank == owner_rank && candidate.GetHash() < owner->GetHash())) {
+            owner = &candidate;
+            owner_rank = rank;
+        }
+    }
+    return owner;
+}
+
+bool CWallet::IsMWEBOutputCreditOwner(const CWalletTx& wtx, const mw::Hash& output_id) const
+{
+    AssertLockHeld(cs_wallet);
+    // A transaction not yet added to the wallet has no competing claimants.
+    if (mapWallet.count(wtx.GetHash()) == 0) {
+        return true;
+    }
+
+    const CWalletTx* owner = GetMWEBOutputCreditOwner(output_id);
+    return owner == nullptr || owner->GetHash() == wtx.GetHash();
+}
+
+bool CWallet::HasContestedMWEBOutput(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+    for (const mw::Hash& output_id : wtx.tx->mweb_tx.GetOutputIDs()) {
+        if (mapOutputsMWEB.count(output_id) > 1) return true;
+    }
+
+    const std::optional<mw::Hash> received_output_id = wtx.GetMWEBReceivedOutputID();
+    return received_output_id && mapOutputsMWEB.count(*received_output_id) > 1;
+}
+
 const CWalletTx* CWallet::FindWalletTxByKernelId(const mw::Hash& kernel_id) const
 {
     LOCK(cs_wallet);
@@ -5032,25 +5263,7 @@ const CWalletTx* CWallet::FindWalletTx(const AnyOutputID& output_id) const
 {
     LOCK(cs_wallet);
     if (output_id.IsMWEB()) {
-        const CWalletTx* partial_wtx = nullptr;
-        auto output_iter = mapOutputsMWEB.find(output_id.ToMWEB());
-        if (output_iter != mapOutputsMWEB.end()) {
-            auto tx_iter = mapWallet.find(output_iter->second);
-            if (tx_iter != mapWallet.end()) {
-                if (!tx_iter->second.IsPartialMWEB()) {
-                    return &tx_iter->second;
-                }
-                partial_wtx = &tx_iter->second;
-            }
-        }
-
-        for (const auto& [_, wtx] : mapWallet) {
-            if (!wtx.IsPartialMWEB() && wtx.tx->HasOutput(output_id)) {
-                return &wtx;
-            }
-        }
-
-        return partial_wtx;
+        return GetMWEBOutputCreditOwner(output_id.ToMWEB());
     } else {
         auto tx_iter = mapWallet.find(output_id.ToOutPoint().hash);
         if (tx_iter != mapWallet.end()) {
@@ -5065,13 +5278,7 @@ const CWalletTx* CWallet::FindPrevTx(const AnyInput& input) const
 {
     LOCK(cs_wallet);
     if (input.IsMWEB()) {
-        auto output_iter = mapOutputsMWEB.find(input.ToMWEB());
-        if (output_iter != mapOutputsMWEB.end()) {
-            auto tx_iter = mapWallet.find(output_iter->second);
-            if (tx_iter != mapWallet.end()) {
-                return &tx_iter->second;
-            }
-        }
+        return GetMWEBOutputCreditOwner(input.ToMWEB());
     } else {
         auto tx_iter = mapWallet.find(input.GetTxIn().prevout.hash);
         if (tx_iter != mapWallet.end()) {
@@ -5086,13 +5293,8 @@ CWalletTx* CWallet::FindPrevTx(const AnyInput& input)
 {
     LOCK(cs_wallet);
     if (input.IsMWEB()) {
-        auto output_iter = mapOutputsMWEB.find(input.ToMWEB());
-        if (output_iter != mapOutputsMWEB.end()) {
-            auto tx_iter = mapWallet.find(output_iter->second);
-            if (tx_iter != mapWallet.end()) {
-                return &tx_iter->second;
-            }
-        }
+        const CWalletTx* owner = GetMWEBOutputCreditOwner(input.ToMWEB());
+        return owner == nullptr ? nullptr : &mapWallet.at(owner->GetHash());
     } else {
         auto tx_iter = mapWallet.find(input.GetTxIn().prevout.hash);
         if (tx_iter != mapWallet.end()) {

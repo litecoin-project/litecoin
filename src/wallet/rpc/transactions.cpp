@@ -112,6 +112,10 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
         }
 
         for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+            if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) {
+                continue;
+            }
+
             CTxDestination address;
             if (!wallet.ExtractOutputDestination(wtx, output_id, address))
                 continue;

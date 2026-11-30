@@ -73,6 +73,9 @@ void TxList::List(std::vector<WalletTxRecord>& tx_records, const CWalletTx& wtx,
     // A transaction owned only through a different ismine class must not
     // produce a zero-value history row for this filter.
     if (nCredit == 0 && nDebit == 0 && !wtx.IsCoinBase() && !wtx.IsHogEx()) {
+        if (wtx.tx->HasMWEBTx() || wtx.GetMWEBReceivedOutputID()) {
+            return;
+        }
         const CAmount nAllCredit = CachedTxGetCredit(m_wallet, wtx, ISMINE_ALL);
         const CAmount nAllDebit = CachedTxGetDebit(m_wallet, wtx, ISMINE_ALL);
         if (nAllCredit != 0 || nAllDebit != 0) {
@@ -120,6 +123,10 @@ void TxList::List_Credit(std::vector<WalletTxRecord>& tx_records, const CWalletT
             continue;
         }
 
+        if (output.IsMWEB() && !m_wallet.IsMWEBOutputCreditOwner(wtx, output.GetID().ToMWEB())) {
+            continue;
+        }
+
         wallet::isminetype ismine = m_wallet.IsMine(output);
         if (ismine & filter_ismine) {
             // Skip displaying hog-ex outputs when we have the MWEB transaction that contains the pegout.
@@ -155,7 +162,7 @@ void TxList::List_Credit(std::vector<WalletTxRecord>& tx_records, const CWalletT
 
     std::optional<mw::Hash> mweb_output_id = wtx.GetMWEBReceivedOutputID();
     mw::WalletCoin mweb_coin;
-    if (mweb_output_id != std::nullopt && m_wallet.GetMWEBWalletCoin(*mweb_output_id, mweb_coin)) {
+    if (mweb_output_id != std::nullopt && m_wallet.IsMWEBOutputCreditOwner(wtx, *mweb_output_id) && m_wallet.GetMWEBWalletCoin(*mweb_output_id, mweb_coin)) {
         wallet::isminetype ismine = m_wallet.IsMine(*mweb_output_id);
         if (ismine & filter_ismine) {
             WalletTxRecord sub(&m_wallet, &wtx, *mweb_output_id);
