@@ -146,6 +146,15 @@ void BlockManager::PruneOneBlockFile(const int fileNumber)
         }
     }
 
+    // Discarded extents in a pruned file must not be written into again.
+    for (auto it = m_discarded_extents.begin(); it != m_discarded_extents.end();) {
+        if (it->second.first.nFile == fileNumber) {
+            it = m_discarded_extents.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     m_blockfile_info[fileNumber].SetNull();
     m_dirty_fileinfo.insert(fileNumber);
 }
@@ -795,7 +804,38 @@ FlatFilePos BlockManager::SaveBlockToDisk(const CBlock& block, int nHeight, CCha
 {
     unsigned int nBlockSize = ::GetSerializeSize(block, CLIENT_VERSION);
     FlatFilePos blockPos;
-    if (dbp != nullptr) {
+    if (dbp == nullptr) {
+        // If an earlier body for this block was stored and discarded (e.g. a
+        // mutated MWEB body), overwrite it instead of growing the file.
+        FlatFilePos reuse_pos;
+        {
+            LOCK(cs_LastBlockFile);
+            const auto extent = m_discarded_extents.find(block.GetHash());
+            if (extent != m_discarded_extents.end()) {
+                if (nBlockSize + 8 <= extent->second.second) {
+                    reuse_pos = extent->second.first;
+                }
+                m_discarded_extents.erase(extent);
+            }
+        }
+        if (!reuse_pos.IsNull()) {
+            blockPos = reuse_pos;
+            if (!WriteBlockToDisk(block, blockPos, chainparams.MessageStart())) {
+                AbortNode("Failed to write block");
+                return FlatFilePos();
+            }
+            // The file may already be finalized, in which case the ordinary
+            // last-file flushing no longer covers it: commit the write now so
+            // the index never points at unwritten data after a crash.
+            if (!BlockFileSeq().Flush(FlatFilePos(blockPos.nFile, blockPos.nPos + nBlockSize))) {
+                AbortNode("Flushing block file to disk failed. This is likely the result of an I/O error.");
+                return FlatFilePos();
+            }
+            WITH_LOCK(cs_LastBlockFile, m_dirty_fileinfo.insert(blockPos.nFile));
+            LogPrint(BCLog::BLOCKSTORE, "Reused discarded block space in blk%05u.dat for %s\n", blockPos.nFile, block.GetHash().ToString());
+            return blockPos;
+        }
+    } else {
         blockPos = *dbp;
     }
     if (!FindBlockPos(blockPos, nBlockSize + 8, nHeight, active_chain, block.GetBlockTime(), dbp != nullptr)) {
@@ -809,6 +849,37 @@ FlatFilePos BlockManager::SaveBlockToDisk(const CBlock& block, int nHeight, CCha
         }
     }
     return blockPos;
+}
+
+/** Bound on remembered discarded extents; each entry is a few dozen bytes. */
+static constexpr size_t MAX_DISCARDED_EXTENTS{1000};
+
+void BlockManager::ReleaseDiscardedBlockSpace(const uint256& block_hash, const FlatFilePos& data_pos, unsigned int block_size)
+{
+    LOCK(cs_LastBlockFile);
+    if (data_pos.IsNull() || data_pos.nFile < 0 || m_blockfile_info.size() <= (size_t)data_pos.nFile || data_pos.nPos < 8) {
+        return;
+    }
+    // The stored block occupies [nPos - 8, nPos + block_size): eight bytes of
+    // network magic and length prefix, then the serialized block.
+    const FlatFilePos extent_pos{data_pos.nFile, data_pos.nPos - 8};
+    const unsigned int extent_size{block_size + 8};
+    CBlockFileInfo& file_info = m_blockfile_info[data_pos.nFile];
+    if (file_info.nSize == data_pos.nPos + block_size) {
+        // The last write of its file: new blocks are appended at nSize, so
+        // rolling it back lets the next block overwrite the discarded bytes.
+        file_info.nSize = extent_pos.nPos;
+        m_dirty_fileinfo.insert(data_pos.nFile);
+        m_discarded_extents.erase(block_hash);
+        LogPrint(BCLog::BLOCKSTORE, "Released %u bytes of discarded block data at the end of blk%05u.dat\n", extent_size, data_pos.nFile);
+        return;
+    }
+    // Blocks stored later already follow it, so it cannot be appended into.
+    // Remember the extent so a replacement body for this block overwrites it.
+    if (m_discarded_extents.size() < MAX_DISCARDED_EXTENTS || m_discarded_extents.count(block_hash) > 0) {
+        m_discarded_extents[block_hash] = {extent_pos, extent_size};
+        LogPrint(BCLog::BLOCKSTORE, "Remembering %u bytes of discarded block data inside blk%05u.dat for reuse\n", extent_size, data_pos.nFile);
+    }
 }
 
 struct CImportingNow {

@@ -131,6 +131,13 @@ private:
     /** Dirty block file entries. */
     std::set<int> m_dirty_fileinfo;
 
+    /** Extents of discarded block data (e.g. mutated MWEB bodies) that were
+     * not the last write of their file, keyed by block hash so a replacement
+     * body for the same block can overwrite them. Entries are in-memory only
+     * and bounded; each one is (position of the magic bytes, full extent
+     * size including the 8-byte magic and length prefix). */
+    std::map<uint256, std::pair<FlatFilePos, unsigned int>> m_discarded_extents GUARDED_BY(cs_LastBlockFile);
+
     /**
      * Map from external index name to oldest block that must not be pruned.
      *
@@ -172,6 +179,16 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     FlatFilePos SaveBlockToDisk(const CBlock& block, int nHeight, CChain& active_chain, const CChainParams& chainparams, const FlatFilePos* dbp);
+
+    /** Hand back the disk space of a stored block whose bytes were discarded
+     * (e.g. a mutated MWEB body rejected while connecting). When the block is
+     * the last data written to its file, the next stored block overwrites the
+     * discarded bytes instead of appending after them. Otherwise - typical
+     * while syncing, where later blocks were stored before an earlier one
+     * failed to connect - the extent is remembered so that a replacement body
+     * for the same block hash overwrites it. Either way, repeated same-hash
+     * variants reuse one slot instead of growing the block files. */
+    void ReleaseDiscardedBlockSpace(const uint256& block_hash, const FlatFilePos& data_pos, unsigned int block_size);
 
     /** Calculate the amount of disk space the block & undo files currently use */
     uint64_t CalculateCurrentUsage();

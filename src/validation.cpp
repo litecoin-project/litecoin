@@ -1893,10 +1893,14 @@ void Chainstate::InvalidBlockFound(CBlockIndex* pindex, const BlockValidationSta
     }
 }
 
-void Chainstate::EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata)
+void Chainstate::EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata, unsigned int block_size)
 {
     AssertLockHeld(cs_main);
     assert(!m_chain.Contains(index));
+
+    if (block_size > 0 && (index->nStatus & BLOCK_HAVE_DATA)) {
+        m_blockman.ReleaseDiscardedBlockSpace(index->GetBlockHash(), FlatFilePos(index->nFile, index->nDataPos), block_size);
+    }
 
     if (preserve_tx_metadata) {
         // Keep descendants linked; only the mutable serialization must be replaced.
@@ -3131,7 +3135,8 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
                 if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
                     // The same block hash may be valid with different
                     // non-committed data, so do not retain these bytes.
-                    EraseBlockData(pindexNew, /*preserve_tx_metadata=*/true);
+                    EraseBlockData(pindexNew, /*preserve_tx_metadata=*/true,
+                                   GetSerializeSize(blockConnecting, CLIENT_VERSION));
                 }
             }
             return error("%s: ConnectBlock %s failed, %s", __func__, pindexNew->GetBlockHash().ToString(), state.ToString());
