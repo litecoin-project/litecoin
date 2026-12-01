@@ -4443,17 +4443,28 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     if (!AlreadyHaveTx(gtxid)) AddTxAnnouncement(pfrom, gtxid, current_time);
                 }
 
-                if (m_orphanage.AddTx(ptx, pfrom.GetId())) {
-                    AddToCompactExtraTransactions(ptx);
+                // An orphan whose identifiers don't commit to its MWEB payload
+                // must not be kept: a missing-inputs variant of a valid
+                // transaction shares that transaction's txid/wtxid, and a
+                // parked variant would make AlreadyHaveTx() treat the valid
+                // transaction as known, censoring it until the orphan expires.
+                if (HasUncommittedMWEBPayload(tx)) {
+                    LogPrint(BCLog::MEMPOOL, "not keeping orphan with uncommitted MWEB payload %s\n", tx.GetHash().ToString());
+                    m_txrequest.ForgetTxHash(tx.GetHash());
+                    m_txrequest.ForgetTxHash(tx.GetWitnessHash());
+                } else {
+                    if (m_orphanage.AddTx(ptx, pfrom.GetId())) {
+                        AddToCompactExtraTransactions(ptx);
+                    }
+
+                    // Once added to the orphan pool, a tx is considered AlreadyHave, and we shouldn't request it anymore.
+                    m_txrequest.ForgetTxHash(tx.GetHash());
+                    m_txrequest.ForgetTxHash(tx.GetWitnessHash());
+
+                    // DoS prevention: do not allow m_orphanage to grow unbounded (see CVE-2012-3789)
+                    unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, gArgs.GetIntArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
+                    m_orphanage.LimitOrphans(nMaxOrphanTx);
                 }
-
-                // Once added to the orphan pool, a tx is considered AlreadyHave, and we shouldn't request it anymore.
-                m_txrequest.ForgetTxHash(tx.GetHash());
-                m_txrequest.ForgetTxHash(tx.GetWitnessHash());
-
-                // DoS prevention: do not allow m_orphanage to grow unbounded (see CVE-2012-3789)
-                unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, gArgs.GetIntArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
-                m_orphanage.LimitOrphans(nMaxOrphanTx);
             } else {
                 LogPrint(BCLog::MEMPOOL, "not keeping orphan with rejected parents %s\n",tx.GetHash().ToString());
                 // We will continue to reject this tx since it has rejected
@@ -4462,8 +4473,13 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 // regardless of what witness is provided, we will not accept
                 // this, so we don't need to allow for redownload of this txid
                 // from any of our non-wtxidrelay peers.
-                m_recent_rejects.insert(tx.GetHash());
-                m_recent_rejects.insert(tx.GetWitnessHash());
+                // MWEB: Identifiers that don't commit to the MWEB payload must
+                // not be added to the reject filter: they are shared with valid
+                // payloads, which caching would censor.
+                if (!HasUncommittedMWEBPayload(tx)) {
+                    m_recent_rejects.insert(tx.GetHash());
+                    m_recent_rejects.insert(tx.GetWitnessHash());
+                }
                 m_txrequest.ForgetTxHash(tx.GetHash());
                 m_txrequest.ForgetTxHash(tx.GetWitnessHash());
             }
