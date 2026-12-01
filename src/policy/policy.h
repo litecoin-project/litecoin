@@ -59,6 +59,15 @@ static constexpr unsigned int DUST_RELAY_TX_FEE{30'000};
 static constexpr unsigned int DEFAULT_MIN_RELAY_TX_FEE{1000};
 /** The standard fee per MWEB weight */
 static constexpr unsigned int BASE_MWEB_FEE{100};
+/** Virtual bytes one unit of MWEB weight is equivalent to for fee-rate
+ * purposes. Chosen so that at the default minimum relay fee rate the
+ * rate-scaled charge for MWEB weight equals the flat BASE_MWEB_FEE,
+ * i.e. BASE_MWEB_FEE * 1000 / DEFAULT_MIN_RELAY_TX_FEE. Pricing MWEB weight
+ * as virtual bytes keeps zero-vsize MWEB-only transactions from outranking
+ * every fee-paying transaction in mempool eviction (see the mempool fee-rate
+ * comparators) and from bypassing a raised mempool minimum fee (see
+ * GetMWEBAdmissionFee). */
+static constexpr unsigned int MWEB_WEIGHT_TO_VBYTES{BASE_MWEB_FEE * 1000 / DEFAULT_MIN_RELAY_TX_FEE};
 /** Default for -limitancestorcount, max number of in-mempool ancestors */
 static constexpr unsigned int DEFAULT_ANCESTOR_LIMIT{25};
 /** Default for -limitancestorsize, maximum kilobytes of tx + all in-mempool ancestors */

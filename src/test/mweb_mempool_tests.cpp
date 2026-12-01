@@ -1246,10 +1246,13 @@ BOOST_AUTO_TEST_CASE(size_trimming_removes_mweb_package)
 {
     const auto parent_mweb = Pegin();
     const auto parent = FundPegin(parent_mweb);
-    const auto child = MakeTransactionRef(WithMWEB(Spend(parent_mweb.GetOutputs().front())));
+    // The child pays a higher MWEB-adjusted fee rate than its parent so the
+    // parent's package is the lowest-scoring entry and eviction removes the
+    // package as a whole rather than the child alone.
+    const auto child = MakeTransactionRef(WithMWEB(Spend(parent_mweb.GetOutputs().front(), 5 * MWEB_FEE)));
     const auto high_fee = FundPegin(Pegin(2 * COIN), COIN);
     Accept(parent, CANONICAL_FEE + MWEB_FEE);
-    Accept(child);
+    Accept(child, 5 * MWEB_FEE);
     Accept(high_fee, COIN + MWEB_FEE);
     LOCK2(cs_main, m_pool.cs);
     std::vector<COutPoint> unspent_inputs;
@@ -1258,6 +1261,25 @@ BOOST_AUTO_TEST_CASE(size_trimming_removes_mweb_package)
     CheckGraph(high_fee, {high_fee}, {high_fee});
     BOOST_REQUIRE_EQUAL(unspent_inputs.size(), 1U);
     BOOST_CHECK(unspent_inputs.front() == parent->vin.front().prevout);
+}
+
+// MWEB weight must count as virtual size when ranking entries for eviction: a zero-vsize
+// MWEB-only transaction paying a low fee for its weight is evicted before a transaction whose
+// fee rate over (vsize + MWEB weight) is higher, and the rolling minimum fee it raises then
+// applies to MWEB weight too, so the evicted transaction cannot simply be resubmitted.
+BOOST_AUTO_TEST_CASE(size_trimming_prices_mweb_weight)
+{
+    const auto funding = FundMWEB();
+    const auto cheap = MakeTransactionRef(WithMWEB(Spend(funding.GetOutputs().front())));
+    const auto high_fee = FundPegin(Pegin(2 * COIN), COIN);
+    Accept(cheap);
+    Accept(high_fee, COIN + MWEB_FEE);
+    {
+        LOCK2(cs_main, m_pool.cs);
+        m_pool.TrimToSize(m_pool.DynamicMemoryUsage() - 1);
+    }
+    CheckPool({high_fee});
+    Reject(cheap, TxValidationResult::TX_MEMPOOL_POLICY, "mempool min fee not met", {high_fee});
 }
 
 // A canonical spend of a HogEx peg-out is rejected one block before maturity and accepted exactly at the boundary.

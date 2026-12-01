@@ -3,6 +3,7 @@
 #include <util/check.h>
 #include <util/rbf.h>
 #include <wallet/change.h>
+#include <wallet/fees.h>
 #include <wallet/spend.h>
 #include <wallet/txbuilder.h>
 
@@ -51,11 +52,14 @@ ChangeBuilder ChangeBuilder::New(const CWallet& wallet, const CCoinControl& coin
     return change_builder;
 }
 
-ChangeParams ChangeBuilder::BuildMWEBParams(const CoinSelectionParams& coin_selection_params) const
+ChangeParams ChangeBuilder::BuildMWEBParams(const CWallet& wallet) const
 {
     ChangeParams mweb_change_params;
     mweb_change_params.min_viable_change = 0;
-    mweb_change_params.m_change_fee = coin_selection_params.m_effective_feerate.GetFee(0, mw::STANDARD_OUTPUT_WEIGHT);
+    // Price the change output's MWEB weight the same way the final fee
+    // calculation (CalcMWEBFee) will charge it, so a raised mempool minimum
+    // fee cannot make coin selection reserve less than the output costs.
+    mweb_change_params.m_change_fee = GetMWEBFee(wallet, mw::STANDARD_OUTPUT_WEIGHT);
     mweb_change_params.m_cost_of_change = mweb_change_params.m_change_fee; // Spending MWEB inputs is free, so cost of change is just the change fee.
     mweb_change_params.m_min_change_target = 0;
     return mweb_change_params;
@@ -100,7 +104,10 @@ ChangeParams ChangeBuilder::BuildPegoutParams(const CWallet& wallet, const CoinS
     const size_t pegout_kernel_weight_delta = Weight::CalcKernelWeight(true, change_script) - Weight::CalcKernelWeight(true, CScript{});
 
     ChangeParams change_params;
-    change_params.m_change_fee = coin_selection_params.m_effective_feerate.GetFee(pegout_output_size, pegout_kernel_weight_delta);
+    // Pegout bytes are charged at the effective fee rate like canonical bytes;
+    // the kernel weight the change's pegout script adds is charged its
+    // admission fee, matching the final fee calculation (CalcMWEBFee).
+    change_params.m_change_fee = coin_selection_params.m_effective_feerate.GetFee(pegout_output_size, 0) + GetMWEBFee(wallet, pegout_kernel_weight_delta);
     change_params.m_cost_of_change = coin_selection_params.m_discard_feerate.GetFee(change_spend_size, 0) + change_params.m_change_fee;
     change_params.m_min_change_target = GenerateChangeTarget(std::floor(recipients.Sum() / recipients.size()), change_params.m_change_fee, coin_selection_params.rng_fast);
 
@@ -125,7 +132,7 @@ std::optional<ChangeParams> ChangeBuilder::BuildParams(const CWallet& wallet, co
 
     switch (*change_placement) {
     case ChangePlacement::MWEB:
-        return BuildMWEBParams(coin_selection_params);
+        return BuildMWEBParams(wallet);
     case ChangePlacement::LTC:
         return BuildLTCParams(wallet, coin_selection_params, recipients);
     case ChangePlacement::PEGOUT:

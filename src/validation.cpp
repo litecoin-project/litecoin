@@ -762,18 +762,24 @@ private:
          EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     // Compare a package's feerate against minimum allowed.
+    // MWEB weight is charged via GetMWEBAdmissionFee so a raised minimum fee
+    // rate applies to it too: with only the flat MWEB fee, zero-vsize
+    // MWEB-only transactions would never owe a rising mempool minimum.
     bool CheckFeeRate(size_t package_size, size_t package_mweb_weight, CAmount package_fee, TxValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, m_pool.cs)
     {
         AssertLockHeld(::cs_main);
         AssertLockHeld(m_pool.cs);
-        CAmount mempoolRejectFee = m_pool.GetMinFee().GetFee(package_size, package_mweb_weight);
+        const CFeeRate mempool_min_feerate = m_pool.GetMinFee();
+        CAmount mempoolRejectFee = mempool_min_feerate.GetFee(package_size) + GetMWEBAdmissionFee(mempool_min_feerate, package_mweb_weight);
         if (mempoolRejectFee > 0 && package_fee < mempoolRejectFee) {
             return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "mempool min fee not met", strprintf("%d < %d", package_fee, mempoolRejectFee));
         }
 
-        if (package_fee < m_pool.m_min_relay_feerate.GetFee(package_size, package_mweb_weight)) {
+        const CAmount min_relay_fee = m_pool.m_min_relay_feerate.GetFee(package_size) +
+            GetMWEBAdmissionFee(m_pool.m_min_relay_feerate, package_mweb_weight);
+        if (package_fee < min_relay_fee) {
             return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met",
-                                 strprintf("%d < %d", package_fee, m_pool.m_min_relay_feerate.GetFee(package_size, package_mweb_weight)));
+                                 strprintf("%d < %d", package_fee, min_relay_fee));
         }
         return true;
     }

@@ -239,17 +239,23 @@ public:
     // Return the fee/size we're using for sorting this entry.
     void GetModFeeAndSize(const CTxMemPoolEntry &a, double &mod_fee, double &size) const
     {
+        // MWEB weight counts as virtual bytes so zero-vsize MWEB-only entries
+        // compete at their true fee rate instead of sorting above every
+        // fee-paying transaction (mempool eviction uses this ordering).
+        const double tx_size = a.GetTxSize() + double(MWEB_WEIGHT_TO_VBYTES) * a.GetMWEBWeight();
+        const double descendant_size = a.GetSizeWithDescendants() + double(MWEB_WEIGHT_TO_VBYTES) * a.GetMWEBWeightWithDescendants();
+
         // Compare feerate with descendants to feerate of the transaction, and
         // return the fee/size for the max.
-        double f1 = (double)a.GetModifiedFee() * a.GetSizeWithDescendants();
-        double f2 = (double)a.GetModFeesWithDescendants() * a.GetTxSize();
+        double f1 = (double)a.GetModifiedFee() * descendant_size;
+        double f2 = (double)a.GetModFeesWithDescendants() * tx_size;
 
         if (f2 > f1) {
             mod_fee = a.GetModFeesWithDescendants();
-            size = a.GetSizeWithDescendants();
+            size = descendant_size;
         } else {
             mod_fee = a.GetModifiedFee();
-            size = a.GetTxSize();
+            size = tx_size;
         }
     }
 };
@@ -266,8 +272,12 @@ class CompareTxMemPoolEntryByScore
 public:
     bool operator()(const CTxMemPoolEntry& a, const CTxMemPoolEntry& b) const
     {
-        double f1 = (double)a.GetFee() * b.GetTxSize();
-        double f2 = (double)b.GetFee() * a.GetTxSize();
+        // MWEB weight counts as virtual bytes so zero-vsize MWEB-only entries
+        // are ranked by their true fee rate.
+        const double a_size = a.GetTxSize() + double(MWEB_WEIGHT_TO_VBYTES) * a.GetMWEBWeight();
+        const double b_size = b.GetTxSize() + double(MWEB_WEIGHT_TO_VBYTES) * b.GetMWEBWeight();
+        double f1 = (double)a.GetFee() * b_size;
+        double f2 = (double)b.GetFee() * a_size;
         if (f1 == f2) {
             return b.GetTx().GetHash() < a.GetTx().GetHash();
         }

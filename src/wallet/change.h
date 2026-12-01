@@ -76,7 +76,7 @@ struct ChangeBuilder
 
     static ChangeBuilder New(const CWallet& wallet, const CCoinControl& coin_control, const CRecipients& recipients, const std::optional<int>& change_position);
 
-    ChangeParams BuildMWEBParams(const CoinSelectionParams& coin_selection_params) const;
+    ChangeParams BuildMWEBParams(const CWallet& wallet) const;
     ChangeParams BuildLTCParams(const CWallet& wallet, const CoinSelectionParams& coin_selection_params, const CRecipients& recipients) const;
     ChangeParams BuildPegoutParams(const CWallet& wallet, const CoinSelectionParams& coin_selection_params, const CRecipients& recipients) const;
     std::optional<ChangeParams> BuildParams(const CWallet& wallet, const CCoinControl& coin_control, const CoinSelectionParams& coin_selection_params, const CRecipients& recipients) const;

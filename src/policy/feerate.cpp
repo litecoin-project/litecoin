@@ -11,32 +11,35 @@
 #include <cmath>
 #include <limits>
 
-namespace {
-CAmount GetMWEBFeeForWeight(uint32_t mweb_weight)
+CAmount GetMWEBFeeForWeight(uint64_t mweb_weight)
 {
-    if (uint64_t{mweb_weight} > uint64_t{std::numeric_limits<CAmount>::max() / BASE_MWEB_FEE}) {
+    if (mweb_weight > uint64_t{std::numeric_limits<CAmount>::max() / BASE_MWEB_FEE}) {
         return std::numeric_limits<CAmount>::max();
     }
 
     return CAmount(mweb_weight) * BASE_MWEB_FEE;
 }
-} // namespace
 
+// MWEB weight is equivalent to MWEB_WEIGHT_TO_VBYTES virtual bytes per weight
+// unit for fee-rate purposes.
+static int64_t MWEBEquivalentVBytes(uint32_t mweb_weight)
+{
+    return int64_t{mweb_weight} * MWEB_WEIGHT_TO_VBYTES;
+}
+
+// Rate fees over vsize plus the MWEB weight's virtual-byte equivalent so that
+// zero-vsize MWEB-only packages have a meaningful fee rate. In particular the
+// rolling mempool minimum fee, which is bumped to the fee rate of evicted
+// packages, must rise when fee-paying transactions are evicted by MWEB-only
+// transactions, or size limiting could never price them out.
 CFeeRate::CFeeRate(const CAmount& nFeePaid, uint32_t num_bytes, uint32_t mweb_weight)
 {
-    const int64_t nSize{num_bytes};
+    const int64_t nSize{num_bytes + MWEBEquivalentVBytes(mweb_weight)};
 
-    const CAmount mweb_fee = GetMWEBFeeForWeight(mweb_weight);
-    if (mweb_fee > 0 && nFeePaid < mweb_fee) {
+    if (nSize > 0)
+        nSatoshisPerK = nFeePaid * 1000 / nSize;
+    else
         nSatoshisPerK = 0;
-    } else {
-        CAmount ltc_fee = (nFeePaid - mweb_fee);
-        if (nSize > 0)
-            nSatoshisPerK = ltc_fee * 1000 / nSize;
-        else
-            nSatoshisPerK = 0;
-    }
-
 }
 
 CAmount CFeeRate::GetFee(uint32_t num_bytes, uint32_t mweb_weight) const
@@ -58,6 +61,16 @@ CAmount CFeeRate::GetFee(uint32_t num_bytes, uint32_t mweb_weight) const
     }
 
     return nFee + mweb_fee;
+}
+
+CAmount GetMWEBAdmissionFee(const CFeeRate& min_fee_rate, uint64_t mweb_weight)
+{
+    const CAmount flat_fee = GetMWEBFeeForWeight(mweb_weight);
+    constexpr uint64_t max_scalable_weight{std::numeric_limits<uint32_t>::max() / MWEB_WEIGHT_TO_VBYTES};
+    const CAmount scaled_fee = mweb_weight > max_scalable_weight
+        ? std::numeric_limits<CAmount>::max()
+        : min_fee_rate.GetFee(static_cast<uint32_t>(mweb_weight) * MWEB_WEIGHT_TO_VBYTES);
+    return std::max(flat_fee, scaled_fee);
 }
 
 std::string CFeeRate::ToString(const FeeEstimateMode& fee_estimate_mode) const

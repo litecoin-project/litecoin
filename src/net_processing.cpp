@@ -6036,7 +6036,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                         CInv inv(peer->m_wtxid_relay ? MSG_WTX : MSG_TX, hash);
                         tx_relay->m_tx_inventory_to_send.erase(hash);
                         // Don't send transactions that peers will not put into their mempool
-                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize, txinfo.mweb_weight)) {
+                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize) + GetMWEBAdmissionFee(filterrate, txinfo.mweb_weight)) {
                             continue;
                         }
                         if (tx_relay->m_bloom_filter) {
@@ -6093,7 +6093,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                         auto txid = txinfo.tx->GetHash();
                         auto wtxid = txinfo.tx->GetWitnessHash();
                         // Peer told you to not send transactions at that feerate? Don't bother sending it.
-                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize, txinfo.mweb_weight)) {
+                        if (txinfo.fee < filterrate.GetFee(txinfo.vsize) + GetMWEBAdmissionFee(filterrate, txinfo.mweb_weight)) {
                             continue;
                         }
                         if (tx_relay->m_bloom_filter && !tx_relay->m_bloom_filter->IsRelevantAndUpdate(*txinfo.tx)) continue;

@@ -793,9 +793,10 @@ CAmount TxBuilder::CalcSelectionTarget(const TxType& tx_type) const
     const std::vector<CRecipient> mweb_recipients = m_recipients.MWEB();
 
     // Fee rounding happens independently on the LTC and MWEB sides, so keep
-    // those byte counts separate just as the final fee calculation does.
+    // those byte counts separate just as the final fee calculation does. MWEB
+    // weight is charged its admission fee (GetMWEBFee), not the target rate.
     const auto get_layered_fee = [this](size_t ltc_bytes, size_t mweb_bytes, size_t mweb_weight) {
-        return GetFeeRate().GetFee(ltc_bytes, 0) + GetFeeRate().GetFee(mweb_bytes, mweb_weight);
+        return GetFeeRate().GetFee(ltc_bytes, 0) + GetFeeRate().GetFee(mweb_bytes, 0) + GetMWEBFee(m_wallet, mweb_weight);
     };
 
     // Static vsize overhead: version, locktime, input count, witness overhead,
@@ -903,7 +904,10 @@ CAmount TxBuilder::CalcMWEBFee() const noexcept
         nBytes += ::GetSerializeSize(CTxOut(pegout.GetAmount(), pegout.GetScriptPubKey()), PROTOCOL_VERSION);
     }
 
-    return GetFeeRate().GetFee(nBytes, m_tx.mweb_tx.GetMWEBWeight());
+    // Pegout bytes are charged at the target fee rate like canonical bytes;
+    // MWEB weight owes its admission fee (flat, or the mempool minimum fee
+    // rate charge when that minimum has risen).
+    return GetFeeRate().GetFee(nBytes, 0) + GetMWEBFee(m_wallet, m_tx.mweb_tx.GetMWEBWeight());
 }
 
 util::Result<TxSize> TxBuilder::CalcMaxSignedTxSize(const CMutableTransaction& tx) const

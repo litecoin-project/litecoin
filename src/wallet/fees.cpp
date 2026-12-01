@@ -5,20 +5,27 @@
 
 #include <wallet/fees.h>
 
+#include <policy/feerate.h>
 #include <wallet/coincontrol.h>
 #include <wallet/wallet.h>
 
 
 namespace wallet {
+CAmount GetMWEBFee(const CWallet& wallet, uint64_t mweb_weight)
+{
+    const CFeeRate admission_feerate = std::max(wallet.chain().mempoolMinFee(), wallet.chain().relayMinFee());
+    return GetMWEBAdmissionFee(admission_feerate, mweb_weight);
+}
+
 CAmount GetRequiredFee(const CWallet& wallet, unsigned int nTxBytes, uint64_t mweb_weight)
 {
-    return GetRequiredFeeRate(wallet).GetFee(nTxBytes, mweb_weight);
+    return GetRequiredFeeRate(wallet).GetFee(nTxBytes) + GetMWEBFee(wallet, mweb_weight);
 }
 
 
 CAmount GetMinimumFee(const CWallet& wallet, unsigned int nTxBytes, uint64_t mweb_weight, const CCoinControl& coin_control, FeeCalculation* feeCalc)
 {
-    return GetMinimumFeeRate(wallet, coin_control, feeCalc).GetFee(nTxBytes, mweb_weight);
+    return GetMinimumFeeRate(wallet, coin_control, feeCalc).GetFee(nTxBytes) + GetMWEBFee(wallet, mweb_weight);
 }
 
 CFeeRate GetRequiredFeeRate(const CWallet& wallet)

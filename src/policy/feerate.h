@@ -17,6 +17,19 @@
 const std::string CURRENCY_UNIT = "LTC"; // One formatted unit
 const std::string CURRENCY_ATOM = "sat"; // One indivisible minimum value unit
 
+/** The flat BASE_MWEB_FEE owed for a given MWEB weight. */
+CAmount GetMWEBFeeForWeight(uint64_t mweb_weight);
+
+class CFeeRate;
+
+/**
+ * The fee a mempool whose minimum fee rate is min_fee_rate charges for MWEB
+ * weight: the flat fee at and below the default minimum relay fee rate, and
+ * the rate applied to the weight's virtual-byte equivalent above it. Without
+ * this, zero-vsize MWEB-only transactions would never owe a raised minimum.
+ */
+CAmount GetMWEBAdmissionFee(const CFeeRate& min_fee_rate, uint64_t mweb_weight);
+
 /* Used to determine type of fee estimation requested */
 enum class FeeEstimateMode {
     UNSET,        //!< Use default settings based on other criteria
