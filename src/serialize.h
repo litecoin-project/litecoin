@@ -628,9 +628,13 @@ struct VectorFormatter
         while (allocated < size) {
             // For DoS prevention, do not blindly allocate as much as the stream claims to contain.
             // Instead, allocate in 5MiB batches, so that an attacker actually needs to provide
-            // X MiB of data to make us allocate X+5 Mib.
+            // X MiB of data to make us allocate X+5 Mib. Grow the batch geometrically once the
+            // vector is past the first batch: reserving an exact size reallocates and moves every
+            // element already read, so fixed-size batches would make the total work quadratic in
+            // the element count (a multi-second stall for the tens of millions of tiny elements
+            // that fit in one message).
             static_assert(sizeof(typename V::value_type) <= MAX_VECTOR_ALLOCATE, "Vector element size too large");
-            allocated = std::min(size, allocated + MAX_VECTOR_ALLOCATE / sizeof(typename V::value_type));
+            allocated = std::min(size, std::max(allocated + MAX_VECTOR_ALLOCATE / sizeof(typename V::value_type), 2 * allocated));
             v.reserve(allocated);
             while (v.size() < allocated) {
                 v.emplace_back();
