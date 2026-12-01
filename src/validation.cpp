@@ -78,6 +78,10 @@ using kernel::CoinStatsHashType;
 using kernel::ComputeUTXOStats;
 using kernel::LoadMempool;
 
+// Each witness stack item costs at least one weight unit, so the deserialization
+// bound must not be able to reject a transaction that could appear in a valid block.
+static_assert(MAX_WITNESS_ITEMS_PER_TX >= MAX_BLOCK_WEIGHT);
+
 using fsbridge::FopenFn;
 using node::BlockManager;
 using node::BlockMap;

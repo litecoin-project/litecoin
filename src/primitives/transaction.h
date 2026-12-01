@@ -337,6 +337,82 @@ public:
 struct CMutableTransaction;
 
 /**
+ * Upper bound on the number of witness stack items accepted when deserializing
+ * a transaction, and on the total accepted across a vector of transactions
+ * (a block, blocktxn or cmpctblock message). Each serialized item costs at
+ * least one byte of witness data, which is one weight unit, so a transaction
+ * (or block) with more items than MAX_BLOCK_WEIGHT can never be valid. The
+ * bound matters because an empty item is one byte on the wire but ~24 bytes
+ * in memory: without it, a single 32 MB message of empty items could allocate
+ * well over 1 GiB before any size or policy check runs.
+ */
+static constexpr size_t MAX_WITNESS_ITEMS_PER_TX{4000000};
+
+/**
+ * Deserialize one input's witness stack, drawing the item count from a shared
+ * budget so that the memory allocated for a transaction's witness items is
+ * bounded before the items are read.
+ */
+template<typename Stream>
+void UnserializeWitnessStack(Stream& s, std::vector<std::vector<unsigned char>>& stack, size_t& witness_item_budget)
+{
+    stack.clear();
+    size_t size = ReadCompactSize(s);
+    if (size > witness_item_budget) {
+        throw std::ios_base::failure("Too many witness items");
+    }
+    witness_item_budget -= size;
+    size_t allocated = 0;
+    while (allocated < size) {
+        // Mirror VectorFormatter::Unser: never allocate more than a 5 MiB
+        // batch ahead of the data actually in the stream.
+        allocated = std::min(size, std::max(allocated + MAX_VECTOR_ALLOCATE / sizeof(std::vector<unsigned char>), 2 * allocated));
+        stack.reserve(allocated);
+        while (stack.size() < allocated) {
+            stack.emplace_back();
+            s >> stack.back();
+        }
+    }
+}
+
+/** Number of witness stack items carried by a transaction, across all inputs. */
+template<typename TxType>
+size_t CountWitnessItems(const TxType& tx)
+{
+    size_t items{0};
+    for (const auto& txin : tx.vin) {
+        items += txin.scriptWitness.stack.size();
+    }
+    return items;
+}
+
+/**
+ * Formatter wrapping a transaction formatter that bounds the total number of
+ * witness stack items across the vector being deserialized. A VectorFormatter
+ * reuses one formatter object for every element, so the running total covers
+ * the whole vector (e.g. all transactions of a block).
+ */
+template <typename TxFormatter>
+struct TxWitnessLimitFormatter
+{
+    size_t m_witness_items{0};
+    TxFormatter m_formatter;
+
+    template<typename Stream, typename TxType>
+    void Ser(Stream& s, const TxType& tx) { m_formatter.Ser(s, tx); }
+
+    template<typename Stream, typename TxType>
+    void Unser(Stream& s, TxType& tx)
+    {
+        m_formatter.Unser(s, tx);
+        m_witness_items += CountWitnessItems(*tx);
+        if (m_witness_items > MAX_WITNESS_ITEMS_PER_TX) {
+            throw std::ios_base::failure("Too many witness items");
+        }
+    }
+};
+
+/**
  * Basic transaction serialization format:
  * - int32_t nVersion
  * - std::vector<CTxIn> vin
@@ -381,8 +457,9 @@ inline void UnserializeTransaction(TxType& tx, Stream& s) {
     if ((flags & 1) && fAllowWitness) {
         /* The witness flag is present, and we support witnesses. */
         flags ^= 1;
+        size_t witness_item_budget{MAX_WITNESS_ITEMS_PER_TX};
         for (size_t i = 0; i < tx.vin.size(); i++) {
-            s >> tx.vin[i].scriptWitness.stack;
+            UnserializeWitnessStack(s, tx.vin[i].scriptWitness.stack, witness_item_budget);
         }
         if (!tx.HasWitness()) {
             /* It's illegal to encode witnesses when all witness stacks are empty. */

@@ -334,6 +334,34 @@ BOOST_AUTO_TEST_CASE(superfluous_witness_record_is_rejected)
     RejectTransaction(Bytes(stream), "Superfluous witness record");
 }
 
+// A witness stack claiming more items than could ever fit in a valid block is
+// rejected before anything is allocated for it.
+BOOST_AUTO_TEST_CASE(witness_item_count_is_bounded)
+{
+    auto tx = Canonical();
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << tx.nVersion << uint8_t{0} << uint8_t{1} << tx.vin << tx.vout;
+    WriteCompactSize(stream, MAX_WITNESS_ITEMS_PER_TX + 1);
+    RejectTransaction(Bytes(stream), "Too many witness items");
+}
+
+// The witness item budget is shared across all of a transaction's inputs.
+BOOST_AUTO_TEST_CASE(witness_item_budget_spans_inputs)
+{
+    auto tx = Canonical();
+    tx.vin.emplace_back(uint256::ONE, 4);
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << tx.nVersion << uint8_t{0} << uint8_t{1} << tx.vin << tx.vout;
+    // First input: two empty witness items, honestly encoded.
+    WriteCompactSize(stream, 2);
+    WriteCompactSize(stream, 0);
+    WriteCompactSize(stream, 0);
+    // Second input: claims the full per-transaction budget, which the first
+    // input's items have already partly consumed.
+    WriteCompactSize(stream, MAX_WITNESS_ITEMS_PER_TX);
+    RejectTransaction(Bytes(stream), "Too many witness items");
+}
+
 // An absent MWEB payload denotes HogEx only when the transaction has at least one canonical output.
 BOOST_AUTO_TEST_CASE(hogex_without_outputs_is_rejected)
 {

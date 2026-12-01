@@ -66,7 +66,9 @@ public:
 
     SERIALIZE_METHODS(BlockTransactions, obj)
     {
-        READWRITE(obj.blockhash, Using<VectorFormatter<TransactionCompression>>(obj.txn));
+        // Bound the witness stack items accepted across the whole message
+        // (see MAX_WITNESS_ITEMS_PER_TX).
+        READWRITE(obj.blockhash, Using<VectorFormatter<TxWitnessLimitFormatter<TransactionCompression>>>(obj.txn));
     }
 };
 
@@ -78,6 +80,26 @@ struct PrefilledTransaction {
     CTransactionRef tx;
 
     SERIALIZE_METHODS(PrefilledTransaction, obj) { READWRITE(COMPACTSIZE(obj.index), Using<TransactionCompression>(obj.tx)); }
+};
+
+/** Formatter for a vector of PrefilledTransaction that bounds the witness
+ * stack items accepted across the vector (see MAX_WITNESS_ITEMS_PER_TX). */
+struct PrefilledTransactionLimitFormatter
+{
+    size_t m_witness_items{0};
+
+    template<typename Stream>
+    void Ser(Stream& s, const PrefilledTransaction& prefilled) { s << prefilled; }
+
+    template<typename Stream>
+    void Unser(Stream& s, PrefilledTransaction& prefilled)
+    {
+        s >> prefilled;
+        m_witness_items += CountWitnessItems(*prefilled.tx);
+        if (m_witness_items > MAX_WITNESS_ITEMS_PER_TX) {
+            throw std::ios_base::failure("Too many witness items");
+        }
+    }
 };
 
 typedef enum ReadStatus_t
@@ -121,7 +143,7 @@ public:
     {
         const bool fAllowMWEB = !(s.GetVersion() & SERIALIZE_NO_MWEB);
 
-        READWRITE(obj.header, obj.nonce, Using<VectorFormatter<CustomUintFormatter<SHORTTXIDS_LENGTH>>>(obj.shorttxids), obj.prefilledtxn);
+        READWRITE(obj.header, obj.nonce, Using<VectorFormatter<CustomUintFormatter<SHORTTXIDS_LENGTH>>>(obj.shorttxids), Using<VectorFormatter<PrefilledTransactionLimitFormatter>>(obj.prefilledtxn));
         if (fAllowMWEB) {
             READWRITE(obj.mweb_block);
         }

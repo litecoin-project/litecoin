@@ -105,7 +105,9 @@ public:
         SER_READ(obj, obj.fChecked = false);
         SER_READ(obj, obj.mweb_block.SetNull());
         READWRITEAS(CBlockHeader, obj);
-        READWRITE(obj.vtx);
+        // Same wire format as a plain vector, but bounds the witness stack
+        // items accepted across the whole block (see MAX_WITNESS_ITEMS_PER_TX).
+        READWRITE(Using<VectorFormatter<TxWitnessLimitFormatter<DefaultFormatter>>>(obj.vtx));
         if (!(s.GetVersion() & SERIALIZE_NO_MWEB)) {
             if (obj.vtx.size() >= 2 && obj.vtx.back()->IsHogEx()) {
                 READWRITE(obj.mweb_block);
