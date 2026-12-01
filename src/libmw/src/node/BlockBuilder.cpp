@@ -65,32 +65,18 @@ bool BlockBuilder::AddTransaction(const Transaction::CPtr& pTransaction, const s
         }
     }
 
-    // Validate transaction
-    if (const auto tx_error = pTransaction->Validate()) {
-        LogPrintf("Failed to validate transaction %s. Error: %s\n", pTransaction->Format(), ConsensusErrorString(*tx_error));
-        return false;
-    }
-    
+    // All checks that can refuse the candidate without verifying signatures or
+    // rangeproofs run first. Refused candidates stay in the mempool and are
+    // retried on every template, so running the expensive Validate() before
+    // these checks would let a peer buy repeated full verification of
+    // transactions that can never be staged.
+
     // Kernel IDs must remain unique in the aggregate block body.
     for (const mw::Kernel& kernel : pTransaction->GetKernels()) {
         if (m_stagedKernels.count(kernel.GetKernelID()) != 0) {
             LogPrintf("Kernel %s already staged\n", kernel.GetKernelID().Format());
             return false;
         }
-    }
-
-    // Individually valid transactions can form unrepresentable group identities
-    // when aggregated. Incremental checks keep template construction linear.
-    auto kernel_sums = m_kernelSums;
-    auto stealth_sums = m_stealthSums;
-    if (const auto error = KernelSumValidator::ValidateAndAdd(*pTransaction, kernel_sums)) {
-        LogPrintf("Transaction is incompatible with staged MWEB kernel sums: %s\n", ConsensusErrorString(*error));
-        return false;
-    }
-    if (const auto error = StealthSumValidator::ValidateAndAdd(
-            pTransaction->GetStealthOffset(), pTransaction->GetBody(), stealth_sums)) {
-        LogPrintf("Transaction is incompatible with staged MWEB stealth sums: %s\n", ConsensusErrorString(*error));
-        return false;
     }
 
     // Make sure all inputs are available.
@@ -117,6 +103,27 @@ bool BlockBuilder::AddTransaction(const Transaction::CPtr& pTransaction, const s
             LogPrintf("Output %s already staged\n", output.GetOutputID().Format());
             return false;
         }
+    }
+
+    // Individually valid transactions can form unrepresentable group identities
+    // when aggregated. Incremental checks keep template construction linear.
+    auto kernel_sums = m_kernelSums;
+    auto stealth_sums = m_stealthSums;
+    if (const auto error = KernelSumValidator::ValidateAndAdd(*pTransaction, kernel_sums)) {
+        LogPrintf("Transaction is incompatible with staged MWEB kernel sums: %s\n", ConsensusErrorString(*error));
+        return false;
+    }
+    if (const auto error = StealthSumValidator::ValidateAndAdd(
+            pTransaction->GetStealthOffset(), pTransaction->GetBody(), stealth_sums)) {
+        LogPrintf("Transaction is incompatible with staged MWEB stealth sums: %s\n", ConsensusErrorString(*error));
+        return false;
+    }
+
+    // Validate transaction (signatures and rangeproofs) only once every check
+    // that could still refuse the candidate has passed.
+    if (const auto tx_error = pTransaction->Validate()) {
+        LogPrintf("Failed to validate transaction %s. Error: %s\n", pTransaction->Format(), ConsensusErrorString(*tx_error));
+        return false;
     }
 
     m_stagedTxs.push_back(pTransaction);
