@@ -66,7 +66,7 @@ namespace std
     {
         size_t operator()(const SignedMessage& msg) const
         {
-            CSipHasher hasher(0, 0);
+            CSipHasher hasher(mw::GetHashSeed().first, mw::GetHashSeed().second);
             mw::Hash hash = msg.GetHash();
             hasher.Write(hash.data(), hash.size());
             return static_cast<size_t>(hasher.Finalize());

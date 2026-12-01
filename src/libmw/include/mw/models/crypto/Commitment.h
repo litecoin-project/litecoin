@@ -5,6 +5,7 @@
 // file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 #include <mw/common/Traits.h>
+#include <mw/models/crypto/Hash.h>
 #include <mw/models/crypto/SecretKey.h>
 #include <crypto/siphash.h>
 
@@ -88,7 +89,7 @@ namespace std
     {
         size_t operator()(const Commitment& commitment) const
         {
-            CSipHasher hasher(0, 0);
+            CSipHasher hasher(mw::GetHashSeed().first, mw::GetHashSeed().second);
             hasher.Write(commitment.data(), commitment.size());
             return static_cast<size_t>(hasher.Finalize());
         }
