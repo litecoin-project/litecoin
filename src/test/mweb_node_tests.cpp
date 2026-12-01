@@ -799,8 +799,9 @@ BOOST_AUTO_TEST_CASE(MissingMWEBInputIsReportedAsMutatedBlock)
         "mweb-connect-failed-utxo-missing");
 }
 
-// Changing the input's public key invalidates its signature and is rejected before accessing the stored coin.
-BOOST_AUTO_TEST_CASE(InvalidInputSignatureIsRejectedBeforeApplyingState)
+// An input public key that does not match the stored coin is noticed while
+// binding the body to the state, before any signature is verified.
+BOOST_AUTO_TEST_CASE(MismatchedInputKeyIsRejectedByStateBinding)
 {
     const test::Tx transaction = BuildSpendOfPreviousOutput();
     CBlock block = BuildBlock({transaction});
@@ -808,6 +809,28 @@ BOOST_AUTO_TEST_CASE(InvalidInputSignatureIsRejectedBeforeApplyingState)
     mw::MutableInput input{block.mweb_block.m_block->GetInputs().front().GetOutputID()};
     input.Update(block.mweb_block.m_block->GetInputs().front());
     input.output_pubkey = PublicKey::Random();
+    BOOST_REQUIRE(input.Finalized().has_value());
+    block.mweb_block = MWEB::Block{
+        mw::MutBlock{block.mweb_block.m_block}
+            .SetInputs({*input.Finalized()})
+            .Build()};
+
+    ExpectConnectReject(
+        block,
+        BlockValidationResult::BLOCK_MUTATED,
+        "mweb-connect-failed-utxo-mismatch");
+}
+
+// With the stored coin matching, a corrupted input signature is caught by the
+// deferred signature verification once the body has been bound to the state.
+BOOST_AUTO_TEST_CASE(InvalidInputSignatureIsRejectedAtConnect)
+{
+    const test::Tx transaction = BuildSpendOfPreviousOutput();
+    CBlock block = BuildBlock({transaction});
+
+    mw::MutableInput input{block.mweb_block.m_block->GetInputs().front().GetOutputID()};
+    input.Update(block.mweb_block.m_block->GetInputs().front());
+    input.signature = Signature{};
     BOOST_REQUIRE(input.Finalized().has_value());
     block.mweb_block = MWEB::Block{
         mw::MutBlock{block.mweb_block.m_block}

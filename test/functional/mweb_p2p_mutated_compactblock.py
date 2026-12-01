@@ -119,7 +119,10 @@ class MWEBP2PMutatedCompactBlockTest(BitcoinTestFramework):
         mutated_block.rehash()
         assert_equal(mutated_block.sha256, valid_block.sha256)
 
-        with victim.assert_debug_log(expected_msgs=["bad-blk-mweb", "Misbehaving"], timeout=10):
+        # The swapped keys no longer match the spent coins, which the node
+        # notices while connecting the body to the MWEB UTXO set, before it
+        # verifies any signature.
+        with victim.assert_debug_log(expected_msgs=["mweb-connect-failed-utxo-mismatch", "Misbehaving"], timeout=10):
             peer.send_compact_block(mutated_block)
             peer.wait_for_disconnect(timeout=10)
 

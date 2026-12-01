@@ -76,6 +76,10 @@ public:
     //
     bool HasValidKernelMMR() const;
     [[nodiscard]] std::optional<EConsensusError> Validate() const noexcept;
+    /** The cheap, hash-only checks: body structure, lock height and kernel MMR. */
+    [[nodiscard]] std::optional<EConsensusError> ValidateStructure() const noexcept;
+    /** The curve operations: the stealth sum and every signature and range proof. */
+    [[nodiscard]] std::optional<EConsensusError> ValidateCrypto() const noexcept;
 
 private:
     mw::Header::CPtr m_pHeader;

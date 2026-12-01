@@ -110,8 +110,11 @@ private:
     /// * MWEB Inputs, outputs, and kernels are properly sorted
     /// * No invalid duplicate MWEB inputs, outputs, or kernels
     /// * Kernel MMR size and root match the MWEB header
-    /// * All signatures and rangeproofs are valid
     /// * Owner/Stealth sums balance, proving the sender(s) knew the input receiver keys
+    ///
+    /// The body's signatures and range proofs are deliberately not verified here:
+    /// ConnectBlock verifies them once ApplyBlock has tied the body to the
+    /// committed MWEB header and the UTXO set.
     /// </summary>
     /// <param name="block">The CBlock to validate.</param>
     /// <returns>True if all validation checks succeed.</returns>

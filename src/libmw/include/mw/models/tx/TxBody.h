@@ -111,6 +111,10 @@ public:
     /// </summary>
     /// <returns>std::nullopt when valid, or the specific consensus error.</returns>
     [[nodiscard]] std::optional<EConsensusError> Validate() const noexcept;
+    /** The cheap structural checks: weight, sorting and duplicates. */
+    [[nodiscard]] std::optional<EConsensusError> ValidateStructure() const noexcept;
+    /** The expensive checks: every signature and range proof. */
+    [[nodiscard]] std::optional<EConsensusError> ValidateCrypto() const noexcept;
 
 private:
     // List of inputs spent by the transaction.

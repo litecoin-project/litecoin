@@ -99,6 +99,15 @@ int32_t TxBody::GetLockHeight() const noexcept
 }
 
 std::optional<EConsensusError> TxBody::Validate() const noexcept
+{
+    if (const auto structure_error = ValidateStructure()) {
+        return structure_error;
+    }
+
+    return ValidateCrypto();
+}
+
+std::optional<EConsensusError> TxBody::ValidateStructure() const noexcept
 try {
     // Verify weight
     if (Weight::ExceedsMaximum(*this)) {
@@ -134,6 +143,14 @@ try {
         return EConsensusError::DUPLICATES;
     }
 
+    return std::nullopt;
+} catch (const std::exception&) {
+    // Data that cannot even be processed for validation is invalid data.
+    return EConsensusError::BAD_STATE;
+}
+
+std::optional<EConsensusError> TxBody::ValidateCrypto() const noexcept
+try {
     //
     // Verify all signatures
     //

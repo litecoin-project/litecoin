@@ -165,9 +165,14 @@ bool Node::ContextualCheckBlock(const CBlock& block, const Consensus::Params& co
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "extra-hogex-input", "HogEx contains unexpected input(s)");
     }
 
-    // Verify that the mw::Block is valid, and the pegins and pegouts all match.
+    // Verify that the mw::Block's structure is valid, and the pegins and
+    // pegouts all match. The body's signatures and range proofs are verified
+    // in ConnectBlock, once ApplyBlock has tied the body to the committed
+    // MWEB header and the UTXO set: the block hash does not commit to the
+    // input and output bytes, so before that binding an invented body could
+    // buy the expensive verification for free, repeatedly, per connection.
     if (!MWEB::Node::ValidateMWEBBlock(block)) {
-        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb", "BlockValidator::ValidateBlock failed");
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb", "BlockValidator::ValidateBlockStructure failed");
     }
 
     return true;
@@ -199,9 +204,9 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
         hogex_pegouts.push_back(PegOutCoin(out.nValue, {pubkey.begin(), pubkey.end()}));
     }
 
-    // Call into the libmw context-free block validator to validate the TxBody,
-    // and verify that the pegins and pegouts all match.
-    return BlockValidator::ValidateBlock(block.mweb_block.m_block, block_pegins, hogex_pegouts);
+    // Call into the libmw context-free block validator to validate the TxBody's
+    // structure, and verify that the pegins and pegouts all match.
+    return BlockValidator::ValidateBlockStructure(block.mweb_block.m_block, block_pegins, hogex_pegouts);
 }
 
 bool Node::ConnectBlock(const CBlock& block, const Consensus::Params& consensus_params, const ChainstateManager& chainman, const CBlockIndex* pindexPrev, CBlockUndo& blockundo, mw::CoinsViewCache& mweb_view, BlockValidationState& state)
@@ -274,6 +279,11 @@ bool Node::ConnectBlock(const CBlock& block, const Consensus::Params& consensus_
             !consensus_params.mweb_input_metadata_grandfather_blockhash.IsNull()
             && block.GetHash() == consensus_params.mweb_input_metadata_grandfather_blockhash;
 
+        // ApplyBlock ties the body to the MWEB header committed by the block
+        // hash (output and leafset roots) and to the UTXO set, so it runs
+        // before the body's signatures and range proofs are verified: a body
+        // that does not match the committed header is rejected without any
+        // expensive cryptography.
         try {
             blockundo.mwundo = mweb_view.ApplyBlock(block.mweb_block.m_block, allow_historical_metadata_mismatch);
         } catch (const ValidationException& e) {
@@ -296,6 +306,14 @@ bool Node::ConnectBlock(const CBlock& block, const Consensus::Params& consensus_
                         strprintf("MWEB::Node::ConnectBlock(): Frozen MWEB output spent: %s", input.GetOutputID().ToHex()));
                 }
             }
+        }
+
+        // The body now matches the committed MWEB header and the UTXO set, so
+        // it is worth verifying its signatures and range proofs. The block
+        // hash commits to the kernels (through the kernel root) but not to
+        // these proofs, so a failure is mutated data, not an invalid hash.
+        if (!BlockValidator::ValidateBlockCrypto(block.mweb_block.m_block)) {
+            return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb", "BlockValidator::ValidateBlockCrypto failed");
         }
     }
 

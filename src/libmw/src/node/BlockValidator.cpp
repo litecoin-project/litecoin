@@ -9,9 +9,17 @@ bool BlockValidator::ValidateBlock(
     const std::vector<PegInCoin>& pegInCoins,
     const std::vector<PegOutCoin>& pegOutCoins) noexcept
 {
+    return ValidateBlockStructure(pBlock, pegInCoins, pegOutCoins) && ValidateBlockCrypto(pBlock);
+}
+
+bool BlockValidator::ValidateBlockStructure(
+    const mw::Block::CPtr& pBlock,
+    const std::vector<PegInCoin>& pegInCoins,
+    const std::vector<PegOutCoin>& pegOutCoins) noexcept
+{
     assert(pBlock != nullptr);
 
-    std::optional<EConsensusError> error = pBlock->Validate();
+    std::optional<EConsensusError> error = pBlock->ValidateStructure();
     if (!error) {
         error = ValidatePegInCoins(pBlock, pegInCoins);
     }
@@ -20,6 +28,18 @@ bool BlockValidator::ValidateBlock(
     }
 
     if (error) {
+        LogPrintf("Failed to validate %s. Error: %s\n", pBlock->Format(), ConsensusErrorString(*error));
+        return false;
+    }
+
+    return true;
+}
+
+bool BlockValidator::ValidateBlockCrypto(const mw::Block::CPtr& pBlock) noexcept
+{
+    assert(pBlock != nullptr);
+
+    if (const auto error = pBlock->ValidateCrypto()) {
         LogPrintf("Failed to validate %s. Error: %s\n", pBlock->Format(), ConsensusErrorString(*error));
         return false;
     }
