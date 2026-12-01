@@ -338,7 +338,16 @@ bool Node::CheckTransaction(const CTransaction& tx, TxValidationState& state)
         }
     }
 
+    return true;
+}
+
+bool Node::CheckTransactionMWEB(const CTransaction& tx, TxValidationState& state)
+{
     // If the transaction has MWEB data, call the libmw transaction validation logic.
+    // This verifies every MWEB signature and range proof, so callers should run it
+    // only after the cheap checks - in particular after the inputs were found, so
+    // that an orphan transaction cannot be made to repeat this work every time one
+    // of its parents arrives.
     if (tx.HasMWEBTx()) {
         if (const auto tx_error = tx.mweb_tx.m_transaction->Validate()) {
             return state.Invalid(TxValidationResult::TX_WITNESS_MUTATED, strprintf("bad-mweb-txn-%s", ConsensusErrorRejectSuffix(*tx_error)));

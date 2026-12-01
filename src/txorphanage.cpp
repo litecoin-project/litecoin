@@ -170,6 +170,25 @@ std::pair<CTransactionRef, NodeId> TxOrphanage::GetTx(const uint256& txid) const
     return {it->second.tx, it->second.fromPeer};
 }
 
+void TxOrphanage::SetFirstMissingInput(const uint256& txid, std::optional<AnyOutputID> input)
+{
+    AssertLockHeld(g_cs_orphans);
+
+    const auto it = m_orphans.find(txid);
+    if (it != m_orphans.end()) {
+        it->second.first_missing_input = std::move(input);
+    }
+}
+
+std::optional<AnyOutputID> TxOrphanage::GetFirstMissingInput(const uint256& txid) const
+{
+    AssertLockHeld(g_cs_orphans);
+
+    const auto it = m_orphans.find(txid);
+    if (it == m_orphans.end()) return std::nullopt;
+    return it->second.first_missing_input;
+}
+
 void TxOrphanage::EraseForBlock(const CBlock& block)
 {
     LOCK(g_cs_orphans);

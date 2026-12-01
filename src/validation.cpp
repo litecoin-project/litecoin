@@ -973,6 +973,15 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
+    // MWEB: Validate the MWEB payload's signatures, range proofs and sums.
+    // This runs after the input checks so that a transaction with missing
+    // inputs is rejected before the expensive verification: orphans are
+    // re-validated every time one of their parents arrives, and this work
+    // is not usefully cached against a sender who varies the payload.
+    if (!MWEB::Node::CheckTransactionMWEB(tx, state)) {
+        return false; // state filled in by CheckTransactionMWEB
+    }
+
     // This is const, but calls into the back end CoinsViews. The CCoinsViewDB at the bottom of the
     // hierarchy brings the best block into scope. See CCoinsViewDB::GetBestBlock().
     m_view.GetBestBlock();

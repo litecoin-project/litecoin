@@ -31,6 +31,15 @@ public:
      */
     std::pair<CTransactionRef, NodeId> GetTx(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans);
 
+    /** Record the input whose missing previous output last made the
+     * transaction an orphan. While that output is still unavailable, a
+     * reconsideration cannot succeed and can be skipped without repeating
+     * the validation work up to that input. */
+    void SetFirstMissingInput(const uint256& txid, std::optional<AnyOutputID> input) EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans);
+
+    /** The input recorded by SetFirstMissingInput, if any. */
+    std::optional<AnyOutputID> GetFirstMissingInput(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans);
+
     /** Erase an orphan by txid */
     int EraseTx(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(g_cs_orphans);
 
@@ -60,6 +69,8 @@ protected:
         NodeId fromPeer;
         int64_t nTimeExpire;
         size_t list_pos;
+        //! The first input found missing when the transaction was last validated.
+        std::optional<AnyOutputID> first_missing_input;
     };
 
     /** Map from txid to orphan transaction record. Limited by

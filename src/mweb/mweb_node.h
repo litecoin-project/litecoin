@@ -69,16 +69,9 @@ public:
     );
 
     /// <summary>
-    /// Performs basic context-independent validation checks on individual transactions.
-    /// The following rules are verified:
-    /// * No pegin witness programs are included in Coinbase and HogEx outputs
-    /// * Kernel sums balance, proving no inflation occurred, and the sender(s) knew the input blinding factors
-    /// * Owner/Stealth sums balance, proving the sender(s) knew the input receiver keys
-    /// * MWEB transaction does not exceed max weight
-    /// * Inputs, outputs, and kernels are properly sorted
-    /// * No invalid duplicate inputs, outputs, or kernels
-    /// * All signatures and rangeproofs are valid
-    /// * Kernel features are valid
+    /// Performs the cheap context-independent validation checks on individual
+    /// transactions: that the transaction's pegins match the pegin outputs it
+    /// carries, and that no pegout pays to a pegin script.
     ///
     /// WARNING: Don't apply this when validating blocks that pre-date MWEB activation.
     /// </summary>
@@ -87,9 +80,29 @@ public:
     /// <returns>True if all validation checks succeed.</returns>
     static bool CheckTransaction(const CTransaction& tx, TxValidationState& state);
 
+    /// <summary>
+    /// Performs the expensive context-independent validation of the MWEB payload.
+    /// The following rules are verified:
+    /// * Kernel sums balance, proving no inflation occurred, and the sender(s) knew the input blinding factors
+    /// * Owner/Stealth sums balance, proving the sender(s) knew the input receiver keys
+    /// * MWEB transaction does not exceed max weight
+    /// * Inputs, outputs, and kernels are properly sorted
+    /// * No invalid duplicate inputs, outputs, or kernels
+    /// * All signatures and rangeproofs are valid
+    /// * Kernel features are valid
+    ///
+    /// This verifies every MWEB signature and range proof, so it should run only
+    /// after the cheap checks - in particular after the transaction's inputs were
+    /// found to exist.
+    /// </summary>
+    /// <param name="tx">The CTransaction to validate.</param>
+    /// <param name="state">The CValidationState to update if validation fails.</param>
+    /// <returns>True if all validation checks succeed.</returns>
+    static bool CheckTransactionMWEB(const CTransaction& tx, TxValidationState& state);
+
 private:
     /// <summary>
-    /// Validates that the block contains an MWEB block that adheres to the consensus rules.
+    /// Validates the structure of the block's MWEB block against the consensus rules.
     /// The following rules are verified:
     /// * Peg-In kernels match canonical peg-in outputs (amounts and commitments)
     /// * Peg-Out kernels match HogEx peg-out outputs (amounts and scriptPubKeys)

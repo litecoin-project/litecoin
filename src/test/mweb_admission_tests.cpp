@@ -341,13 +341,19 @@ BOOST_AUTO_TEST_CASE(relay_input_check_precedes_mweb_body_validation)
     Accept(valid);
 }
 
-// A within-limit invalid signature is a witness mutation, even when the transaction also has a nonstandard peg-out script.
-BOOST_AUTO_TEST_CASE(mweb_verification_precedes_script_standardness)
+// The expensive MWEB signature and range-proof verification runs only after the
+// cheap policy checks, so a nonstandard peg-out script is reported even when the
+// transaction's signature is also invalid, and an invalid signature on an
+// otherwise standard transaction is still a witness mutation.
+BOOST_AUTO_TEST_CASE(script_standardness_precedes_mweb_verification)
 {
     const auto funding = FundMWEB();
     auto tx = Spend(funding, MWEB_FEE, {{COIN, CScript() << OP_TRUE}});
     tx.mweb_tx.kernels.front().signature = Signature{};
-    Reject(tx, TxValidationResult::TX_WITNESS_MUTATED, "bad-mweb-txn-invalid-sig");
+    Reject(tx, TxValidationResult::TX_NOT_STANDARD, "scriptpubkey");
+    auto standard = Spend(funding);
+    standard.mweb_tx.kernels.front().signature = Signature{};
+    Reject(standard, TxValidationResult::TX_WITNESS_MUTATED, "bad-mweb-txn-invalid-sig");
     Reject(Spend(funding, MWEB_FEE, {{COIN, CScript() << OP_TRUE}}), TxValidationResult::TX_NOT_STANDARD, "scriptpubkey");
 }
 

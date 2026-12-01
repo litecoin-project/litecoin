@@ -932,7 +932,9 @@ BOOST_AUTO_TEST_CASE(InvalidMWEBSignatureIncludesConsensusErrorInRejectReason)
     const CTransaction transaction{mutable_transaction};
     TxValidationState state;
 
-    BOOST_CHECK(!MWEB::Node::CheckTransaction(transaction, state));
+    // The cheap structural checks do not verify signatures.
+    BOOST_CHECK(MWEB::Node::CheckTransaction(transaction, state));
+    BOOST_CHECK(!MWEB::Node::CheckTransactionMWEB(transaction, state));
     BOOST_CHECK_EQUAL(state.GetResult(), TxValidationResult::TX_WITNESS_MUTATED);
     BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-mweb-txn-invalid-sig");
 }
