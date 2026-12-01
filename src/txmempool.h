@@ -606,6 +606,13 @@ public:
     std::map<mw::Hash, const CTransaction*> mapTxOutputs_MWEB GUARDED_BY(cs);
 
     /**
+     * Maps MWEB kernel IDs to mempool transactions that carry them. A kernel
+     * can only be included in a block once, so two transactions sharing a
+     * kernel (e.g. a transaction and an aggregate containing it) conflict.
+     */
+    std::map<mw::Hash, const CTransaction*> mapTxKernels_MWEB GUARDED_BY(cs);
+
+    /**
      * FIFO cache of txs recently removed from the mempool keyed by kernel ID.
      */
     FIFOCache<mw::Hash, CTransactionRef> recentTxsByKernel GUARDED_BY(cs){DEFAULT_MEMPOOL_MWEB_CACHE_SIZE};

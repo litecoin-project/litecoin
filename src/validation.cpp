@@ -904,6 +904,38 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
+    // MWEB: A kernel can only be included in a block once, but kernels commit to
+    // neither inputs nor outputs, so a different transaction (e.g. an aggregate)
+    // can carry a kernel already carried by a mempool transaction. Unless that
+    // transaction is one this transaction replaces (a same-body replacement
+    // always spends the original's inputs, so the original is in m_conflicts),
+    // treat the shared kernel as an unsupported conflict: a block mining one
+    // would silently evict the other.
+    for (const mw::Hash& kernel_id : tx.mweb_tx.GetKernelIDs()) {
+        const auto kernel_iter = m_pool.mapTxKernels_MWEB.find(kernel_id);
+        if (kernel_iter != m_pool.mapTxKernels_MWEB.end() &&
+            ws.m_conflicts.count(kernel_iter->second->GetHash()) == 0) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "mweb-kernel-conflict");
+        }
+    }
+
+    // MWEB: An output ID does not commit to the transaction that creates it, so a
+    // balanced transaction can re-create an output that already exists. Such a
+    // copy can never be mined while the original output exists, but every block
+    // template would fully re-verify it. Reject copies of outputs that are
+    // already on chain or created by a mempool transaction this one does not
+    // replace.
+    for (const mw::Hash& output_id : tx.mweb_tx.GetOutputIDs()) {
+        const auto output_iter = m_pool.mapTxOutputs_MWEB.find(output_id);
+        if (output_iter != m_pool.mapTxOutputs_MWEB.end() &&
+            ws.m_conflicts.count(output_iter->second->GetHash()) == 0) {
+            return state.Invalid(TxValidationResult::TX_CONFLICT, "mweb-output-already-in-mempool");
+        }
+        if (m_active_chainstate.CoinsTip().HaveCoin(AnyOutputID{output_id})) {
+            return state.Invalid(TxValidationResult::TX_CONFLICT, "mweb-output-already-known");
+        }
+    }
+
     LockPoints lp;
     m_view.SetBackend(m_viewmempool);
 

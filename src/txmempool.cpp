@@ -515,6 +515,11 @@ void CTxMemPool::addUnchecked(const CTxMemPoolEntry &entry, setEntries &setAnces
         mapTxOutputs_MWEB.insert(std::make_pair(output_id, &tx));
     }
 
+    // MWEB: Add transaction to mapTxKernels_MWEB for each kernel
+    for (const mw::Hash& kernel_id : tx.mweb_tx.GetKernelIDs()) {
+        mapTxKernels_MWEB.insert(std::make_pair(kernel_id, &tx));
+    }
+
     // Don't bother worrying about child transactions of this one.
     // Normal case of a new transaction arriving is that there can't be any
     // children, because such children would be orphans.
@@ -563,6 +568,11 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
     // MWEB: Remove transaction from mapTxOutputs_MWEB for each output
     for (const mw::Hash& output_id : ptx->mweb_tx.GetOutputIDs()) {
         mapTxOutputs_MWEB.erase(output_id);
+    }
+
+    // MWEB: Remove transaction from mapTxKernels_MWEB for each kernel
+    for (const mw::Hash& kernel_id : ptx->mweb_tx.GetKernelIDs()) {
+        mapTxKernels_MWEB.erase(kernel_id);
     }
 
     // MWEB: When removing MWEB transactions from the mempool after a block is connected,
@@ -756,13 +766,22 @@ void CTxMemPool::removeForBlock(const CBlock& block, unsigned int nBlockHeight, 
                 [&block_spent_set](const mw::Hash& spent_id) {
                     return block_spent_set.count(spent_id) != 0;
                 });
+            // Output IDs do not commit to their creating transaction, so a
+            // different mempool transaction can create an output this block
+            // creates. It cannot be mined while that output exists.
+            const auto tx_outputs = ptx->mweb_tx.GetOutputIDs();
+            const bool creates_block_output = std::any_of(
+                tx_outputs.begin(), tx_outputs.end(),
+                [&block_output_set](const mw::Hash& output_id) {
+                    return block_output_set.count(output_id) != 0;
+                });
             const bool canonical_side_mined = ptx->IsMWEBOnly()
                 || block_txids.count(ptx->GetHash()) != 0;
             const bool tx_mined = canonical_side_mined && all_kernels_mined(*ptx);
 
             if (tx_mined) {
                 mined_hashes.insert(ptx->GetHash());
-            } else if (shares_kernel || spends_block_input) {
+            } else if (shares_kernel || spends_block_input || creates_block_output) {
                 conflicts.push_back(std::move(ptx));
             }
         }
@@ -900,6 +919,7 @@ void CTxMemPool::_clear()
     mapTx.clear();
     mapNextTx.clear();
     mapTxOutputs_MWEB.clear();
+    mapTxKernels_MWEB.clear();
     totalTxSize = 0;
     m_total_fee = 0;
     cachedInnerUsage = 0;
@@ -930,6 +950,7 @@ void CTxMemPool::check(const CCoinsViewCache& active_coins_tip, int64_t spendhei
     uint64_t innerUsage = 0;
     uint64_t prev_ancestor_count{0};
     size_t check_mweb_outputs{0};
+    size_t check_mweb_kernels{0};
 
     CCoinsViewCache mempoolDuplicate(const_cast<CCoinsViewCache*>(&active_coins_tip));
 
@@ -1030,6 +1051,14 @@ void CTxMemPool::check(const CCoinsViewCache& active_coins_tip, int64_t spendhei
         assert(it->GetSizeWithDescendants() >= child_sizes + it->GetTxSize());
         assert(it->GetMWEBWeightWithDescendants() >= child_mweb_weight + it->GetMWEBWeight());
 
+        // Check each kernel against mapTxKernels_MWEB
+        for (const mw::Hash& kernel_id : tx.mweb_tx.GetKernelIDs()) {
+            ++check_mweb_kernels;
+            const auto mweb_kernel_iter = mapTxKernels_MWEB.find(kernel_id);
+            assert(mweb_kernel_iter != mapTxKernels_MWEB.end());
+            assert(mweb_kernel_iter->second == &tx);
+        }
+
         TxValidationState dummy_state; // Not used. CheckTxInputs() should always pass
         CAmount txfee = 0;
         assert(!tx.IsCoinBase());
@@ -1055,6 +1084,16 @@ void CTxMemPool::check(const CCoinsViewCache& active_coins_tip, int64_t spendhei
         const CTransaction& tx = it2->GetTx();
         assert(&tx == it->second);
         assert(tx.mweb_tx.GetOutputIDs().count(it->first) == 1);
+    }
+    assert(mapTxKernels_MWEB.size() == check_mweb_kernels);
+    for (auto it = mapTxKernels_MWEB.cbegin(); it != mapTxKernels_MWEB.cend(); it++) {
+        assert(it->second != nullptr);
+        const uint256 hash = it->second->GetHash();
+        indexed_transaction_set::const_iterator it2 = mapTx.find(hash);
+        assert(it2 != mapTx.end());
+        const CTransaction& tx = it2->GetTx();
+        assert(&tx == it->second);
+        assert(tx.mweb_tx.GetKernelIDs().count(it->first) == 1);
     }
 
     assert(totalTxSize == checkTotal);
@@ -1354,7 +1393,7 @@ bool CCoinsViewMemPool::GetMWEBCoin(const mw::Hash& output_id, mw::Coin::CPtr& c
 size_t CTxMemPool::DynamicMemoryUsage() const {
     LOCK(cs);
     // Estimate the overhead of mapTx to be 15 pointers + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage;
+    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapTxKernels_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage;
 }
 
 void CTxMemPool::RemoveUnbroadcastTx(const uint256& txid, const bool unchecked) {

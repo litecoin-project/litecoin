@@ -87,9 +87,10 @@ test::Tx WithExtraKernel(const test::Tx& tx, const std::optional<int32_t> lock_h
 class MWEBMempoolTestingSetup : public TestingSetup
 {
 public:
-    MWEBMempoolTestingSetup()
+    explicit MWEBMempoolTestingSetup(const bool enable_replacement = false)
         : TestingSetup{CBaseChainParams::REGTEST, {
-              "-acceptnonstdtxn=0", "-mempoolreplacement=0", "-limitancestorcount=5",
+              "-acceptnonstdtxn=0", enable_replacement ? "-mempoolreplacement=1" : "-mempoolreplacement=0",
+              "-limitancestorcount=5",
               "-vbparams=mweb:-1:9223372036854775807:0:0"}},
           m_pool{*m_node.mempool},
           m_coins{m_node.chainman->ActiveChainstate().CoinsTip()},
@@ -98,6 +99,7 @@ public:
     {
         SetMockTime(TEST_TIME);
         BOOST_REQUIRE(m_pool.m_require_standard);
+        BOOST_REQUIRE_EQUAL(m_pool.m_enable_rbf, enable_replacement);
         BOOST_REQUIRE_EQUAL(m_pool.m_limits.ancestor_count, ANCESTOR_LIMIT);
     }
 
@@ -207,13 +209,16 @@ public:
         BOOST_REQUIRE_EQUAL(m_pool.size(), expected.size());
         std::map<AnyOutputID, const CTransaction*> spenders;
         std::map<mw::Hash, const CTransaction*> creators;
+        std::map<mw::Hash, const CTransaction*> kernel_carriers;
         for (const auto& tx : expected) {
             BOOST_CHECK(m_pool.get(tx->GetHash()) == tx);
             BOOST_CHECK(m_pool.exists(GenTxid::Wtxid(tx->GetWitnessHash())));
             for (const auto& input : tx->GetInputs()) spenders.emplace(input.GetID(), tx.get());
             for (const auto& output_id : tx->mweb_tx.GetOutputIDs()) creators.emplace(output_id, tx.get());
+            for (const auto& kernel_id : tx->mweb_tx.GetKernelIDs()) kernel_carriers.emplace(kernel_id, tx.get());
         }
         BOOST_CHECK(m_pool.mapTxOutputs_MWEB == creators);
+        BOOST_CHECK(m_pool.mapTxKernels_MWEB == kernel_carriers);
         BOOST_REQUIRE_EQUAL(m_pool.mapNextTx.size(), spenders.size());
         for (const auto& [input, spender] : spenders) {
             BOOST_CHECK(m_pool.isSpent(input));
@@ -331,6 +336,11 @@ public:
 
 // Maturity depends on chain height, not MWEB activation. A few empty regtest
 // blocks and a seeded HogEx output suffice to exercise admission and rollback.
+// Same fixture with transaction replacement enabled, for replacement-path tests.
+struct RBFMWEBMempoolTestingSetup : MWEBMempoolTestingSetup {
+    RBFMWEBMempoolTestingSetup() : MWEBMempoolTestingSetup{/*enable_replacement=*/true} {}
+};
+
 struct PegoutMaturityTestingSetup : public TestingSetup
 {
     PegoutMaturityTestingSetup()
@@ -450,6 +460,130 @@ BOOST_AUTO_TEST_CASE(conflicting_spend_preserves_parent_and_child)
     Accept(child);
     Reject(conflict, TxValidationResult::TX_MEMPOOL_POLICY, "txn-mempool-conflict", {first, child});
     CheckGraph(first, {first}, {first, child});
+}
+
+// Two valid transactions carrying the same kernel but disjoint inputs and outputs conflict:
+// only one of them can ever be mined, so the second is rejected instead of coexisting and
+// letting a block mining the first silently evict a payment inside the second.
+BOOST_AUTO_TEST_CASE(shared_kernel_is_a_mempool_conflict)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+
+    // Attach one shared, independently signed kernel to two otherwise unrelated spends.
+    const auto shared_blind = BlindingFactor::Random();
+    const auto shared_kernel = mw::Kernel::Create(shared_blind, std::nullopt, 0, std::nullopt, {}, std::nullopt, {});
+    const auto with_shared_kernel = [&](const test::Tx& tx) {
+        const auto& original = tx.GetTransaction();
+        auto kernels = original->GetKernels();
+        kernels.push_back(shared_kernel);
+        return test::Tx{mw::Transaction::Create(
+            Blinds(original->GetKernelOffset()).Sub(shared_blind).Total(), original->GetStealthOffset(),
+            original->GetInputs(), original->GetOutputs(), std::move(kernels)), tx.GetOutputs()};
+    };
+
+    const auto decoy = MakeTransactionRef(WithMWEB(with_shared_kernel(Spend(first_funding.GetOutputs().front()))));
+    const auto rival = MakeTransactionRef(WithMWEB(with_shared_kernel(Spend(second_funding.GetOutputs().front()))));
+    Accept(decoy);
+    Reject(rival, TxValidationResult::TX_MEMPOOL_POLICY, "mweb-kernel-conflict", {decoy});
+}
+
+// An aggregate containing a mempool transaction shares that transaction's inputs and kernel;
+// with replacement disabled the input conflict rejects it before the kernel check is reached.
+BOOST_AUTO_TEST_CASE(aggregate_of_mempool_transaction_is_a_conflict)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+    const auto payment = Spend(first_funding.GetOutputs().front());
+    const auto payment_tx = MakeTransactionRef(WithMWEB(payment));
+    Accept(payment_tx);
+
+    const auto other = Spend(second_funding.GetOutputs().front());
+    const test::Tx aggregate{Aggregation::Aggregate({payment.GetTransaction(), other.GetTransaction()}), {}};
+    Reject(MakeTransactionRef(WithMWEB(aggregate)), TxValidationResult::TX_MEMPOOL_POLICY, "txn-mempool-conflict", {payment_tx});
+}
+
+// A fee-bumped replacement that keeps the same MWEB body replaces the original when replacement
+// is enabled: its shared kernels and outputs belong to the transaction being replaced, so the
+// kernel and duplicate-output conflict checks must defer to the replacement machinery.
+BOOST_FIXTURE_TEST_CASE(same_mweb_body_replacement_is_allowed, RBFMWEBMempoolTestingSetup)
+{
+    const auto pegin_mweb = Pegin();
+    CMutableTransaction mutable_original = WithMWEB(pegin_mweb);
+    // Signal BIP125 replaceability and add a canonical change output to bump the fee from.
+    mutable_original.vin.front().nSequence = CTxIn::SEQUENCE_FINAL - 2;
+    mutable_original.vout.emplace_back(COIN, P2WSH_OP_TRUE);
+    const auto original = MakeTransactionRef(mutable_original);
+    {
+        LOCK(cs_main);
+        m_coins.AddCoin(original->vin.front().prevout,
+            Coin{CTxOut{original->GetValueOut() + CANONICAL_FEE, P2WSH_OP_TRUE},
+                 m_node.chainman->ActiveChain().Height(), false}, false);
+    }
+    Accept(original, CANONICAL_FEE + MWEB_FEE);
+
+    CMutableTransaction mutable_replacement = mutable_original;
+    mutable_replacement.vout.back().nValue -= CANONICAL_FEE;
+    const auto replacement = MakeTransactionRef(mutable_replacement);
+    Accept(replacement, 2 * CANONICAL_FEE + MWEB_FEE);
+    CheckPool({replacement});
+}
+
+// An MWEB output ID does not commit to its creating transaction, so a balanced transaction can
+// re-create an output someone else created. Such a copy can never be mined while the original
+// output exists and must be rejected whether the original is in the mempool or on chain.
+BOOST_AUTO_TEST_CASE(duplicate_mweb_output_is_rejected)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+    const auto original_mweb = Spend(first_funding.GetOutputs().front());
+    const auto original = MakeTransactionRef(WithMWEB(original_mweb));
+
+    // Replace an equal-amount spend's output with the original's output, rebalancing the kernel offset.
+    const auto cover = Spend(second_funding.GetOutputs().front());
+    const auto& cover_tx = cover.GetTransaction();
+    const auto& cover_output = cover.GetOutputs().front();
+    const auto& target = original_mweb.GetOutputs().front();
+    const auto copy = mw::Transaction::Create(
+        Blinds(cover_tx->GetKernelOffset()).Add(target.GetBlind()).Sub(cover_output.GetBlind()).Total(),
+        cover_tx->GetStealthOffset(), cover_tx->GetInputs(), {target.GetOutput()}, cover_tx->GetKernels());
+    BOOST_REQUIRE(!copy->Validate());
+    const auto copy_tx = MakeTransactionRef(WithMWEB(test::Tx{copy, {target}}));
+
+    Accept(original);
+    Reject(copy_tx, TxValidationResult::TX_CONFLICT, "mweb-output-already-in-mempool", {original});
+
+    Confirm({original});
+    Reject(copy_tx, TxValidationResult::TX_CONFLICT, "mweb-output-already-known");
+}
+
+// A block creating an output that a mempool transaction also creates makes that transaction
+// unminable; connecting the block must evict it even without any shared kernel or input.
+BOOST_AUTO_TEST_CASE(block_creating_duplicate_output_evicts_copy)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+    const auto original_mweb = Spend(first_funding.GetOutputs().front());
+    const auto original = MakeTransactionRef(WithMWEB(original_mweb));
+
+    const auto cover = Spend(second_funding.GetOutputs().front());
+    const auto& cover_tx = cover.GetTransaction();
+    const auto& cover_output = cover.GetOutputs().front();
+    const auto& target = original_mweb.GetOutputs().front();
+    const auto copy = mw::Transaction::Create(
+        Blinds(cover_tx->GetKernelOffset()).Add(target.GetBlind()).Sub(cover_output.GetBlind()).Total(),
+        cover_tx->GetStealthOffset(), cover_tx->GetInputs(), {target.GetOutput()}, cover_tx->GetKernels());
+    BOOST_REQUIRE(!copy->Validate());
+    const auto copy_tx = MakeTransactionRef(WithMWEB(test::Tx{copy, {target}}));
+
+    // The copy arrives first, so the mempool accepts it; the block then mines the original creator.
+    Accept(copy_tx);
+    Confirm({original});
+    CheckPool({});
+
+    // Evicted as a conflict, not mined: the copy must not be cached for reorg replay.
+    LOCK(m_pool.cs);
+    for (const auto& id : copy_tx->mweb_tx.GetKernelIDs()) BOOST_CHECK(!m_pool.recentTxsByKernel.Cached(id));
 }
 
 // A mismatched canonical peg-in amount is rejected without reserving its input, allowing the correct transaction later.
