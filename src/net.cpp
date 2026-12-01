@@ -1313,15 +1313,25 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     for (; it != pnode->vRecvMsg.end(); ++it) {
                         // vRecvMsg contains only completed CNetMessage
                         // the single possible partially deserialized message are held by TransportDeserializer
-                        nSizeAdded += it->m_raw_message_size;
+                        nSizeAdded += it->GetMemoryUsage();
                     }
                     {
                         LOCK(pnode->cs_vProcessMsg);
                         pnode->vProcessMsg.splice(pnode->vProcessMsg.end(), pnode->vRecvMsg, pnode->vRecvMsg.begin(), it);
                         pnode->nProcessQueueSize += nSizeAdded;
-                        pnode->fPauseRecv = pnode->nProcessQueueSize > nReceiveFloodSize;
                     }
                     WakeMessageHandler();
+                }
+                {
+                    // Pause receiving when the queued messages plus the one
+                    // still being received exceed the flood limit. Never pause
+                    // on the in-progress message alone: with nothing queued
+                    // there would be no processing to unpause the connection,
+                    // and a single message is bounded by
+                    // MAX_PROTOCOL_MESSAGE_LENGTH.
+                    LOCK(pnode->cs_vProcessMsg);
+                    pnode->fPauseRecv = pnode->nProcessQueueSize > 0 &&
+                        pnode->nProcessQueueSize + WITH_LOCK(pnode->cs_vRecv, return pnode->m_deserializer->GetMemoryUsage()) > nReceiveFloodSize;
                 }
             }
             else if (nBytes == 0)
