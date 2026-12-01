@@ -1178,6 +1178,26 @@ bool MemPoolAccept::PackageMempoolChecks(const std::vector<CTransactionRef>& txn
    return true;
 }
 
+//! Whether satisfying the spent output could require a segwit witness,
+//! determined from the scripts alone, without executing them.
+static bool InputMayRequireWitness(const CScript& script_pub_key, const CScript& script_sig)
+{
+    int version;
+    std::vector<unsigned char> program;
+    if (script_pub_key.IsWitnessProgram(version, program)) return true;
+    if (!script_pub_key.IsPayToScriptHash()) return false;
+    // For P2SH the witness program would be in the redeemScript, which is the
+    // last data push of the scriptSig.
+    CScript::const_iterator pc = script_sig.begin();
+    std::vector<unsigned char> data;
+    opcodetype opcode;
+    while (pc < script_sig.end()) {
+        if (!script_sig.GetOp(pc, opcode, data)) return false;
+    }
+    const CScript redeem_script{data.begin(), data.end()};
+    return redeem_script.IsWitnessProgram(version, program);
+}
+
 bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
 {
     AssertLockHeld(cs_main);
@@ -1190,15 +1210,21 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
     if (!CheckInputScripts(tx, state, m_view, scriptVerifyFlags, true, false, ws.m_precomputed_txdata)) {
-        // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
-        // need to turn both off, and compare against just turning off CLEANSTACK
-        // to see if the failure is specifically due to witness validation.
-        TxValidationState state_dummy; // Want reported failures to be from first CheckInputScripts
-        if (!tx.HasWitness() && CheckInputScripts(tx, state_dummy, m_view, scriptVerifyFlags & ~(SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_CLEANSTACK), true, false, ws.m_precomputed_txdata) &&
-                !CheckInputScripts(tx, state_dummy, m_view, scriptVerifyFlags & ~SCRIPT_VERIFY_CLEANSTACK, true, false, ws.m_precomputed_txdata)) {
-            // Only the witness is missing, so the transaction itself may be fine.
-            state.Invalid(TxValidationResult::TX_WITNESS_STRIPPED,
-                    state.GetRejectReason(), state.GetDebugMessage());
+        // Check whether the failure may be due to a stripped witness, so the
+        // transaction itself could be fine with its witness restored and its
+        // txid must not be treated as rejected. Deciding this by re-running
+        // every input script with witness validation disabled multiplies the
+        // CPU an unpaid, unpunished transaction can burn (CVE-2025-46598), so
+        // detect it from the shape of the spent outputs instead.
+        if (!tx.HasWitness()) {
+            for (const CTxIn& txin : tx.vin) {
+                const Coin& coin = m_view.AccessCoin(txin.prevout);
+                if (!coin.IsSpent() && InputMayRequireWitness(coin.out.scriptPubKey, txin.scriptSig)) {
+                    state.Invalid(TxValidationResult::TX_WITNESS_STRIPPED,
+                            state.GetRejectReason(), state.GetDebugMessage());
+                    break;
+                }
+            }
         }
         return false; // state filled in by CheckInputScripts
     }
