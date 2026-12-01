@@ -247,6 +247,17 @@ BOOST_AUTO_TEST_CASE(full_pegout_needs_no_mweb_change)
     Accept(tx);
 }
 
+// Every peg-out becomes a HogEx output and HogEx outputs with pegin scripts are consensus-invalid,
+// so a peg-out to a pegin script can never be mined and must be rejected at admission instead of
+// breaking every block template that selects it.
+BOOST_AUTO_TEST_CASE(pegout_to_pegin_script_is_rejected)
+{
+    const auto funding = FundMWEB();
+    const auto tx = Spend(funding, MWEB_FEE, {{COIN, GetScriptForPegin(mw::Hash{})}});
+    Reject(tx, TxValidationResult::TX_CONSENSUS, "mweb-pegout-pegin-script");
+    Accept(Spend(funding, MWEB_FEE, {{COIN, P2WSH_OP_TRUE}}));
+}
+
 // Carrying MWEB data does not exempt a hybrid from having both canonical inputs and outputs.
 BOOST_AUTO_TEST_CASE(hybrid_requires_complete_canonical_shape)
 {

@@ -74,6 +74,14 @@ bool Miner::AddMWEBTransaction(CTxMemPool::txiter iter)
         CAmount amount(pegout.GetAmount());
         assert(MoneyRange(amount));
 
+        // A pegout to a pegin script would make the HogEx (and the whole block)
+        // consensus-invalid. The mempool rejects these, but skip the transaction
+        // here too so one can never break TestBlockValidity for every template.
+        if (pegout.GetScriptPubKey().IsMWEBPegin()) {
+            LogPrintf("Peg-out to pegin script\n");
+            return false;
+        }
+
         vout.push_back(CTxOut{amount, pegout.GetScriptPubKey()});
 
         pegout_amount += amount;
