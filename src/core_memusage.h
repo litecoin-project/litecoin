@@ -29,6 +29,87 @@ static inline size_t RecursiveDynamicUsage(const CTxOut& out) {
     return RecursiveDynamicUsage(out.scriptPubKey);
 }
 
+// libmw's fixed-size byte types (hashes, commitments, public keys, signatures)
+// are vector-backed, so each one carries its own heap allocation.
+static inline size_t MWEBFixedBytesUsage(size_t num_bytes) {
+    return memusage::MallocUsage(num_bytes);
+}
+
+static inline size_t RecursiveDynamicUsage(const mw::Input& input) {
+    return MWEBFixedBytesUsage(32) /* output ID */
+         + MWEBFixedBytesUsage(33) /* commitment */
+         + MWEBFixedBytesUsage(33) /* output pubkey */
+         + (input.GetInputPubKey().has_value() ? MWEBFixedBytesUsage(33) : 0)
+         + memusage::DynamicUsage(input.GetExtraData())
+         + MWEBFixedBytesUsage(64) /* signature */
+         + MWEBFixedBytesUsage(32) /* cached hash */;
+}
+
+static inline size_t RecursiveDynamicUsage(const mw::Output& output) {
+    const mw::OutputMessage& message = output.GetOutputMessage();
+    size_t mem = MWEBFixedBytesUsage(33) /* commitment */
+               + MWEBFixedBytesUsage(33) /* sender pubkey */
+               + MWEBFixedBytesUsage(33) /* receiver pubkey */
+               + (message.standard_fields.has_value() ? MWEBFixedBytesUsage(33) + MWEBFixedBytesUsage(16) : 0)
+               + memusage::DynamicUsage(message.extra_data)
+               + MWEBFixedBytesUsage(32) /* message hash */
+               + MWEBFixedBytesUsage(64) /* signature */
+               + MWEBFixedBytesUsage(32) /* cached hash */;
+    if (output.GetRangeProof()) {
+        mem += memusage::DynamicUsage(output.GetRangeProof()) + MWEBFixedBytesUsage(output.GetRangeProof()->size());
+    }
+    return mem;
+}
+
+static inline size_t RecursiveDynamicUsage(const mw::Kernel& kernel) {
+    size_t mem = MWEBFixedBytesUsage(33) /* excess */
+               + (kernel.HasStealthExcess() ? MWEBFixedBytesUsage(33) : 0)
+               + memusage::DynamicUsage(kernel.GetExtraData())
+               + MWEBFixedBytesUsage(64) /* signature */
+               + MWEBFixedBytesUsage(32) /* cached hash */;
+    const std::vector<PegOutCoin>& pegouts = kernel.GetPegOuts();
+    mem += memusage::DynamicUsage(pegouts);
+    for (const PegOutCoin& pegout : pegouts) {
+        mem += RecursiveDynamicUsage(pegout.GetScriptPubKey());
+    }
+    return mem;
+}
+
+static inline size_t RecursiveDynamicUsage(const mw::TxBody& body) {
+    size_t mem = memusage::DynamicUsage(body.GetInputs())
+               + memusage::DynamicUsage(body.GetOutputs())
+               + memusage::DynamicUsage(body.GetKernels());
+    for (const mw::Input& input : body.GetInputs()) {
+        mem += RecursiveDynamicUsage(input);
+    }
+    for (const mw::Output& output : body.GetOutputs()) {
+        mem += RecursiveDynamicUsage(output);
+    }
+    for (const mw::Kernel& kernel : body.GetKernels()) {
+        mem += RecursiveDynamicUsage(kernel);
+    }
+    return mem;
+}
+
+static inline size_t RecursiveDynamicUsage(const MWEB::Tx& mweb_tx) {
+    if (mweb_tx.IsNull()) return 0;
+    return memusage::DynamicUsage(mweb_tx.m_transaction)
+         + 2 * MWEBFixedBytesUsage(32) /* kernel and stealth offsets */
+         + MWEBFixedBytesUsage(32) /* cached hash */
+         + RecursiveDynamicUsage(mweb_tx.m_transaction->GetBody());
+}
+
+static inline size_t RecursiveDynamicUsage(const MWEB::Block& mweb_block) {
+    if (mweb_block.IsNull()) return 0;
+    size_t mem = memusage::DynamicUsage(mweb_block.m_block)
+               + RecursiveDynamicUsage(mweb_block.m_block->GetTxBody());
+    if (mweb_block.m_block->GetHeader()) {
+        // Three roots, two offsets and the cached hash, each heap-backed.
+        mem += memusage::DynamicUsage(mweb_block.m_block->GetHeader()) + 6 * MWEBFixedBytesUsage(32);
+    }
+    return mem;
+}
+
 static inline size_t RecursiveDynamicUsage(const CTransaction& tx) {
     size_t mem = memusage::DynamicUsage(tx.vin) + memusage::DynamicUsage(tx.vout);
     for (std::vector<CTxIn>::const_iterator it = tx.vin.begin(); it != tx.vin.end(); it++) {
@@ -37,6 +118,7 @@ static inline size_t RecursiveDynamicUsage(const CTransaction& tx) {
     for (std::vector<CTxOut>::const_iterator it = tx.vout.begin(); it != tx.vout.end(); it++) {
         mem += RecursiveDynamicUsage(*it);
     }
+    mem += RecursiveDynamicUsage(tx.mweb_tx);
     return mem;
 }
 
@@ -56,6 +138,7 @@ static inline size_t RecursiveDynamicUsage(const CBlock& block) {
     for (const auto& tx : block.vtx) {
         mem += memusage::DynamicUsage(tx) + RecursiveDynamicUsage(*tx);
     }
+    mem += RecursiveDynamicUsage(block.mweb_block);
     return mem;
 }
 

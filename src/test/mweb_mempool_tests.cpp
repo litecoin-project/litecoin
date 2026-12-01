@@ -5,6 +5,7 @@
 #include <coins.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <core_memusage.h>
 #include <mw/consensus/Aggregation.h>
 #include <mw/crypto/Blinds.h>
 #include <mw/crypto/KeyDerivation.h>
@@ -1242,6 +1243,25 @@ BOOST_AUTO_TEST_CASE(standard_mweb_input_count_boundary)
 }
 
 // Memory pressure evicts a low-fee peg-in and its MWEB child together, retaining the higher-fee independent transaction.
+// Memory accounting must cover the MWEB payload: -maxmempool eviction and the
+// compact-block extra-transaction guard both rely on RecursiveDynamicUsage, and
+// an MWEB-only transaction measuring zero bytes would be exempt from both.
+BOOST_AUTO_TEST_CASE(dynamic_usage_counts_mweb_data)
+{
+    const auto funding = FundMWEB();
+    const CTransaction with_mweb{WithMWEB(Spend(funding.GetOutputs().front()))};
+    BOOST_REQUIRE(with_mweb.HasMWEBTx());
+    const size_t usage{RecursiveDynamicUsage(with_mweb)};
+
+    CMutableTransaction stripped_tx{with_mweb};
+    stripped_tx.mweb_tx = {};
+    const size_t stripped_usage{RecursiveDynamicUsage(CTransaction{stripped_tx})};
+
+    // The payload holds at least a 675-byte range proof; make sure the usage
+    // of the whole payload, not just the wrapper, is counted.
+    BOOST_CHECK(usage > stripped_usage + 675);
+}
+
 BOOST_AUTO_TEST_CASE(size_trimming_removes_mweb_package)
 {
     const auto parent_mweb = Pegin();
