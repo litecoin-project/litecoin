@@ -117,8 +117,9 @@ class MWEBWtxidRecentRejectsTest(BitcoinTestFramework):
         assert pegin_tx.mweb_tx is not None
         assert len(pegin_tx.vin) > 0 and len(pegin_tx.vout) > 0
 
-        # A pegin whose MWEB body was stripped has the same txid/wtxid as the
-        # honest pegin. It must still be recognized as an MWEB relay variant.
+        # A pegin whose MWEB body was stripped shares the honest pegin's txid
+        # and in-block witness hash (the node's relay wtxid now commits to the
+        # attached payload). It must still be recognized as an MWEB relay variant.
         stripped_pegin = FromHex(CTransaction(), pegin_hex)
         stripped_pegin.mweb_tx = None
         assert stripped_pegin.serialize() != pegin_tx.serialize()
@@ -126,7 +127,7 @@ class MWEBWtxidRecentRejectsTest(BitcoinTestFramework):
         assert pegin_wtxid == stripped_pegin.calc_sha256(with_witness=True)
 
         # An invalid attached output signature is another distinct payload
-        # with the same identifiers and must not poison either reject key.
+        # sharing the honest pegin's txid and must not poison either reject key.
         bad_signature = FromHex(CTransaction(), pegin_hex)
         bad_signature.mweb_tx.body.mweb_outputs[0].sig ^= 1
         assert bad_signature.serialize() != pegin_tx.serialize()

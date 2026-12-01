@@ -216,15 +216,17 @@ BOOST_AUTO_TEST_CASE(witness_stripping_preserves_mweb)
     BOOST_CHECK(CTransaction{decoded}.GetHash() == CTransaction{tx}.GetHash());
 }
 
-// Stripping MWEB data leaves canonical witnesses and both canonical transaction identifiers unchanged.
-BOOST_AUTO_TEST_CASE(mweb_stripping_preserves_canonical_witness_and_ids)
+// Stripping MWEB data leaves canonical witnesses and the txid unchanged; the stripped form's
+// witness hash is the hybrid's in-block witness hash, distinct from its payload-committing wtxid.
+BOOST_AUTO_TEST_CASE(mweb_stripping_preserves_canonical_witness_and_txid)
 {
     const auto tx = Hybrid();
     const auto decoded = Decode<CMutableTransaction>(Encode(tx, SERIALIZE_NO_MWEB));
     BOOST_CHECK(decoded.mweb_tx.IsNull());
     BOOST_CHECK(decoded.HasWitness());
     BOOST_CHECK(CTransaction{decoded}.GetHash() == CTransaction{tx}.GetHash());
-    BOOST_CHECK(CTransaction{decoded}.GetWitnessHash() == CTransaction{tx}.GetWitnessHash());
+    BOOST_CHECK(CTransaction{decoded}.GetWitnessHash() == CTransaction{tx}.GetBlockWitnessHash());
+    BOOST_CHECK(CTransaction{decoded}.GetWitnessHash() != CTransaction{tx}.GetWitnessHash());
     BOOST_CHECK_LT(Encode(decoded).size(), Encode(tx).size());
 }
 
@@ -239,15 +241,33 @@ BOOST_AUTO_TEST_CASE(stripping_both_extensions_matches_legacy_encoding)
     CheckTransactionRoundTrip(legacy);
 }
 
-// Changing a hybrid's MWEB payload changes its wire bytes but neither canonical txid nor canonical witness hash.
-BOOST_AUTO_TEST_CASE(hybrid_ids_exclude_mweb_payload)
+// A hybrid's wtxid commits to its attached MWEB payload: a different payload (e.g. one with an
+// extra MWEB input) cannot share the wtxid and displace or censor the real transaction. The txid
+// and the in-block witness hash still exclude the payload, which blocks never carry per-tx.
+BOOST_AUTO_TEST_CASE(hybrid_wtxid_commits_to_mweb_payload)
 {
     const auto original = Hybrid();
     auto changed = original;
     changed.mweb_tx.stealth_offset = BlindingFactor::Random();
     BOOST_CHECK(Encode(original) != Encode(changed));
     BOOST_CHECK(CTransaction{original}.GetHash() == CTransaction{changed}.GetHash());
-    BOOST_CHECK(CTransaction{original}.GetWitnessHash() == CTransaction{changed}.GetWitnessHash());
+    BOOST_CHECK(CTransaction{original}.GetWitnessHash() != CTransaction{changed}.GetWitnessHash());
+    BOOST_CHECK(CTransaction{original}.GetBlockWitnessHash() == CTransaction{changed}.GetBlockWitnessHash());
+}
+
+// A hybrid without canonical witnesses still commits its wtxid to the MWEB payload, while its
+// in-block witness hash collapses to the txid like any witnessless transaction.
+BOOST_AUTO_TEST_CASE(witnessless_hybrid_wtxid_commits_to_mweb_payload)
+{
+    auto tx = Hybrid();
+    tx.vin.front().scriptWitness.SetNull();
+    const CTransaction original{tx};
+    BOOST_CHECK(original.GetWitnessHash() != original.GetHash());
+    BOOST_CHECK(original.GetBlockWitnessHash() == original.GetHash());
+    CMutableTransaction changed{original};
+    changed.mweb_tx.stealth_offset = BlindingFactor::Random();
+    BOOST_CHECK(CTransaction{changed}.GetHash() == original.GetHash());
+    BOOST_CHECK(CTransaction{changed}.GetWitnessHash() != original.GetWitnessHash());
 }
 
 // Unlike a hybrid, a pure-MWEB transaction takes both identifiers from the hash of its MWEB payload.

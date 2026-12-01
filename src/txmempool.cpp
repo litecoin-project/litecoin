@@ -541,7 +541,9 @@ void CTxMemPool::addUnchecked(const CTxMemPoolEntry &entry, setEntries &setAnces
         minerPolicyEstimator->processTransaction(entry, validFeeEstimate);
     }
 
-    vTxHashes.emplace_back(tx.GetWitnessHash(), newit);
+    // Store the in-block witness hash (any attached MWEB payload stripped) so
+    // compact block short IDs, which commit to in-block hashes, still match.
+    vTxHashes.emplace_back(tx.GetBlockWitnessHash(), newit);
     newit->vTxHashesIdx = vTxHashes.size() - 1;
 }
 

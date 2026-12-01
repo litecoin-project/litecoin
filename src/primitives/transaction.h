@@ -504,6 +504,11 @@ public:
     const uint256& GetHash() const { return hash; }
     const uint256& GetWitnessHash() const { return m_witness_hash; };
 
+    /** The witness hash this transaction has in a block, i.e. with any
+     *  relay-only MWEB payload stripped. Equal to GetWitnessHash() for
+     *  transactions without an attached MWEB payload. */
+    uint256 GetBlockWitnessHash() const;
+
     // Return sum of txouts.
     CAmount GetValueOut() const;
 
