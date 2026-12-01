@@ -353,7 +353,11 @@ def p2p_port(n):
 
 
 def rpc_port(n):
-    return PORT_MIN + PORT_RANGE + n + (MAX_NODES * PortSeed.n) % (PORT_RANGE - 1 - MAX_NODES)
+    port = PORT_MIN + PORT_RANGE + n + (MAX_NODES * PortSeed.n) % (PORT_RANGE - 1 - MAX_NODES)
+    # The default regtest onion bind uses 19444 even when listenonion is disabled.
+    if port >= 19444:
+        port += 1
+    return port
 
 
 def rpc_url(datadir, i, chain, rpchost):

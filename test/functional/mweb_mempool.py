@@ -229,11 +229,12 @@ class MWEBMempoolTest(LitecoinTestFramework):
             unspent = original_wallet.listunspent()
             assert_equal(sum(output["amount"] for output in unspent), expected_balance)
             assert_equal({output["mweb_out"] for output in unspent}, set(output_ids))
-            component_order = [row.get("mweb_out", row["txid"]) for row in block_rows]
-            return partial_spend_txid, output_ids, component_order
+            # Reconnecting the block can change the wallet's display order.
+            component_ids = {row.get("mweb_out", row["txid"]) for row in block_rows}
+            return partial_spend_txid, output_ids, component_ids
 
         self.log.info("Assert the stale spend is conflicted and the unknown winner is represented once")
-        partial_spend_txid, output_ids, component_order = assert_confirmed_conflict()
+        partial_spend_txid, output_ids, component_ids = assert_confirmed_conflict()
 
         self.log.info("Disconnect and reconnect the conflict block")
         previous_block = node1.getblock(conflict_block)["previousblockhash"]
@@ -248,19 +249,19 @@ class MWEBMempoolTest(LitecoinTestFramework):
 
         node1.reconsiderblock(conflict_block)
         assert_equal(node1.getbestblockhash(), conflict_block)
-        reconnected_partial_txid, reconnected_output_ids, reconnected_component_order = assert_confirmed_conflict()
+        reconnected_partial_txid, reconnected_output_ids, reconnected_component_ids = assert_confirmed_conflict()
         assert_equal(reconnected_partial_txid, partial_spend_txid)
         assert_equal(reconnected_output_ids, output_ids)
-        assert_equal(reconnected_component_order, component_order)
+        assert_equal(reconnected_component_ids, component_ids)
 
         self.log.info("Restart with the confirmed conflict and verify wallet reload parity")
         self.restart_node(1)
         node1.loadwallet(wallet_name)
         original_wallet = node1.get_wallet_rpc(wallet_name)
-        reloaded_partial_txid, reloaded_output_ids, reloaded_component_order = assert_confirmed_conflict()
+        reloaded_partial_txid, reloaded_output_ids, reloaded_component_ids = assert_confirmed_conflict()
         assert_equal(reloaded_partial_txid, partial_spend_txid)
         assert_equal(reloaded_output_ids, output_ids)
-        assert_equal(reloaded_component_order, component_order)
+        assert_equal(reloaded_component_ids, component_ids)
 
         self.log.info("Reconnect all nodes and unload temporary wallets")
         self.connect_nodes(1, 0)

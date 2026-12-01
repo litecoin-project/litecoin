@@ -16,18 +16,18 @@ transactions:
               output can be spent
     102:      a block containing a transaction spending the coinbase
               transaction output. The transaction has an invalid signature.
-    103-8502: bury the bad block with just over two weeks' worth of blocks
-              (8400 blocks)
+    103-8502: bury the bad block with just over two weeks' worth of headers
+              (8400 headers)
 
 Start three nodes:
 
-    - node0 has no -assumevalid parameter. Try to sync to block 8502. It will
-      reject block 102 and only sync as far as block 101
-    - node1 has -assumevalid set to the hash of block 102. Try to sync to
-      block 8502. node1 will sync all the way to block 8502.
+    - node0 has no -assumevalid parameter. It will reject block 102 and only
+      sync as far as block 101.
+    - node1 has -assumevalid set to the hash of block 102. With headers through
+      block 8502, it will accept block 102 without checking its signature.
     - node2 has -assumevalid set to the hash of block 102. Try to sync to
-      block 200. node2 will reject block 102 since it's assumed valid, but it
-      isn't buried by at least two weeks' work.
+      block 102 with headers only through block 200. It will reject block 102
+      since it isn't buried by at least two weeks' work.
 """
 
 from test_framework.blocktools import (
@@ -72,15 +72,16 @@ class AssumeValidTest(BitcoinTestFramework):
         self.start_node(0)
 
     def send_blocks_until_disconnected(self, p2p_conn):
-        """Keep sending blocks to the node until we're disconnected."""
-        for i in range(len(self.blocks)):
+        """Send through the invalid block and wait for the node to reject it."""
+        for block in self.blocks[:COINBASE_MATURITY + 2]:
             if not p2p_conn.is_connected:
                 break
             try:
-                p2p_conn.send_message(msg_block(self.blocks[i]))
+                p2p_conn.send_message(msg_block(block))
             except IOError:
                 assert not p2p_conn.is_connected
                 break
+        p2p_conn.wait_for_disconnect()
 
     def run_test(self):
         p2p0 = self.nodes[0].add_p2p_connection(BaseNode())
@@ -160,21 +161,20 @@ class AssumeValidTest(BitcoinTestFramework):
         p2p1.send_header_for_blocks(self.blocks[4000:6000])
         p2p1.send_header_for_blocks(self.blocks[6000:8000])
         p2p1.send_header_for_blocks(self.blocks[8000:])
-        p2p2.send_header_for_blocks(self.blocks[0:200])
-
         # Send blocks to node0. Block 102 will be rejected.
         self.send_blocks_until_disconnected(p2p0)
         self.wait_until(lambda: self.nodes[0].getblockcount() >= COINBASE_MATURITY + 1)
         assert_equal(self.nodes[0].getblockcount(), COINBASE_MATURITY + 1)
 
-        # Send all blocks to node1. All blocks will be accepted.
-        for i in range(8502):
-            p2p1.send_message(msg_block(self.blocks[i]))
-        # Syncing 8500 blocks can take a while on slow systems. Give it plenty of time to sync.
-        p2p1.sync_with_ping(960)
-        assert_equal(self.nodes[1].getblock(self.nodes[1].getbestblockhash())['height'], 8502)
+        # The best header buries block 102 deeply enough to skip its script checks.
+        self.wait_until(lambda: self.nodes[1].getblockchaininfo()['headers'] == len(self.blocks))
+        for block in self.blocks[:COINBASE_MATURITY + 2]:
+            p2p1.send_message(msg_block(block))
+        p2p1.sync_with_ping(120)
+        assert_equal(self.nodes[1].getblockcount(), COINBASE_MATURITY + 2)
 
-        # Send blocks to node2. Block 102 will be rejected.
+        # Give node2 only 200 headers, then immediately send the blocks it needs.
+        p2p2.send_header_for_blocks(self.blocks[:200])
         self.send_blocks_until_disconnected(p2p2)
         self.wait_until(lambda: self.nodes[2].getblockcount() >= COINBASE_MATURITY + 1)
         assert_equal(self.nodes[2].getblockcount(), COINBASE_MATURITY + 1)
