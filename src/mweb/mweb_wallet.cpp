@@ -144,7 +144,13 @@ bool Wallet::SaveCoin(const mw::WalletCoin& wallet_coin)
     AssertLockHeld(m_pWallet->cs_wallet);
     mw::WalletCoin coin = wallet_coin;
     SetRecipientScanKeyId(coin, GetAllKeychains());
-    wallet::WalletBatch batch(m_pWallet->GetDatabase());
+    // Coins are recognized while processing network data, one batch per coin,
+    // so closing the batch must not force a database flush: anyone who can
+    // relay a standard transaction to this wallet's addresses could otherwise
+    // buy hundreds of synchronous disk syncs per transaction. The wallet's
+    // periodic flush provides durability, as it does for the transaction
+    // records written on the same code paths.
+    wallet::WalletBatch batch(m_pWallet->GetDatabase(), /*_fFlushOnClose=*/false);
 
     // WalletCoin v4 is intentionally unreadable by released pre-v24 versions.
     if (!m_pWallet->SetMinVersion(wallet::FEATURE_V24, &batch)) {
