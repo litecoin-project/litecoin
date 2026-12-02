@@ -1480,8 +1480,18 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const std::op
     {
         AssertLockHeld(cs_wallet);
 
+        const bool fExisted = mapWallet.count(hash) != 0;
+
         // MWEB: We must call rewind outputs before checking if the transaction is ours, since those checks depend on the mw::WalletCoin's that are rewound.
-        mweb_wallet->RewindOutputs(tx);
+        // Only do so the first time the transaction is seen: rewinding trial-scans
+        // every unknown output against the wallet's keychains, so repeating it on
+        // each re-sync (mempool update, block connect/disconnect, rescan) would let
+        // a sender who pads a transaction to the wallet with decoy outputs buy that
+        // scan over and over. A known transaction had its outputs rewound when it
+        // was added, block outputs are scanned once per block by SyncMWEBBlock, and
+        // UpgradeCoins retries every stored transaction when keychains are loaded
+        // or refreshed.
+        if (!fExisted) mweb_wallet->RewindOutputs(tx);
 
         if (auto* conf = std::get_if<TxStateConfirmed>(&state)) {
             for (const AnyInput& input : wtx.GetInputs()) {
@@ -1496,7 +1506,6 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const std::op
             }
         }
 
-        bool fExisted = mapWallet.count(hash) != 0;
         if (fExisted && !fUpdate) return false;
         if (fExisted || IsMine(tx, mweb_wtx_info) || IsFromMe(tx, mweb_wtx_info))
         {
