@@ -492,6 +492,15 @@ public:
     //! Fetches a pubkey from mapWatchKeys if it exists there
     bool GetWatchPubKey(const CKeyID &address, CPubKey &pubkey_out) const;
 
+    //! Returns true if the key was derived for MWEB (a stealth-address spend
+    //! key, marked by an mweb_index in its metadata). Such keys must not make
+    //! ordinary (non-MWEB) scripts ours: anyone who knows one of the wallet's
+    //! MWEB addresses can read the spend public key from it and pay a
+    //! canonical output to it, and spending that output alongside the
+    //! wallet's own coins would publish the spend key on chain and link the
+    //! stealth address to them.
+    bool IsMWEBKey(const CKeyID& keyid) const;
+
     /* SigningProvider overrides */
     bool HaveKey(const CKeyID &address) const override;
     bool GetKey(const CKeyID &address, CKey& keyOut) const override;

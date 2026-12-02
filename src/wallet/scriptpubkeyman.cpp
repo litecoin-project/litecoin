@@ -113,11 +113,20 @@ bool PermitsUncompressed(IsMineSigVersion sigversion)
     return sigversion == IsMineSigVersion::TOP || sigversion == IsMineSigVersion::P2SH;
 }
 
+//! Returns true if the keystore holds the key and it may be used in ordinary
+//! (non-MWEB) scripts. MWEB stealth-address spend keys live in the same key
+//! store, but an output paid to one of them through a canonical script must
+//! not be treated as ours (see LegacyScriptPubKeyMan::IsMWEBKey).
+bool HaveNonMWEBKey(const CKeyID& keyID, const LegacyScriptPubKeyMan& keystore)
+{
+    return keystore.HaveKey(keyID) && !keystore.IsMWEBKey(keyID);
+}
+
 bool HaveKeys(const std::vector<valtype>& pubkeys, const LegacyScriptPubKeyMan& keystore)
 {
     for (const valtype& pubkey : pubkeys) {
         CKeyID keyID = CPubKey(pubkey).GetID();
-        if (!keystore.HaveKey(keyID)) return false;
+        if (!HaveNonMWEBKey(keyID, keystore)) return false;
     }
     return true;
 }
@@ -151,7 +160,7 @@ IsMineResult IsMineInner(const LegacyScriptPubKeyMan& keystore, const CScript& s
         if (!PermitsUncompressed(sigversion) && vSolutions[0].size() != 33) {
             return IsMineResult::INVALID;
         }
-        if (keystore.HaveKey(keyID)) {
+        if (HaveNonMWEBKey(keyID, keystore)) {
             ret = std::max(ret, IsMineResult::SPENDABLE);
         }
         break;
@@ -178,7 +187,7 @@ IsMineResult IsMineInner(const LegacyScriptPubKeyMan& keystore, const CScript& s
                 return IsMineResult::INVALID;
             }
         }
-        if (keystore.HaveKey(keyID)) {
+        if (HaveNonMWEBKey(keyID, keystore)) {
             ret = std::max(ret, IsMineResult::SPENDABLE);
         }
         break;
@@ -272,6 +281,13 @@ isminetype LegacyScriptPubKeyMan::IsMine(const GenericAddress& address) const
         return ISMINE_SPENDABLE;
     }
     assert(false);
+}
+
+bool LegacyScriptPubKeyMan::IsMWEBKey(const CKeyID& keyid) const
+{
+    LOCK(cs_KeyStore);
+    const auto meta = mapKeyMetadata.find(keyid);
+    return meta != mapKeyMetadata.end() && meta->second.key_origin.hdkeypath.mweb_index.has_value();
 }
 
 bool LegacyScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key, bool accept_no_keys)

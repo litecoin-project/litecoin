@@ -487,6 +487,30 @@ BOOST_AUTO_TEST_CASE(ismine_standard)
         result = keystore.GetLegacyScriptPubKeyMan()->IsMine(mweb_address);
         BOOST_CHECK_EQUAL(result, ISMINE_SPENDABLE);
         BOOST_CHECK(keystore.GetLegacyScriptPubKeyMan()->GetScriptPubKeys().count(mweb_address) == 1);
+
+        // Canonical scripts paying the MWEB spend key must not be ours, even
+        // though the key is in the key store: the spend public key is readable
+        // from the MWEB address, so anyone who knows the address could
+        // otherwise plant coins whose later spend publishes the spend key on
+        // chain and links the stealth address to the wallet's other coins.
+        scriptPubKey = GetScriptForRawPubKey(keys[0].GetPubKey());
+        BOOST_CHECK_EQUAL(keystore.GetLegacyScriptPubKeyMan()->IsMine(scriptPubKey), ISMINE_NO);
+
+        scriptPubKey = GetScriptForDestination(PKHash(keys[0].GetPubKey()));
+        BOOST_CHECK_EQUAL(keystore.GetLegacyScriptPubKeyMan()->IsMine(scriptPubKey), ISMINE_NO);
+
+        scriptPubKey = GetScriptForDestination(WitnessV0KeyHash(keys[0].GetPubKey()));
+        BOOST_CHECK(keystore.GetLegacyScriptPubKeyMan()->AddCScript(scriptPubKey));
+        BOOST_CHECK_EQUAL(keystore.GetLegacyScriptPubKeyMan()->IsMine(scriptPubKey), ISMINE_NO);
+
+        // A multisig that includes the MWEB spend key is not ours either.
+        CKey normal_key;
+        normal_key.MakeNewKey(true);
+        BOOST_CHECK(keystore.GetLegacyScriptPubKeyMan()->AddKey(normal_key));
+        CScript redeem_script = GetScriptForMultisig(2, {normal_key.GetPubKey(), keys[0].GetPubKey()});
+        BOOST_CHECK(keystore.GetLegacyScriptPubKeyMan()->AddCScript(redeem_script));
+        scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
+        BOOST_CHECK_EQUAL(keystore.GetLegacyScriptPubKeyMan()->IsMine(scriptPubKey), ISMINE_NO);
     }
 }
 
