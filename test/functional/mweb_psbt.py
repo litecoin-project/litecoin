@@ -465,21 +465,32 @@ class MWEBPsbtTest(LitecoinTestFramework):
             (lambda psbt: psbt.o, PSBT_OUT_MWEB_SIG),
             (lambda psbt: psbt.k, PSBT_KERN_SIG),
         ]:
-            parsed = PSBT.from_base64(signed_psbt)
-            self.tamper_first_psbt_field(maps_getter(parsed), key)
-            finalized = node.finalizepsbt(parsed.to_base64())
-            assert_equal(finalized["complete"], False)
-            assert "psbt" in finalized
-            assert "hex" not in finalized
+            for tamper in (self.flip_last_bit, self.zero_signature_nonce):
+                parsed = PSBT.from_base64(signed_psbt)
+                self.tamper_first_psbt_field(maps_getter(parsed), key, tamper)
+                finalized = node.finalizepsbt(parsed.to_base64())
+                assert_equal(finalized["complete"], False)
+                assert "psbt" in finalized
+                assert "hex" not in finalized
 
-    def tamper_first_psbt_field(self, psbt_maps, key):
+    def flip_last_bit(self, value):
+        value[-1] ^= 0x01
+
+    def zero_signature_nonce(self, value):
+        # No curve point has x = 0, so a signature whose R.x (its first 32 bytes) is
+        # zero can never verify. Checking such an input signature used to abort the node.
+        assert_equal(len(value), 64)
+        value[0:32] = bytes(32)
+
+    def tamper_first_psbt_field(self, psbt_maps, key, tamper):
         for psbt_map in psbt_maps:
             if key not in psbt_map.map:
                 continue
 
             value = bytearray(psbt_map.map[key])
             assert len(value) > 0
-            value[-1] ^= 0x01
+            tamper(value)
+            assert value != psbt_map.map[key]
             psbt_map.map[key] = bytes(value)
             return
 

@@ -32,24 +32,29 @@ struct secp256k1_aggsig_context_struct {
     secp256k1_rfc6979_hmac_sha256 rng;
 };
 
-/* Compute sighash for a single-signer */
+/* Compute sighash for a single-signer.
+ * Returns 0 if the public nonce or the public key is not a valid public key, 1 otherwise.
+ * The hash is reduced modulo the group order, as in secp256k1_schnorrsig_verify_batch. */
 static int secp256k1_compute_sighash_single(const secp256k1_context *ctx, secp256k1_scalar *r, const secp256k1_pubkey *pubnonce, const secp256k1_pubkey *pubkey, const unsigned char *msghash32) {
     unsigned char output[32];
     unsigned char buf[33];
     size_t buflen = sizeof(buf);
-    int overflow;
 
     secp256k1_sha256 hasher;
     secp256k1_sha256_initialize(&hasher);
 
     /* Encode public nonce */
-    CHECK(secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, pubnonce, SECP256K1_EC_COMPRESSED));
+    if (!secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, pubnonce, SECP256K1_EC_COMPRESSED)) {
+        return 0;
+    }
     secp256k1_sha256_write(&hasher, buf+1, 32);
 
     /* Encode public key */
     if (pubkey != NULL) {
       buflen = sizeof(buf);
-      CHECK(secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, pubkey, SECP256K1_EC_COMPRESSED));
+      if (!secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, pubkey, SECP256K1_EC_COMPRESSED)) {
+          return 0;
+      }
       secp256k1_sha256_write(&hasher, buf, 33);
     }
 
@@ -58,12 +63,13 @@ static int secp256k1_compute_sighash_single(const secp256k1_context *ctx, secp25
 
     /* Finish */
     secp256k1_sha256_finalize(&hasher, output);
-    secp256k1_scalar_set_b32(r, output, &overflow);
-    return !overflow;
+    secp256k1_scalar_set_b32(r, output, NULL);
+    return 1;
 }
 
-/* Compute the hash of all the data that every pubkey needs to sign */
-static void secp256k1_compute_prehash(const secp256k1_context *ctx, unsigned char *output, const secp256k1_pubkey *pubkeys, size_t n_pubkeys, const secp256k1_fe *nonce_ge_x, const unsigned char *msghash32) {
+/* Compute the hash of all the data that every pubkey needs to sign.
+ * Returns 0 if one of the public keys is not valid, 1 otherwise. */
+static int secp256k1_compute_prehash(const secp256k1_context *ctx, unsigned char *output, const secp256k1_pubkey *pubkeys, size_t n_pubkeys, const secp256k1_fe *nonce_ge_x, const unsigned char *msghash32) {
     size_t i;
     unsigned char buf[33];
     size_t buflen = sizeof(buf);
@@ -76,7 +82,10 @@ static void secp256k1_compute_prehash(const secp256k1_context *ctx, unsigned cha
 
     /* Encode pubkeys */
     for (i = 0; i < n_pubkeys; i++) {
-        CHECK(secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, &pubkeys[i], SECP256K1_EC_COMPRESSED));
+        buflen = sizeof(buf);
+        if (!secp256k1_ec_pubkey_serialize(ctx, buf, &buflen, &pubkeys[i], SECP256K1_EC_COMPRESSED)) {
+            return 0;
+        }
         secp256k1_sha256_write(&hasher, buf, sizeof(buf));
     }
 
@@ -85,6 +94,7 @@ static void secp256k1_compute_prehash(const secp256k1_context *ctx, unsigned cha
 
     /* Finish */
     secp256k1_sha256_finalize(&hasher, output);
+    return 1;
 }
 
 /* Add the index to the above hash to customize it for each pubkey */
@@ -255,10 +265,14 @@ int secp256k1_aggsig_sign_single(const secp256k1_context* ctx,
 
     /* compute signature hash (in the simple case just message+pubnonce+pubkey) */
     if (pubnonce_for_e != NULL) {
-        secp256k1_compute_sighash_single(ctx, &sighash, pubnonce_for_e, pubkey_for_e, msg32);
+        if (!secp256k1_compute_sighash_single(ctx, &sighash, pubnonce_for_e, pubkey_for_e, msg32)) {
+            return 0;
+        }
     } else {
         secp256k1_pubkey_save(&pub_tmp, &tmp_ge);
-        secp256k1_compute_sighash_single(ctx, &sighash, &pub_tmp, pubkey_for_e, msg32);
+        if (!secp256k1_compute_sighash_single(ctx, &sighash, &pub_tmp, pubkey_for_e, msg32)) {
+            return 0;
+        }
     }
     /* calculate signature */
     secp256k1_scalar_set_b32(&sec, seckey32, &overflow);
@@ -327,7 +341,9 @@ int secp256k1_aggsig_partial_sign(const secp256k1_context* ctx, secp256k1_aggsig
         secp256k1_ge_neg(&tmp_ge, &tmp_ge);
     }
     secp256k1_fe_normalize(&tmp_ge.x);
-    secp256k1_compute_prehash(ctx, prehash, aggctx->pubkeys, aggctx->n_sigs, &tmp_ge.x, msghash32);
+    if (!secp256k1_compute_prehash(ctx, prehash, aggctx->pubkeys, aggctx->n_sigs, &tmp_ge.x, msghash32)) {
+        return 0;
+    }
     if (secp256k1_compute_sighash(&sighash, prehash, index) == 0) {
         return 0;
     }
@@ -482,7 +498,9 @@ int secp256k1_aggsig_verify(const secp256k1_context* ctx, secp256k1_scratch_spac
     /* Populate callback data */
     cbdata.ctx = ctx;
     cbdata.pubkeys = pubkeys;
-    secp256k1_compute_prehash(ctx, cbdata.prehash, pubkeys, n_pubkeys, &r_x, msg32);
+    if (!secp256k1_compute_prehash(ctx, cbdata.prehash, pubkeys, n_pubkeys, &r_x, msg32)) {
+        return 0;
+    }
 
     /* Compute sum sG - e_i*P_i, which should be R */
     if (!secp256k1_ecmult_multi_var(&ctx->error_callback, scratch, &pk_sum, &g_sc, secp256k1_aggsig_verify_callback, &cbdata, n_pubkeys)) {
@@ -555,11 +573,20 @@ int secp256k1_aggsig_verify_single(
 
     /* compute e = sighash */
     if (pubnonce != NULL) {
-        secp256k1_compute_sighash_single(ctx, &sighash, pubnonce, pubkey_total, msg32);
+        if (!secp256k1_compute_sighash_single(ctx, &sighash, pubnonce, pubkey_total, msg32)) {
+            return 0;
+        }
     } else {
-        secp256k1_ge_set_xquad(&tmp_ge, &r_x);
+        /* R.x comes straight from the signature. If it is not the x-coordinate of a
+         * curve point (x = 0, for one) the signature is invalid, and tmp_ge must not
+         * be used as a public key. */
+        if (!secp256k1_ge_set_xquad(&tmp_ge, &r_x)) {
+            return 0;
+        }
         secp256k1_pubkey_save(&tmp_pk, &tmp_ge);
-        secp256k1_compute_sighash_single(ctx, &sighash, &tmp_pk, pubkey_total, msg32);
+        if (!secp256k1_compute_sighash_single(ctx, &sighash, &tmp_pk, pubkey_total, msg32)) {
+            return 0;
+        }
     }
 
     /* Populate callback data */

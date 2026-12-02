@@ -12,25 +12,20 @@ class Schnorr
 public:
     //
     // Signs the message hash with the given key.
-    // If successful, returns a schnorr signature.
+    // Returns a valid schnorr signature on success.
+    // Throws CryptoException on failure.
     //
-    static Signature Sign(
-        const uint8_t* secretKey,
-        const mw::Hash& message
-    );
+    static Signature Sign(const uint8_t* secretKey, const mw::Hash& message);
 
-    static SignedMessage SignMessage(
-        const SecretKey& secretKey,
-        const mw::Hash& message
-    );
+    //
+    // Verifies the given signature against the provided public key and message hash.
+    // Returns true if the signature is valid, false otherwise.
+    //
+    static bool Verify(const Signature& signature, const PublicKey& sumPubKeys, const mw::Hash& message);
 
-    static bool Verify(
-        const Signature& signature,
-        const PublicKey& sumPubKeys,
-        const mw::Hash& message
-    );
-
-    static bool BatchVerify(
-        const std::vector<SignedMessage>& signatures
-    );
+    //
+    // Verifies a batch of signed messages.
+    // Returns true if all signatures are valid, false otherwise.
+    //
+    static bool BatchVerify(const std::vector<SignedMessage>& signatures);
 };

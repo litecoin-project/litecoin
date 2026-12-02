@@ -12,9 +12,11 @@ static Locked<Context> SCHNORR_CONTEXT(std::make_shared<Context>());
 static constexpr uint64_t MAX_WIDTH = 1 << 20;
 static constexpr size_t SCRATCH_SPACE_SIZE = 256 * MAX_WIDTH;
 
-Signature Schnorr::Sign(
-    const uint8_t* secretKey,
-    const mw::Hash& message)
+// A lone signature is a two-point multiplication, which needs under 5 KB of scratch space.
+// The amount of space only selects the multiplication algorithm, never the result.
+static constexpr size_t SINGLE_SCRATCH_SPACE_SIZE = 64 * 1024;
+
+Signature Schnorr::Sign(const uint8_t* secretKey, const mw::Hash& message)
 {    
     Signature signature;
     const int signedResult = secp256k1_schnorrsig_sign_mweb(
@@ -33,46 +35,8 @@ Signature Schnorr::Sign(
     return signature;
 }
 
-SignedMessage Schnorr::SignMessage(
-    const SecretKey& secretKey,
-    const mw::Hash& message)
-{
-    PublicKey pubkey = PublicKey::From(secretKey);
-    Signature sig = Sign(secretKey.data(), message);
-
-    return SignedMessage(message, pubkey, sig);
-}
-
-bool Schnorr::Verify(
-    const Signature& signature,
-    const PublicKey& sumPubKeys,
-    const mw::Hash& message)
-{
-    SignedMessage signed_message(message, sumPubKeys, signature);
-    if (CACHE.Read()->Cached(signed_message)) {
-        return true;
-    }
-
-    secp256k1_pubkey parsedPubKey = ConversionUtil::ToSecp256k1(sumPubKeys);
-
-    const int verifyResult = secp256k1_aggsig_verify_single(
-        SCHNORR_CONTEXT.Read()->Get(),
-        signature.data(),
-        message.data(),
-        nullptr,
-        &parsedPubKey,
-        &parsedPubKey,
-        nullptr,
-        false
-    );
-    if (verifyResult == 1) {
-        CACHE.Write()->Put(signed_message, true);
-    }
-
-    return verifyResult == 1;
-}
-
-bool Schnorr::BatchVerify(const std::vector<SignedMessage>& signatures)
+// Verifies the signatures that are not already cached as a single batch.
+static bool VerifyUncached(const std::vector<SignedMessage>& signatures, const size_t scratch_space_size)
 {
     std::vector<SignedMessage> unverified_messages;
     std::vector<secp256k1_pubkey> parsedPubKeys;
@@ -98,7 +62,7 @@ bool Schnorr::BatchVerify(const std::vector<SignedMessage>& signatures)
 
     secp256k1_scratch_space* pScratchSpace = secp256k1_scratch_space_create(
         SCHNORR_CONTEXT.Read()->Get(),
-        SCRATCH_SPACE_SIZE
+        scratch_space_size
     );
     const int verifyResult = secp256k1_schnorrsig_verify_batch(
         SCHNORR_CONTEXT.Read()->Get(),
@@ -117,4 +81,16 @@ bool Schnorr::BatchVerify(const std::vector<SignedMessage>& signatures)
     }
 
     return verifyResult == 1;
+}
+
+bool Schnorr::Verify(const Signature& signature, const PublicKey& sumPubKeys, const mw::Hash& message)
+{
+    // A single signature is verified as a batch of one, so that the verifier which
+    // enforces consensus is the only one deciding what a valid signature is.
+    return VerifyUncached({SignedMessage(message, sumPubKeys, signature)}, SINGLE_SCRATCH_SPACE_SIZE);
+}
+
+bool Schnorr::BatchVerify(const std::vector<SignedMessage>& signatures)
+{
+    return VerifyUncached(signatures, SCRATCH_SPACE_SIZE);
 }
