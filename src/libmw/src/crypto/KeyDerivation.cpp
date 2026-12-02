@@ -78,6 +78,15 @@ SecretKey DeriveRewindKey(const SecretKey& master_scan_secret)
     return SecretKey::FromHash(Hashed(EHashTag::REWIND_KEY, master_scan_secret));
 }
 
+SecretKey DeriveProofNonce(const SecretKey& rewind_key, const Commitment& commitment, const mw::Hash& message_hash)
+{
+    return SecretKey::FromHash(Hasher(EHashTag::PROOF_NONCE)
+        .Append(rewind_key)
+        .Append(commitment)
+        .Append(message_hash)
+        .hash());
+}
+
 SecretKey DeriveSenderSigningKey(const SecretKey& master_scan_secret, const uint64_t index)
 {
     const SecretKey sender_root = SecretKey::FromHash(Hashed(EHashTag::SENDER_ROOT, master_scan_secret));

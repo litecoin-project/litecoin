@@ -302,6 +302,26 @@ BOOST_AUTO_TEST_CASE(DeterministicDerivations)
     BOOST_CHECK(keychain.GetSubaddressSpendKey(TEST_ADDRESS_INDEX) == spend_key_10);
 }
 
+// The range-proof nonce is pinned to a fixed vector, because a sender can only rewind the outputs
+// it has already created with this exact derivation. The nonce must also change with each of its
+// inputs, the output message in particular: a nonce shared by proofs of different messages leaks
+// the output's amount and blinding factor.
+BOOST_AUTO_TEST_CASE(ProofNonceDerivation)
+{
+    const SecretKey rewind_key = mw::DeriveRewindKey(ScanSecret());
+    const Commitment commitment = Commitment::Transparent(AMOUNT_LARGE);
+    const mw::Hash message_hash = mw::Hash::FromHex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+
+    const SecretKey proof_nonce = mw::DeriveProofNonce(rewind_key, commitment, message_hash);
+    BOOST_CHECK_EQUAL(proof_nonce.ToHex(), "02e0f6c591bad75bfe2f386f0db5d8c998c3830d20d9973c221dac7937871e6b");
+
+    mw::Hash other_message_hash = message_hash;
+    other_message_hash.data()[31] ^= 0x01;
+    BOOST_CHECK(mw::DeriveProofNonce(rewind_key, commitment, other_message_hash) != proof_nonce);
+    BOOST_CHECK(mw::DeriveProofNonce(rewind_key, Commitment::Transparent(AMOUNT_ONE), message_hash) != proof_nonce);
+    BOOST_CHECK(mw::DeriveProofNonce(SenderSecret(), commitment, message_hash) != proof_nonce);
+}
+
 BOOST_AUTO_TEST_CASE(LookupAddressIndex)
 {
     TestWalletStorage storage;

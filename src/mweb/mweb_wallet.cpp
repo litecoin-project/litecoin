@@ -1,6 +1,5 @@
 #include <mweb/mweb_wallet.h>
 #include <mw/crypto/Bulletproofs.h>
-#include <mw/crypto/Hasher.h>
 #include <mw/crypto/KeyDerivation.h>
 #include <mw/models/tx/OutputMask.h>
 #include <wallet/coincontrol.h>
@@ -530,10 +529,10 @@ bool Wallet::RewindOutputSentByMe(const mw::Output& output, mw::WalletCoin& coin
     coin.master_scan_key_id = match->master_scan_keyid;
 
     if (output.HasStandardFields()) {
-        const SecretKey proof_nonce = Hasher(EHashTag::PROOF_NONCE)
-            .Append(match->keychain->GetRewindKey())
-            .Append(output.GetCommitment())
-            .hash();
+        const SecretKey proof_nonce = mw::DeriveProofNonce(
+            match->keychain->GetRewindKey(),
+            output.GetCommitment(),
+            output.GetOutputMessage().GetHash());
         const BigInt<32> proof_message = Bulletproofs::Rewind(
             output.GetCommitment(),
             *output.GetRangeProof(),

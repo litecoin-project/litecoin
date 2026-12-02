@@ -54,10 +54,7 @@ Output Output::Create(
 
     OutputMessage message{features, OutputStandardFields(Ke, view_tag, mv, mn), extra_data};
 
-    SecretKey proof_nonce = SecretKey::FromHash(Hasher(EHashTag::PROOF_NONCE)
-        .Append(rewind_key)
-        .Append(output_commit)
-        .hash());
+    SecretKey proof_nonce = DeriveProofNonce(rewind_key, output_commit, message.GetHash());
     RangeProof::CPtr pRangeProof = Bulletproofs::Generate(
         value,
         blind,

@@ -172,4 +172,40 @@ BOOST_AUTO_TEST_CASE(MalformedPublicKeysAreNonstandard)
     BOOST_REQUIRE(!WithPublicKeys(output, output.Ke(), malformed_ko).IsStandard());
 }
 
+// Outputs created from the same sender key, recipient and amount share a commitment. When their
+// messages differ (here through extra_data) their range proofs answer different challenges, so they
+// must not be built from the same secret nonce: two such proofs reveal the amount and a third the
+// blinding factor. A reused nonce shows up as identical A and S points in the proofs. An output
+// with an unchanged message must stay fully deterministic, so that its sender can rewind it.
+BOOST_AUTO_TEST_CASE(RangeProofNonceIsBoundToOutputMessage)
+{
+    const SecretKey sender_key = SecretKey::Random();
+    const SecretKey rewind_key = SecretKey::Random();
+    const StealthAddress receiver = StealthAddress::Random();
+    const uint64_t amount = 1'234'567;
+
+    const auto create = [&](const std::vector<uint8_t>& extra_data) {
+        return mw::Output::Create(nullptr, sender_key, rewind_key, receiver, amount, extra_data);
+    };
+    // A and S, the prover's commitments to its secret vectors, follow tau_x, mu and a parity byte.
+    const auto nonce_points = [](const mw::Output& output) {
+        const std::vector<uint8_t>& proof = output.GetRangeProof()->vec();
+        return std::vector<uint8_t>(proof.begin() + 65, proof.begin() + 129);
+    };
+
+    const std::vector<mw::Output> outputs{create({}), create({0x01}), create({0x02}), create({0x01, 0x00})};
+    for (size_t i = 0; i < outputs.size(); i++) {
+        BOOST_CHECK(outputs[i].GetCommitment() == outputs[0].GetCommitment());
+        BOOST_CHECK(Bulletproofs::BatchVerify({outputs[i].BuildProofData()}));
+        for (size_t j = i + 1; j < outputs.size(); j++) {
+            BOOST_CHECK(!(outputs[i].GetOutputMessage() == outputs[j].GetOutputMessage()));
+            BOOST_CHECK(nonce_points(outputs[i]) != nonce_points(outputs[j]));
+        }
+    }
+
+    const mw::Output repeated = create({0x01});
+    BOOST_CHECK(*repeated.GetRangeProof() == *outputs[1].GetRangeProof());
+    BOOST_CHECK(repeated.GetOutputID() == outputs[1].GetOutputID());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

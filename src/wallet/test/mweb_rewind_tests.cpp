@@ -81,7 +81,7 @@ public:
             /*extra_data=*/{});
     }
 
-    SentOutput CreateSentOutput(CWallet& wallet, const StealthAddress& address, CAmount amount, uint64_t sender_index) const
+    SentOutput CreateSentOutput(CWallet& wallet, const StealthAddress& address, CAmount amount, uint64_t sender_index, const std::vector<uint8_t>& extra_data = {}) const
     {
         const mw::Keychain::Ptr keychain = Keychain(wallet);
         const SecretKey sender_key = keychain->GetSenderSigningKey(sender_index);
@@ -92,7 +92,7 @@ public:
             keychain->GetRewindKey(),
             address,
             amount,
-            /*extra_data=*/{});
+            extra_data);
 
         mw::WalletCoin staged_coin;
         staged_coin.blind = blind;
@@ -238,6 +238,35 @@ BOOST_AUTO_TEST_CASE(RewindRepairsSparseOwnedCoinMetadata)
     const mw::WalletCoin repaired = GetCoin(m_wallet, output.GetOutputID());
     CheckOwnedMetadata(m_wallet, repaired, output, address, AMOUNT, *address_index);
     BOOST_CHECK(ReadPersistedCoin(m_wallet, output.GetOutputID()) == repaired);
+}
+
+// The range-proof nonce commits to the output message, and the sender derives it again from the
+// published output. Outputs that differ only in extra_data, including two made from the same sender
+// key, must each rewind to their own amount and blinding factor.
+BOOST_AUTO_TEST_CASE(SentOutputsWithExtraDataRewind)
+{
+    static constexpr CAmount AMOUNT{6'100'000};
+    const StealthAddress recipient = StealthAddress::Random();
+    const std::vector<SentOutput> sent_outputs{
+        CreateSentOutput(m_wallet, recipient, AMOUNT, /*sender_index=*/1),
+        CreateSentOutput(m_wallet, recipient, AMOUNT, /*sender_index=*/1, /*extra_data=*/{0x01}),
+        CreateSentOutput(m_wallet, recipient, AMOUNT, /*sender_index=*/1, /*extra_data=*/{0x02}),
+        CreateSentOutput(m_wallet, recipient, AMOUNT, /*sender_index=*/2, /*extra_data=*/std::vector<uint8_t>(100, 0xab)),
+    };
+
+    for (const SentOutput& sent : sent_outputs) {
+        BOOST_CHECK(!Rewind(m_wallet, sent.output));
+
+        const mw::WalletCoin coin = GetCoin(m_wallet, sent.output.GetOutputID());
+        BOOST_CHECK(!coin.IsMine());
+        BOOST_CHECK_EQUAL(coin.amount, AMOUNT);
+        BOOST_REQUIRE(coin.sender_key);
+        BOOST_CHECK(*coin.sender_key == sent.sender_key);
+        BOOST_REQUIRE(coin.blind);
+        BOOST_CHECK(*coin.blind == sent.blind);
+        BOOST_REQUIRE(coin.shared_secret);
+        BOOST_CHECK(mw::DeriveOutputPubKey(recipient, *coin.shared_secret) == sent.output.GetReceiverPubKey());
+    }
 }
 
 // Recipient metadata may arrive after sender-key rewind and enriches the same external coin without changing ownership.

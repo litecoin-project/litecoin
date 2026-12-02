@@ -2,6 +2,8 @@
 
 #include <mw/common/Macros.h>
 #include <mw/models/crypto/BigInteger.h>
+#include <mw/models/crypto/Commitment.h>
+#include <mw/models/crypto/Hash.h>
 #include <mw/models/crypto/PublicKey.h>
 #include <mw/models/crypto/SecretKey.h>
 #include <mw/models/wallet/StealthAddress.h>
@@ -65,6 +67,13 @@ BlindingFactor DeriveOutputRawBlind(const SecretKey& shared_secret);
 
 //! Derives the bulletproof rewind key H(T_rewind, a).
 SecretKey DeriveRewindKey(const SecretKey& master_scan_secret);
+
+//! Derives the secret nonce H(T_proof, rewind_key, C, H(message)) of an output's range proof, from
+//! which the prover draws every secret it uses. The proof's challenges depend on the commitment C
+//! and on the output message, so the nonce commits to both: one nonce answering two different sets
+//! of challenges would reveal the output's amount and blinding factor. The sender derives the same
+//! nonce from a published output to rewind its proof.
+SecretKey DeriveProofNonce(const SecretKey& rewind_key, const Commitment& commitment, const mw::Hash& message_hash);
 
 //! Derives the sender signing key ks at the given index from the master scan secret.
 //! ks signs the output, and its pubkey Ks = ks*G is published in the output.
