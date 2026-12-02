@@ -348,6 +348,16 @@ bool TestBlockValidity(BlockValidationState& state,
                        bool fCheckPOW = true,
                        bool fCheckMerkleRoot = true) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
+/** Check if a block has been mutated with respect to its committed hashes: the
+ * transaction merkle root, the witness commitment where one is expected, and
+ * the MWEB data tied to the block through the HogEx transaction and the
+ * committed MWEB header. These cover every part of a block message that the
+ * block hash does not commit to byte-for-byte, so a relayed copy of a known
+ * block that a peer altered in transit is detected without consulting where
+ * the original copy came from. prev_block must be the block index entry of
+ * block.hashPrevBlock and must not be null. */
+bool IsBlockMutated(const CBlock& block, const ChainstateManager& chainman, const CBlockIndex* prev_block);
+
 /** Check with the proof of work on each blockheader matches the value in nBits */
 bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams);
 

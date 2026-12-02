@@ -5011,6 +5011,22 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         bool min_pow_checked = false;
         {
             LOCK(cs_main);
+            const CBlockIndex* prev_block = m_chainman.m_blockman.LookupBlockIndex(pblock->hashPrevBlock);
+
+            // Check for possible mutations of the block's uncommitted bytes
+            // before this peer is recorded as the block's source: a mutated
+            // copy of a block an honest peer delivered earlier must be
+            // attributed to the peer who sent the mutated copy, not to
+            // whichever peer mapBlockSource still records for the hash.
+            // This can only be done when the parent is known, so the
+            // deployment status of the commitments can be determined.
+            if (prev_block && IsBlockMutated(*pblock, m_chainman, prev_block)) {
+                LogPrint(BCLog::NET, "Received mutated block from peer=%d\n", pfrom.GetId());
+                RemoveBlockRequest(hash, pfrom.GetId());
+                Misbehaving(*peer, 100, "mutated block");
+                return;
+            }
+
             // Always process the block if we requested it, since we may
             // need it even when it's not a candidate for a new best tip.
             forceProcessing = IsBlockRequested(hash);
@@ -5021,7 +5037,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             mapBlockSource.emplace(hash, std::make_pair(pfrom.GetId(), true));
 
             // Check work on this block against our anti-dos thresholds.
-            const CBlockIndex* prev_block = m_chainman.m_blockman.LookupBlockIndex(pblock->hashPrevBlock);
             if (prev_block && prev_block->nChainWork + CalculateHeadersWork({pblock->GetBlockHeader()}) >= GetAntiDoSWorkThreshold()) {
                 min_pow_checked = true;
             }

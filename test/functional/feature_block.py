@@ -624,7 +624,10 @@ class FullBlockTest(BitcoinTestFramework):
         self.block_heights[b45.sha256] = self.block_heights[self.tip.sha256] + 1
         self.tip = b45
         self.blocks[45] = b45
-        self.send_blocks([b45], success=False, reject_reason='bad-cb-missing', reconnect=True)
+        # A block whose first transaction is not a coinbase is rejected as a
+        # mutated block in the message handler (the merkle root can only be
+        # trusted against mutation once the first tx is known to be a coinbase).
+        self.send_blocks([b45], success=False, reject_reason='mutated', reconnect=True)
 
         self.log.info("Reject a block with no transactions")
         self.move_tip(44)
@@ -640,7 +643,8 @@ class FullBlockTest(BitcoinTestFramework):
         self.tip = b46
         assert 46 not in self.blocks
         self.blocks[46] = b46
-        self.send_blocks([b46], success=False, reject_reason='bad-blk-length', reconnect=True)
+        # An empty block is likewise rejected as mutated in the message handler.
+        self.send_blocks([b46], success=False, reject_reason='mutated', reconnect=True)
 
         self.log.info("Reject a block with invalid work")
         self.move_tip(44)
