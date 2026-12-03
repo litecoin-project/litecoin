@@ -333,6 +333,13 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
             return result;
         }
 
+        // The fee below nets the two layers against each other, so MWEB amounts
+        // that do not add up would hide part of what the canonical side pays.
+        if (!VerifyMWEBAmounts(psbtx)) {
+            result.SetInvalid("PSBT is not valid. MWEB amounts do not balance");
+            return result;
+        }
+
         // Get the fee
         CAmount fee = (in_amt + pegin_amt) - (out_amt + pegout_amt);
         result.fee = fee;

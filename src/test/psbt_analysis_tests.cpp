@@ -270,6 +270,47 @@ BOOST_AUTO_TEST_CASE(analyze_rejects_pegin_without_kernel)
     }
 }
 
+// The fee reported for a PSBT nets the canonical and the MWEB side against
+// each other. If the amounts stated for the MWEB side do not add up, at least
+// one of them is false and the fee would be whatever the author wanted it to
+// look like, so analysis must reject the PSBT instead of reporting one.
+BOOST_AUTO_TEST_CASE(analyze_rejects_unbalanced_mweb_amounts)
+{
+    const PartiallySignedTransaction signed_psbt = DecodeHexPSBT(PSBT_MWEB_SIGNED);
+    {
+        const PSBTAnalysis analysis = AnalyzePSBT(signed_psbt);
+        BOOST_CHECK(analysis.error.empty());
+        BOOST_CHECK(analysis.fee.has_value());
+    }
+
+    const auto check_rejected = [](const PartiallySignedTransaction& psbt) {
+        const PSBTAnalysis analysis = AnalyzePSBT(psbt);
+        BOOST_CHECK_EQUAL(analysis.error, "PSBT is not valid. MWEB amounts do not balance");
+        BOOST_CHECK(!analysis.fee.has_value());
+    };
+
+    // An input said to be worth less than it is.
+    {
+        PartiallySignedTransaction psbt = signed_psbt;
+        BOOST_REQUIRE(psbt.inputs[0].mweb_amount.has_value());
+        *psbt.inputs[0].mweb_amount -= 1;
+        check_rejected(psbt);
+    }
+    // An output said to receive more than it does.
+    {
+        PartiallySignedTransaction psbt = signed_psbt;
+        BOOST_REQUIRE(psbt.outputs[0].IsMWEB() && psbt.outputs[0].amount.has_value());
+        *psbt.outputs[0].amount += 1;
+        check_rejected(psbt);
+    }
+    // A pegout that nothing pays for.
+    {
+        PartiallySignedTransaction psbt = signed_psbt;
+        psbt.kernels[0].pegouts.emplace_back(1'000, CScript() << OP_TRUE);
+        check_rejected(psbt);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(analyze_invalid_amounts_and_utxos)
 {
     // Output amount out of range

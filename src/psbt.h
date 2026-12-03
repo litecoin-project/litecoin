@@ -1621,6 +1621,8 @@ struct PSBTKernel
 
     PSBTKernel() = default;
 
+    bool IsSigned() const noexcept { return commit.has_value() && sig.has_value(); }
+
     template <typename Stream>
     inline void Serialize(Stream& s) const {
         if (features != std::nullopt) {
@@ -2404,6 +2406,15 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
  * counts; final validation requires complete, non-placeholder associations.
  */
 [[nodiscard]] bool VerifyPeginOutputs(const PartiallySignedTransaction& psbt, bool require_final);
+
+/**
+ * Checks that the amounts stated for the MWEB inputs, MWEB outputs, peg-ins,
+ * pegouts and kernel fees are consistent (defined in psbt_merge.cpp). An MWEB
+ * transaction pays out exactly what it takes in, so amounts that do not add up
+ * cannot all be true, and a fee derived from them would be wrong. Amounts
+ * that are still unknown, and a fee that no kernel fixes yet, are not errors.
+ */
+[[nodiscard]] bool VerifyMWEBAmounts(const PartiallySignedTransaction& psbt);
 
 /**
  * Finalizes a PSBT if possible, combining partial signatures.

@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
-// Tests for PartiallySignedTransaction::Merge, CombinePSBTs, and
-// VerifyPeginOutputs (psbt_merge.cpp). The file-local merge helpers are
+// Tests for PartiallySignedTransaction::Merge, CombinePSBTs, VerifyPeginOutputs
+// and the MWEB amount checks (psbt_merge.cpp). The file-local merge helpers are
 // exercised exclusively through this public API.
 
 #include <psbt.h>
@@ -713,6 +713,84 @@ BOOST_AUTO_TEST_CASE(verify_pegin_outputs_direct)
         BOOST_CHECK(VerifyPeginOutputs(mixed, /*require_final=*/false));
         BOOST_CHECK(!VerifyPeginOutputs(mixed, /*require_final=*/true));
     }
+}
+
+// The amounts stated for the MWEB side of a PSBT have to add up: what the MWEB
+// inputs and peg-ins bring in is what the MWEB outputs, pegouts and kernel fees
+// take out. A difference means that some stated amount is false. A draft whose
+// amounts are not all known, or whose fee no kernel fixes yet, is not an error.
+BOOST_AUTO_TEST_CASE(verify_mweb_amounts)
+{
+    const auto draft = [](std::optional<CAmount> in, std::optional<CAmount> out, std::optional<CAmount> fee) {
+        PartiallySignedTransaction psbt;
+        psbt.m_psbt_version = 2;
+        psbt.tx_version = 2;
+
+        PSBTInput input = MWEBInput(TestHash(1));
+        input.mweb_amount = in;
+        psbt.inputs.push_back(input);
+
+        PSBTOutput output(2);
+        output.amount = out;
+        output.mweb_stealth_address = TestStealthAddress('7', '8');
+        psbt.outputs.push_back(output);
+
+        PSBTKernel kernel;
+        kernel.fee = fee;
+        psbt.kernels.push_back(kernel);
+        return psbt;
+    };
+
+    // Nothing on the MWEB side.
+    BOOST_CHECK(VerifyMWEBAmounts(CanonicalPSBT()));
+
+    // Balanced, paying out too much, and paying out too little.
+    BOOST_CHECK(VerifyMWEBAmounts(draft(100'000, 90'000, 10'000)));
+    BOOST_CHECK(!VerifyMWEBAmounts(draft(100'000, 95'000, 10'000)));
+    BOOST_CHECK(!VerifyMWEBAmounts(draft(100'000, 80'000, 10'000)));
+
+    // Amounts that are not known yet leave the question open.
+    BOOST_CHECK(VerifyMWEBAmounts(draft(std::nullopt, 95'000, 10'000)));
+    BOOST_CHECK(VerifyMWEBAmounts(draft(100'000, std::nullopt, 10'000)));
+    // But a stated amount outside the money range is never acceptable.
+    BOOST_CHECK(!VerifyMWEBAmounts(draft(MAX_MONEY + 1, std::nullopt, 10'000)));
+
+    // The signer may still set the fee of a kernel it has yet to sign, so what
+    // is left over is the fee. Outputs still cannot exceed inputs.
+    BOOST_CHECK(VerifyMWEBAmounts(draft(100'000, 90'000, std::nullopt)));
+    BOOST_CHECK(!VerifyMWEBAmounts(draft(100'000, 100'001, std::nullopt)));
+
+    // A signed kernel that states no fee pays none.
+    {
+        PartiallySignedTransaction psbt = draft(100'000, 90'000, std::nullopt);
+        psbt.kernels[0].commit = TestCommitment(4);
+        psbt.kernels[0].sig = TestSignature('f');
+        BOOST_CHECK(!VerifyMWEBAmounts(psbt));
+        psbt.outputs[0].amount = 100'000;
+        BOOST_CHECK(VerifyMWEBAmounts(psbt));
+    }
+
+    // A draft without a kernel: the signer adds one and sets its fee.
+    {
+        PartiallySignedTransaction psbt = draft(100'000, 90'000, std::nullopt);
+        psbt.kernels.clear();
+        BOOST_CHECK(VerifyMWEBAmounts(psbt));
+        psbt.outputs[0].amount = 100'001;
+        BOOST_CHECK(!VerifyMWEBAmounts(psbt));
+    }
+
+    // Peg-ins bring value in and pegouts take it out.
+    {
+        PartiallySignedTransaction psbt = draft(100'000, 90'000, 10'000);
+        psbt.kernels[0].pegin_amount = 50'000;
+        BOOST_CHECK(!VerifyMWEBAmounts(psbt));
+        psbt.kernels[0].pegouts.emplace_back(50'000, CScript() << OP_TRUE);
+        BOOST_CHECK(VerifyMWEBAmounts(psbt));
+    }
+
+    // Transactions signed by the wallet balance.
+    BOOST_CHECK(VerifyMWEBAmounts(DecodeHexPSBT(PSBT_MWEB_SIGNED)));
+    BOOST_CHECK(VerifyMWEBAmounts(DecodeHexPSBT(PSBT_PEGIN_SIGNED)));
 }
 
 BOOST_AUTO_TEST_CASE(combine_psbts)

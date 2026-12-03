@@ -19,8 +19,8 @@ namespace wallet {
  *                          script inputs, resolves MWEB input metadata, and
  *                          infers the fee for unambiguous MWEB-only drafts.
  *                          Runs regardless of Options::sign.
- *  2. CheckBeforeSigning — refuses PSBTs with a peg-in output whose kernel
- *                          they do not carry.
+ *  2. CheckBeforeSigning — refuses PSBTs whose peg-ins or MWEB amounts the
+ *                          wallet can tell are not what they are stated to be.
  *                          Only runs when signing.
  *  3. SignMWEBAndStageCoins — signs the MWEB components and stages discovered
  *                          wallet coins. Only runs when signing a PSBT with

@@ -1118,7 +1118,7 @@ static RPCHelpMan decodepsbt()
                                 {RPCResult::Type::STR_HEX, "signature", /*optional=*/true, "The hex-encoded MWEB kernel signature"},
                             }},
                         }},
-                        {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The transaction fee paid if all UTXOs slots in the PSBT have been filled. Omitted if the peg-in outputs do not match the MWEB kernels."},
+                        {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The transaction fee paid if all UTXOs slots in the PSBT have been filled. Omitted if the peg-in outputs do not match the MWEB kernels, or the amounts stated for the MWEB side do not balance."},
                     }
                 },
                 RPCExamples{
@@ -1728,8 +1728,9 @@ static RPCHelpMan decodepsbt()
     }
     result.pushKV("outputs", std::move(outputs));
     // The fee nets the two layers against each other, so it means nothing when
-    // a peg-in output has no kernel to match.
-    if (have_all_amounts && VerifyPeginOutputs(psbtx, /*require_final=*/false)) {
+    // a peg-in output has no kernel to match, or when the amounts stated for
+    // the MWEB side do not add up.
+    if (have_all_amounts && VerifyPeginOutputs(psbtx, /*require_final=*/false) && VerifyMWEBAmounts(psbtx)) {
         result.pushKV("fee", ValueFromAmount(total_in - total_out));
     }
 

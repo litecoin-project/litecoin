@@ -25,6 +25,8 @@
 #include <boost/test/unit_test.hpp>
 #include <test/util/setup_common.h>
 
+#include <algorithm>
+
 namespace wallet {
 
 using test::MWEBTestKeys;
@@ -388,6 +390,49 @@ BOOST_AUTO_TEST_CASE(fill_rejects_pegin_without_kernel)
         BOOST_CHECK_EQUAL(n_signed, 0U);
         BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
         BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+    }
+}
+
+// A wallet with only canonical inputs may be handed a PSBT whose MWEB side
+// others have already signed. It cannot open their outputs, but it does review
+// a single fee across both layers, so the amounts stated for the MWEB side have
+// to add up at least. When they do, co-signing works; when they do not, the
+// wallet must not sign its canonical inputs.
+BOOST_AUTO_TEST_CASE(fill_rejects_unbalanced_mweb_amounts)
+{
+    const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
+    const CScript wpkh_script = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+
+    LOCK(m_wallet.cs_wallet);
+    m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    ImportDescriptor(m_wallet, strprintf("wpkh(%s)", EncodeSecret(key)));
+
+    // A complete peg-in of 100k: an output of 90k and a kernel paying a fee of 10k.
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+    test::AddPresignedOutputAndKernel(mtx.mweb_tx, StealthAddress::Random(), 90'000, /*fee=*/10'000, /*pegin=*/100'000);
+    mtx.vout.emplace_back(100'000, GetScriptForPegin(*mtx.mweb_tx.kernels[0].GetKernelID()));
+
+    for (const CAmount stated_amount : {CAmount{90'000}, CAmount{50'000}}) {
+        PartiallySignedTransaction psbt(mtx, 2);
+        psbt.inputs[0].witness_utxo = CTxOut(100'000, wpkh_script);
+        const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        BOOST_REQUIRE(mweb_output != psbt.outputs.end());
+        mweb_output->amount = stated_amount;
+
+        bool complete = false;
+        size_t n_signed = 0;
+        const TransactionError result = m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true);
+        if (stated_amount == 90'000) {
+            BOOST_CHECK(result == TransactionError::OK);
+            BOOST_CHECK_EQUAL(n_signed, 1U);
+            BOOST_CHECK(PSBTInputSigned(psbt.inputs[0]));
+        } else {
+            BOOST_CHECK(result == TransactionError::INVALID_PSBT);
+            BOOST_CHECK_EQUAL(n_signed, 0U);
+            BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+            BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+        }
     }
 }
 

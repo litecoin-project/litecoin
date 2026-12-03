@@ -297,6 +297,12 @@ std::optional<util::Error> PSBTFiller::CheckBeforeSigning(const PartiallySignedT
         return util::Error{Untranslated("Peg-in outputs do not match the MWEB kernels")};
     }
 
+    // Fees are reviewed as one figure across both layers. MWEB amounts that do
+    // not add up would hide part of what the canonical inputs pay.
+    if (!VerifyMWEBAmounts(psbtx)) {
+        return util::Error{Untranslated("MWEB amounts do not balance")};
+    }
+
     return std::nullopt;
 }
 

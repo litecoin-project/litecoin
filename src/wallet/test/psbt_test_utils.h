@@ -9,6 +9,9 @@
 #include <key_io.h>
 #include <mw/crypto/Hasher.h>
 #include <mw/crypto/KeyDerivation.h>
+#include <mw/crypto/Pedersen.h>
+#include <mw/models/tx/Kernel.h>
+#include <mw/models/tx/Output.h>
 #include <script/standard.h>
 #include <util/strencodings.h>
 #include <wallet/mweb_psbt.h>
@@ -157,6 +160,23 @@ inline CMutableTransaction PeginTx(const StealthAddress& recipient, CAmount pegi
     mtx.mweb_tx.kernels.push_back(std::move(kernel));
 
     return mtx;
+}
+
+//! Appends a signed output that pays `amount` to `recipient`, and a signed
+//! kernel whose excess and stealth excess are that output's blinding factor and
+//! sender key. The pair needs no share of the transaction's offsets, so a
+//! counterparty can add it to a transaction without any help from the signer.
+inline void AddPresignedOutputAndKernel(mw::MutableTx& mweb_tx, const StealthAddress& recipient, CAmount amount, std::optional<CAmount> fee, std::optional<CAmount> pegin = std::nullopt)
+{
+    const SecretKey sender_key = SecretKey::Random();
+    BlindingFactor raw_blind;
+    mw::MutableOutput output;
+    output.Update(mw::Output::Create(&raw_blind, sender_key, SecretKey::Random(), recipient, amount, {}));
+    mweb_tx.outputs.push_back(std::move(output));
+
+    mw::MutableKernel kernel;
+    kernel.Update(mw::Kernel::Create(Pedersen::BlindSwitch(raw_blind, amount), sender_key, fee, pegin, {}, std::nullopt, {}));
+    mweb_tx.kernels.push_back(std::move(kernel));
 }
 
 } // namespace test

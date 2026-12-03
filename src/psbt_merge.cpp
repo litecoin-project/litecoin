@@ -4,6 +4,7 @@
 
 #include <psbt.h>
 
+#include <consensus/amount.h>
 #include <mw/models/tx/Kernel.h>
 
 namespace {
@@ -424,6 +425,88 @@ bool VerifyPeginOutputs(const PartiallySignedTransaction& psbt, const bool requi
     }
 
     return true;
+}
+
+namespace {
+enum class MWEBBalance {
+    BALANCED,   //!< Every amount is known and the MWEB side pays out exactly what it takes in.
+    OPEN,       //!< Amounts are missing, or what is left over is a fee that no kernel fixes yet.
+    UNBALANCED, //!< The stated amounts cannot all be true.
+};
+
+MWEBBalance CheckMWEBBalance(const PartiallySignedTransaction& psbt)
+{
+    const auto add = [](CAmount& total, const CAmount amount) {
+        if (!MoneyRange(amount) || !MoneyRange(total + amount)) {
+            return false;
+        }
+        total += amount;
+        return true;
+    };
+
+    CAmount total_in{0};
+    CAmount total_out{0};
+    bool amounts_known{true};
+    bool has_mweb_coins{false};
+
+    for (const PSBTInput& input : psbt.inputs) {
+        if (!input.IsMWEB()) {
+            continue;
+        }
+        has_mweb_coins = true;
+        if (!input.mweb_amount.has_value()) {
+            amounts_known = false;
+        } else if (!add(total_in, *input.mweb_amount)) {
+            return MWEBBalance::UNBALANCED;
+        }
+    }
+
+    for (const PSBTOutput& output : psbt.outputs) {
+        if (!output.IsMWEB()) {
+            continue;
+        }
+        has_mweb_coins = true;
+        if (!output.amount.has_value()) {
+            amounts_known = false;
+        } else if (!add(total_out, *output.amount)) {
+            return MWEBBalance::UNBALANCED;
+        }
+    }
+
+    // A signer adds the kernel that a draft lacks, and may still choose the fee
+    // of a kernel it has yet to sign.
+    bool fee_open{psbt.kernels.empty() && has_mweb_coins};
+    for (const PSBTKernel& kernel : psbt.kernels) {
+        if (kernel.pegin_amount.has_value() && !add(total_in, *kernel.pegin_amount)) {
+            return MWEBBalance::UNBALANCED;
+        }
+        for (const PegOutCoin& pegout : kernel.pegouts) {
+            if (!add(total_out, pegout.GetAmount())) {
+                return MWEBBalance::UNBALANCED;
+            }
+        }
+        if (kernel.fee.has_value()) {
+            if (!add(total_out, *kernel.fee)) {
+                return MWEBBalance::UNBALANCED;
+            }
+        } else if (!kernel.IsSigned()) {
+            fee_open = true;
+        }
+    }
+
+    if (!amounts_known) {
+        return MWEBBalance::OPEN;
+    }
+    if (fee_open) {
+        return total_in >= total_out ? MWEBBalance::OPEN : MWEBBalance::UNBALANCED;
+    }
+    return total_in == total_out ? MWEBBalance::BALANCED : MWEBBalance::UNBALANCED;
+}
+} // namespace
+
+bool VerifyMWEBAmounts(const PartiallySignedTransaction& psbt)
+{
+    return CheckMWEBBalance(psbt) != MWEBBalance::UNBALANCED;
 }
 
 void PSBTInput::Merge(const PSBTInput& input)
