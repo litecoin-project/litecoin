@@ -10,11 +10,15 @@
 #include <util/system.h>
 #include <util/translation.h>
 
+#include <algorithm>
 #include <limits>
 
 using namespace MWEB;
 
 namespace {
+// How many of the peg-in kernels created in this session are kept on record.
+constexpr size_t MAX_CREATED_PEGIN_KERNELS{1000};
+
 // For owned outputs, the scan-key ID identifies the recipient, even when the wallet also knows the sender.
 void SetRecipientScanKeyId(mw::WalletCoin& coin, const std::vector<mw::Keychain::Ptr>& keychains)
 {
@@ -427,6 +431,25 @@ util::Result<SecretKey> Wallet::GenerateSenderKey()
 
     next_index = next_index_to_write;
     return sender_key;
+}
+
+void Wallet::RememberCreatedPeginKernels(const std::vector<mw::Hash>& kernel_ids)
+{
+    AssertLockHeld(m_pWallet->cs_wallet);
+    for (const mw::Hash& kernel_id : kernel_ids) {
+        if (!CreatedPeginKernel(kernel_id)) {
+            m_created_pegin_kernels.push_back(kernel_id);
+        }
+    }
+    while (m_created_pegin_kernels.size() > MAX_CREATED_PEGIN_KERNELS) {
+        m_created_pegin_kernels.pop_front();
+    }
+}
+
+bool Wallet::CreatedPeginKernel(const mw::Hash& kernel_id) const
+{
+    AssertLockHeld(m_pWallet->cs_wallet);
+    return std::find(m_created_pegin_kernels.begin(), m_created_pegin_kernels.end(), kernel_id) != m_created_pegin_kernels.end();
 }
 
 void Wallet::LoadNextSenderKeyIndex(const CKeyID& master_scan_keyid, uint64_t next_index)

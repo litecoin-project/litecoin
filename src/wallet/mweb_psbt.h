@@ -62,6 +62,11 @@ struct MWEBSignOutcome
     //! Wallet coins discovered while signing, keyed by output ID.
     std::map<mw::Hash, mw::WalletCoin> discovered_coins;
 
+    //! IDs of the peg-in kernels this stage created. Empty when the MWEB side
+    //! was already signed, in which case whoever signed it is the only one able
+    //! to change the outputs that go with its kernels.
+    std::vector<mw::Hash> pegin_kernel_ids;
+
     //! Outcome for a PSBT where MWEB signing was skipped. Only valid when no
     //! peg-in script rewrite is possible (no MWEB components, or not signing).
     static MWEBSignOutcome Skipped() { return {}; }

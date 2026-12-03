@@ -2922,6 +2922,9 @@ static bool SignMWEBTransaction(const CWallet& wallet, CMutableTransaction& tx, 
         wallet.GetMWWallet()->StageWalletCoins(mweb_result->wallet_coins_by_output_id);
     }
     wallet.GetMWWallet()->StageOutputAddresses(GetMWEBOutputAddresses(tx.mweb_tx));
+    // The transaction may yet pass through a PSBT to have its canonical inputs
+    // signed, which is refused for a peg-in through anyone else's kernel.
+    wallet.GetMWWallet()->RememberCreatedPeginKernels(mweb_result->pegin_kernel_ids);
 
     return tx.mweb_tx.IsFinal();
 }

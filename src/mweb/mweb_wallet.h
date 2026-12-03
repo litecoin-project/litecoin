@@ -12,6 +12,7 @@
 #include <util/strencodings.h>
 #include <wallet/wallet.h>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <variant>
 #include <map>
@@ -45,6 +46,10 @@ class Wallet
     std::map<CKeyID, uint64_t> m_next_sender_key_indices;
     // Descriptors sharing a scan key use the same sender keys and lookahead.
     std::map<CKeyID, SenderKeyCache> m_sender_key_caches;
+    // Peg-in kernels this wallet created while signing, most recent last. Kept
+    // for the session only: a kernel that is no longer listed is treated like
+    // one of another signer.
+    std::deque<mw::Hash> m_created_pegin_kernels;
 
 public:
     Wallet(wallet::CWallet* pWallet)
@@ -98,6 +103,12 @@ public:
     std::vector<mw::Keychain::Ptr> GetKeychains(const CKeyID& master_scan_keyid) const;
     std::optional<SecretKey> GetRewindKey() const;
     util::Result<SecretKey> GenerateSenderKey() EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);
+
+    // Records peg-in kernels that this wallet has just created. Nobody else
+    // knows their blinding factors, so the outputs this wallet signed with them
+    // are the only ones the kernels can ever be used with.
+    void RememberCreatedPeginKernels(const std::vector<mw::Hash>& kernel_ids) EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);
+    bool CreatedPeginKernel(const mw::Hash& kernel_id) const EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);
     void LoadNextSenderKeyIndex(const CKeyID& master_scan_keyid, uint64_t next_index) EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);
 
 private:

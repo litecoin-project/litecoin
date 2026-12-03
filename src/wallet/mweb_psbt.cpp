@@ -353,5 +353,5 @@ util::Result<MWEBSignOutcome> SignPSBTMWEBComponents(PartiallySignedTransaction&
 
     CommitMWEBTxToPSBT(psbtx, mtx);
 
-    return MWEBSignOutcome{std::move(mweb_result->wallet_coins_by_output_id)};
+    return MWEBSignOutcome{std::move(mweb_result->wallet_coins_by_output_id), std::move(mweb_result->pegin_kernel_ids)};
 }

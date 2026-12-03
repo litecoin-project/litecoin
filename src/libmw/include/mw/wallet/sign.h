@@ -10,6 +10,8 @@
 #include <util/result.h>
 
 #include <functional>
+#include <map>
+#include <vector>
 
 MW_NAMESPACE
 
@@ -19,6 +21,12 @@ struct SignTxResult
 {
     //! Contains a mw::WalletCoin for each output that was signed for the MutableTx, mapped to the output's ID.
     std::map<mw::Hash, mw::WalletCoin> wallet_coins_by_output_id;
+
+    //! The IDs of the peg-in kernels created for the MutableTx. Empty when the MWEB tx was left untouched.
+    //! Only the creator of a kernel knows its blinding factors, and so only the creator can pair
+    //! that kernel with a different set of outputs. A wallet has to keep track of these to tell
+    //! the peg-ins it may fund from those whose destination is up to somebody else.
+    std::vector<mw::Hash> pegin_kernel_ids;
 };
 
 /// <summary>

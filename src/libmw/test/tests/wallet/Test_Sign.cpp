@@ -119,4 +119,47 @@ BOOST_AUTO_TEST_CASE(RejectsPartiallySignedTx)
     }
 }
 
+// Callers decide whom to trust with a peg-in by whether its kernel is their
+// own, so SignTx must report exactly the peg-in kernels it creates: the ones
+// the peg-in scripts now name when it signs, and none when the transaction
+// arrives fully signed and is left as it is.
+BOOST_AUTO_TEST_CASE(ReportsCreatedPeginKernels)
+{
+    static constexpr CAmount PEG_IN_AMOUNT{10'000'000};
+    const mw::SenderKeyGenerator generate_sender_key = []() -> util::Result<SecretKey> { return SecretKey::Random(); };
+
+    CMutableTransaction tx;
+    tx.vout = {
+        CTxOut{PEG_IN_AMOUNT, GetScriptForPegin(mw::Hash{})},
+        CTxOut{PEG_IN_AMOUNT, GetScriptForPegin(mw::Hash{})}
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        mw::MutableOutput output;
+        output.amount = PEG_IN_AMOUNT;
+        output.address = StealthAddress::Random();
+        tx.mweb_tx.outputs.push_back(std::move(output));
+
+        mw::MutableKernel kernel;
+        kernel.pegin = PEG_IN_AMOUNT;
+        tx.mweb_tx.kernels.push_back(std::move(kernel));
+    }
+
+    const auto sign_result = mw::SignTx(tx, SecretKey::Random(), generate_sender_key);
+    BOOST_REQUIRE(sign_result);
+
+    std::set<mw::Hash> script_kernel_ids;
+    for (const CTxOut& out : tx.vout) {
+        mw::Hash kernel_id;
+        BOOST_REQUIRE(out.scriptPubKey.IsMWEBPegin(&kernel_id));
+        script_kernel_ids.insert(kernel_id);
+    }
+    BOOST_CHECK_EQUAL(script_kernel_ids.size(), 2U);
+    BOOST_CHECK(std::set<mw::Hash>(sign_result->pegin_kernel_ids.begin(), sign_result->pegin_kernel_ids.end()) == script_kernel_ids);
+
+    // Signing again finds nothing left to do, and creates no kernel.
+    const auto resign_result = mw::SignTx(tx, SecretKey::Random(), generate_sender_key);
+    BOOST_REQUIRE(resign_result);
+    BOOST_CHECK(resign_result->pegin_kernel_ids.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

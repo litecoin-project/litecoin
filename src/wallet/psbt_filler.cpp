@@ -371,6 +371,13 @@ util::Result<MWEBSignOutcome> PSBTFiller::SignMWEBAndStageCoins(PartiallySignedT
         mweb_wallet->StageWalletCoins(outcome->discovered_coins);
     }
 
+    // Peg-in outputs now name kernels created here. Keep track of them, so that
+    // this wallet goes on to sign the canonical inputs that fund them, in this
+    // pass or in a later one.
+    if (const std::shared_ptr<MWEB::Wallet>& mweb_wallet = m_wallet.GetMWWallet()) {
+        mweb_wallet->RememberCreatedPeginKernels(outcome->pegin_kernel_ids);
+    }
+
     return outcome;
 }
 

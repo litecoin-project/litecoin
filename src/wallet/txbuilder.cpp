@@ -778,6 +778,9 @@ std::optional<util::Error> TxBuilder::SignMWEBTx()
         m_wallet.GetMWWallet()->StageWalletCoins(sign_tx_result->wallet_coins_by_output_id);
     }
     m_wallet.GetMWWallet()->StageOutputAddresses(GetMWEBOutputAddresses(m_tx.mweb_tx));
+    // The transaction may yet pass through a PSBT to have its canonical inputs
+    // signed, which is refused for a peg-in through anyone else's kernel.
+    m_wallet.GetMWWallet()->RememberCreatedPeginKernels(sign_tx_result->pegin_kernel_ids);
 
     return std::nullopt;
 }

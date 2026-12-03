@@ -345,6 +345,12 @@ util::Result<mw::SignTxResult> SignTx(CMutableTransaction& tx, const SecretKey& 
         return util::Error{Untranslated(strprintf("Validate failed: %s", ConsensusErrorString(*tx_error)))};
     }
 
+    for (const mw::Kernel& kernel : finalized_tx.mweb_tx.m_transaction->GetKernels()) {
+        if (kernel.HasPegIn()) {
+            result.pegin_kernel_ids.push_back(kernel.GetKernelID());
+        }
+    }
+
     return result;
 }
 
