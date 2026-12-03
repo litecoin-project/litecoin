@@ -441,9 +441,10 @@ public:
         bool bip32derivs,
         size_t* n_signed,
         PartiallySignedTransaction& psbtx,
-        bool& complete) override
+        bool& complete,
+        bool trust_mweb_signer) override
     {
-        return m_wallet->FillPSBT(psbtx, complete, sighash_type, sign, bip32derivs, n_signed);
+        return m_wallet->FillPSBT(psbtx, complete, sighash_type, sign, bip32derivs, n_signed, /*finalize=*/true, trust_mweb_signer);
     }
     std::set<size_t> getUnconfirmedMWEBOutputs(const PartiallySignedTransaction& psbtx) override
     {

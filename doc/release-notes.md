@@ -64,7 +64,7 @@ MWEB wallets and transactions
   the MWEB side of the transaction itself. If another party signed the MWEB
   side, that party can still replace the MWEB outputs after the transparent
   inputs are signed, so `walletprocesspsbt` fails unless its new
-  `trust_mweb_signer` argument is set.
+  `trust_mweb_signer` argument is set, and the GUI asks for confirmation.
 - Payments can combine transparent and MWEB recipients. MWEB change is created
   automatically when needed, and subtracting fees preserves the intended
   recipient amounts in mixed payments.

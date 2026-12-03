@@ -52,6 +52,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTemporaryDir>
@@ -84,6 +85,19 @@ void ConfirmSend(QString* text = nullptr, bool cancel = false)
                 QAbstractButton* button = dialog->button(cancel ? QMessageBox::Cancel : QMessageBox::Yes);
                 button->setEnabled(true);
                 button->click();
+            }
+        }
+    });
+}
+
+//! Press a button in the modal message box that the next action opens.
+void AnswerMessageBox(QMessageBox::StandardButton button, QString* text = nullptr)
+{
+    QTimer::singleShot(0, [button, text]() {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            if (auto* box = qobject_cast<QMessageBox*>(widget)) {
+                if (text) *text = box->text();
+                box->button(button)->click();
             }
         }
     });
@@ -691,7 +705,7 @@ void TestPSBTReviewOfUnverifiableMWEB(ClientModel& client_model)
 // A counterparty signs the MWEB side of a peg-in that this wallet funds, with an output that the
 // wallet can open and that does pay it. The counterparty can still swap that output once the
 // wallet has signed, so the review must show the peg-in as what is paid and the output as a mere
-// statement.
+// statement, and signing must go through only after the user has accepted exactly that.
 void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& wallet, ClientModel& client_model)
 {
     const auto mweb_destination = wallet.GetNewDestination(OutputType::MWEB, "");
@@ -746,6 +760,24 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
     QVERIFY(text.contains("Total Amount: " + BitcoinUnits::formatWithUnit(unit, pegin, false, BitcoinUnits::SeparatorStyle::ALWAYS)));
     QVERIFY(text.contains("Transaction has 1 unsigned inputs."));
     QVERIFY(sign_button->isEnabled());
+
+    // Declining leaves the transaction unsigned.
+    QString question;
+    AnswerMessageBox(QMessageBox::Cancel, &question);
+    sign_button->click();
+    QVERIFY(question.contains(QString("pegs %1 into the MWEB").arg(ltc(pegin))));
+    QVERIFY(question.contains("Sign anyway?"));
+    QVERIFY(status->text().contains("Transaction was not signed."));
+    QVERIFY(description->toPlainText().contains("Transaction has 1 unsigned inputs."));
+    QVERIFY(!broadcast_button->isEnabled());
+
+    // Accepting signs it. The review still shows the peg-in as what is paid.
+    AnswerMessageBox(QMessageBox::Yes);
+    sign_button->click();
+    QVERIFY(status->text().contains("Signed transaction successfully."));
+    QVERIFY(!description->toPlainText().contains("unsigned inputs"));
+    QVERIFY(description->toPlainText().contains(QString("Pegs %1 into the MWEB").arg(ltc(pegin))));
+    QVERIFY(broadcast_button->isEnabled());
 }
 
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.

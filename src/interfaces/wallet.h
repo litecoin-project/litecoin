@@ -212,13 +212,16 @@ public:
         bool& in_mempool,
         int& num_blocks) = 0;
 
-    //! Fill PSBT.
+    //! Fill PSBT. Signing fails with MWEB_SIGNER_NOT_TRUSTED when it would
+    //! fund a peg-in through a kernel of another signer, unless
+    //! trust_mweb_signer is set.
     virtual TransactionError fillPSBT(int sighash_type,
         bool sign,
         bool bip32derivs,
         size_t* n_signed,
         PartiallySignedTransaction& psbtx,
-        bool& complete) = 0;
+        bool& complete,
+        bool trust_mweb_signer = false) = 0;
 
     //! Get the indexes of the PSBT's signed MWEB outputs whose stated amount
     //! and address the wallet cannot confirm.

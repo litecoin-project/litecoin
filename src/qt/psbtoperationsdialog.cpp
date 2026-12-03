@@ -16,6 +16,8 @@
 #include <qt/optionsmodel.h>
 #include <util/strencodings.h>
 
+#include <QMessageBox>
+
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -82,6 +84,19 @@ std::vector<PSBTRecipient> GetPSBTRecipients(const PartiallySignedTransaction& p
     }
     return recipients;
 }
+
+//! The value of the peg-in outputs that name a kernel.
+CAmount GetPeginAmount(const PartiallySignedTransaction& psbt)
+{
+    CAmount amount{0};
+    for (const PSBTOutput& output : psbt.outputs) {
+        mw::Hash kernel_id;
+        if (output.script && output.script->IsMWEBPegin(&kernel_id) && !kernel_id.IsZero() && output.amount) {
+            amount += *output.amount;
+        }
+    }
+    return amount;
+}
 } // namespace
 
 PSBTOperationsDialog::PSBTOperationsDialog(
@@ -141,6 +156,23 @@ void PSBTOperationsDialog::signTransaction()
     WalletModel::UnlockContext ctx(m_wallet_model->requestUnlock());
 
     TransactionError err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, true /* sign */, true /* bip32derivs */, &n_signed, m_transaction_data, complete);
+
+    if (err == TransactionError::MWEB_SIGNER_NOT_TRUSTED) {
+        // The wallet has not signed. It only does so once the user accepts that
+        // the peg-in goes wherever the other signer sends it.
+        const QMessageBox::StandardButton answer = QMessageBox::warning(this, tr("Sign Transaction"),
+            tr("This transaction pegs %1 into the MWEB, and its MWEB part was signed elsewhere. "
+               "Whoever signed that part can still change who receives the amount after you have signed, "
+               "so the MWEB payments listed for this transaction are not guaranteed.<br><br>"
+               "Only continue if you trust them. Sign anyway?")
+                .arg(BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, GetPeginAmount(m_transaction_data))),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) {
+            showStatus(tr("Transaction was not signed."), StatusLevel::WARN);
+            return;
+        }
+        err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, true /* sign */, true /* bip32derivs */, &n_signed, m_transaction_data, complete, true /* trust_mweb_signer */);
+    }
 
     if (err != TransactionError::OK) {
         showStatus(tr("Failed to sign transaction: %1")
