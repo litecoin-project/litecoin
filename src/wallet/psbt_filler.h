@@ -55,6 +55,22 @@ private:
     const Options m_opts;
 };
 
+//! A signed MWEB output whose stated amount and address the wallet could not confirm.
+struct UnconfirmedMWEBOutput {
+    size_t index;
+    //! The wallet could open the output and it is not what the PSBT states,
+    //! as opposed to an output of other parties that it has no means to open.
+    bool refuted;
+};
+
+/**
+ * Checks the amount and stealth address a PSBT states for each MWEB output that
+ * is already signed. Unsigned outputs are not listed: the signer creates them
+ * from those very fields. A signed output's commitment hides both, so the
+ * fields stand unconfirmed unless this wallet created or receives the output.
+ */
+std::vector<UnconfirmedMWEBOutput> FindUnconfirmedMWEBOutputs(const CWallet& wallet, const PartiallySignedTransaction& psbtx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
 //! Rewind key used when signing on behalf of the wallet; random if unavailable.
 SecretKey GetMWEBRewindKeyForSigning(const CWallet& wallet);
 

@@ -1166,6 +1166,10 @@ struct PSBTOutput
 
     bool IsNull() const;
     bool IsMWEB() const noexcept { return mweb_stealth_address.has_value() || mweb_commit.has_value(); }
+    //! Whether a signer has already built this MWEB output. Nothing in the PSBT
+    //! ties the commitment of such an output to the amount and stealth address
+    //! stated beside it: only its sender and its recipient can check them.
+    bool IsMWEBSigned() const noexcept { return mweb_commit && mweb_sender_pubkey && mweb_output_pubkey && mweb_rangeproof && mweb_sig; }
     void FillSignatureData(SignatureData& sigdata) const;
     void FromSignatureData(const SignatureData& sigdata);
     void Merge(const PSBTOutput& output);

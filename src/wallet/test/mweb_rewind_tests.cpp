@@ -7,14 +7,19 @@
 #include <mw/crypto/KeyDerivation.h>
 #include <mw/models/tx/Output.h>
 #include <mw/models/wallet/WalletCoin.h>
+#include <psbt.h>
+#include <script/standard.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
+#include <wallet/psbt_filler.h>
 #include <wallet/scriptpubkeyman.h>
+#include <wallet/test/psbt_test_utils.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -442,6 +447,111 @@ BOOST_AUTO_TEST_CASE(PersistedRewindMetadataRoundTrips)
     BOOST_CHECK(PublicKey::From(*spend_key) == output.GetReceiverPubKey());
 }
 
+// A signed output hides its amount and its recipient, so whatever a PSBT states
+// about one is hearsay unless the wallet can open the output: as the recipient,
+// with its scan secret, or as the sender, with the sender key. A statement the
+// wallet can check and finds false, including one that falsely names this
+// wallet as the recipient, must be told apart from an output of other parties.
+BOOST_AUTO_TEST_CASE(OutputClaimsAreCheckedAgainstTheOutput)
+{
+    using OutputClaim = MWEB::Wallet::OutputClaim;
+
+    const StealthAddress mine = NewMWEBAddress(m_wallet);
+    const StealthAddress also_mine = NewMWEBAddress(m_wallet);
+    const StealthAddress theirs = StealthAddress::Random();
+    const auto check = [&](const mw::Output& output, CAmount amount, const std::optional<StealthAddress>& address) {
+        LOCK(m_wallet.cs_wallet);
+        return m_wallet.GetMWWallet()->CheckOutputClaim(output, amount, address);
+    };
+
+    // Received by this wallet.
+    const mw::Output incoming = IncomingOutput(mine, 5 * COIN);
+    BOOST_CHECK(check(incoming, 5 * COIN, mine) == OutputClaim::VERIFIED);
+    BOOST_CHECK(check(incoming, 5 * COIN, std::nullopt) == OutputClaim::VERIFIED);
+    BOOST_CHECK(check(incoming, 6 * COIN, mine) == OutputClaim::REFUTED);
+    BOOST_CHECK(check(incoming, 5 * COIN, also_mine) == OutputClaim::REFUTED);
+    BOOST_CHECK(check(incoming, 5 * COIN, theirs) == OutputClaim::REFUTED);
+
+    // Sent by this wallet to someone else.
+    const SentOutput sent = CreateSentOutput(m_wallet, theirs, 3 * COIN, /*sender_index=*/0);
+    BOOST_CHECK(check(sent.output, 3 * COIN, theirs) == OutputClaim::VERIFIED);
+    BOOST_CHECK(check(sent.output, 4 * COIN, theirs) == OutputClaim::REFUTED);
+    BOOST_CHECK(check(sent.output, 3 * COIN, StealthAddress::Random()) == OutputClaim::REFUTED);
+    BOOST_CHECK(check(sent.output, 3 * COIN, mine) == OutputClaim::REFUTED);
+    BOOST_CHECK(check(sent.output, 3 * COIN, std::nullopt) == OutputClaim::UNKNOWN);
+
+    // Between other parties: nothing can be said, except that it does not pay this wallet.
+    const mw::Output foreign = IncomingOutput(theirs, 2 * COIN);
+    BOOST_CHECK(check(foreign, 2 * COIN, theirs) == OutputClaim::UNKNOWN);
+    BOOST_CHECK(check(foreign, 2 * COIN, std::nullopt) == OutputClaim::UNKNOWN);
+    BOOST_CHECK(check(foreign, 2 * COIN, mine) == OutputClaim::REFUTED);
+}
+
+// The same check where it gates signing. Each PSBT here has an MWEB side that a
+// counterparty signed completely, and states whom its output pays. An output
+// said to pay this wallet that does not must make the wallet reject the PSBT.
+// An output the wallet cannot open is reported as unconfirmed, and is no reason
+// to reject it.
+BOOST_AUTO_TEST_CASE(FillPSBTRefusesSignedOutputFalselyPayingWallet)
+{
+    const StealthAddress mine = NewMWEBAddress(m_wallet);
+    const StealthAddress theirs = StealthAddress::Random();
+
+    // A peg-in of 100k whose output pays 90k to `paid`, while the PSBT states `stated`.
+    const auto build = [](const StealthAddress& paid, const StealthAddress& stated) {
+        CMutableTransaction mtx;
+        test::AddPresignedOutputAndKernel(mtx.mweb_tx, paid, 90'000, /*fee=*/10'000, /*pegin=*/100'000);
+        mtx.vout.emplace_back(100'000, GetScriptForPegin(*mtx.mweb_tx.kernels[0].GetKernelID()));
+
+        PartiallySignedTransaction psbt(mtx, 2);
+        const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        BOOST_REQUIRE(mweb_output != psbt.outputs.end());
+        mweb_output->amount = 90'000;
+        mweb_output->mweb_stealth_address = stated;
+        return psbt;
+    };
+    const auto unconfirmed = [&](const PartiallySignedTransaction& psbt) {
+        LOCK(m_wallet.cs_wallet);
+        return FindUnconfirmedMWEBOutputs(m_wallet, psbt);
+    };
+    const auto fill = [&](PartiallySignedTransaction psbt) {
+        LOCK(m_wallet.cs_wallet);
+        bool complete = false;
+        return m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false);
+    };
+
+    // The output pays this wallet, as stated.
+    {
+        const PartiallySignedTransaction psbt = build(mine, mine);
+        BOOST_CHECK(unconfirmed(psbt).empty());
+        BOOST_CHECK(fill(psbt) == TransactionError::OK);
+    }
+    // The output pays someone else, as stated: the wallet cannot tell.
+    {
+        const PartiallySignedTransaction psbt = build(theirs, theirs);
+        const std::vector<UnconfirmedMWEBOutput> outputs = unconfirmed(psbt);
+        BOOST_REQUIRE_EQUAL(outputs.size(), 1U);
+        BOOST_CHECK(psbt.outputs[outputs[0].index].IsMWEB());
+        BOOST_CHECK(!outputs[0].refuted);
+        BOOST_CHECK(fill(psbt) == TransactionError::OK);
+    }
+    // The output pays someone else, but is stated to pay this wallet.
+    {
+        const PartiallySignedTransaction psbt = build(theirs, mine);
+        const std::vector<UnconfirmedMWEBOutput> outputs = unconfirmed(psbt);
+        BOOST_REQUIRE_EQUAL(outputs.size(), 1U);
+        BOOST_CHECK(outputs[0].refuted);
+        BOOST_CHECK(fill(psbt) == TransactionError::INVALID_PSBT);
+    }
+    // The output pays this wallet, but is stated to pay another of its addresses.
+    {
+        const PartiallySignedTransaction psbt = build(mine, NewMWEBAddress(m_wallet));
+        const std::vector<UnconfirmedMWEBOutput> outputs = unconfirmed(psbt);
+        BOOST_REQUIRE_EQUAL(outputs.size(), 1U);
+        BOOST_CHECK(outputs[0].refuted);
+        BOOST_CHECK(fill(psbt) == TransactionError::INVALID_PSBT);
+    }
+}
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

@@ -51,6 +51,19 @@ public:
         : m_pWallet(pWallet) {}
     ~Wallet();
 
+    //! How an output compares with an amount and address attributed to it.
+    enum class OutputClaim {
+        VERIFIED, //!< The wallet opened the output: it pays that amount to that address.
+        REFUTED,  //!< The wallet opened the output and it pays something else, or it is said to pay this wallet and does not.
+        UNKNOWN,  //!< The wallet neither created nor receives the output, so it cannot open it.
+    };
+
+    // Checks the amount and address attributed to a signed output against the
+    // output itself. An output's commitment hides both, so this only succeeds
+    // for the recipient (who holds the scan secret) and the sender (who holds
+    // the sender key). An address may be left out to check the amount alone.
+    OutputClaim CheckOutputClaim(const mw::Output& output, CAmount amount, const std::optional<StealthAddress>& address) EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);
+
     bool IsChange(const StealthAddress& address) const;
     bool IsChange(const mw::WalletCoin& coin) const;
     bool GetWalletCoin(const mw::Hash& output_id, mw::WalletCoin& coin) const EXCLUSIVE_LOCKS_REQUIRED(m_pWallet->cs_wallet);

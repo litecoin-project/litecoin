@@ -32,6 +32,7 @@ from test_framework.psbt import (
     PSBT_OUT_MWEB_EXTRA_DATA,
     PSBT_OUT_MWEB_FEATURES,
     PSBT_OUT_MWEB_SIG,
+    PSBT_OUT_MWEB_STEALTH_ADDRESS,
     PSBT_OUT_SCRIPT,
 )
 from test_framework.script import CScript, OP_9
@@ -211,10 +212,10 @@ class MWEBPsbtTest(LitecoinTestFramework):
                     assert_raises_rpc_error(-8, "PSBT is not well-formed", victim.walletprocesspsbt, candidate)
 
     def test_mweb_statements_are_checked_before_signing(self, sender, receiver):
-        """The amounts a PSBT states for MWEB coins are not covered by any signature. Where a wallet
-        can check them, as it can for those of its own coins, it must refuse a PSBT that states
-        something else, and it must not complete an MWEB transaction that someone else has signed
-        part of."""
+        """The amounts and addresses a PSBT states for MWEB coins are not covered by any signature.
+        Where a wallet can check them (its own coins, and signed outputs it created or receives) it
+        must refuse a PSBT that states something else, and it must not complete an MWEB transaction
+        that someone else has signed part of."""
         mweb_coin = next(coin for coin in sender.listunspent() if 'mweb_out' in coin)
         recipient = receiver.getnewaddress(address_type='mweb')
         funded = sender.walletcreatefundedpsbt([{'mweb_out': mweb_coin['mweb_out']}], [{recipient: Decimal('1')}], 0, {'add_inputs': False, 'fee_rate': 10})['psbt']
@@ -239,6 +240,21 @@ class MWEBPsbtTest(LitecoinTestFramework):
         del parsed.i[input_index].map[PSBT_IN_MWEB_INPUT_SIG]
         with sender.assert_debug_log(["MWEB transaction is partially signed"]):
             assert_raises_rpc_error(-8, "PSBT is not well-formed", sender.walletprocesspsbt, parsed.to_base64())
+
+        self.log.info("A signed MWEB output stated to pay a different address is refused by its sender and its recipient")
+        mweb_outputs = [i for i, txout in enumerate(sender.decodepsbt(signed)['outputs']) if 'mweb' in txout]
+        assert_equal(len(mweb_outputs), 2)  # the payment and the change
+        parsed = PSBT.from_base64(signed)
+        payment, change = (parsed.o[i].map for i in mweb_outputs)
+        payment[PSBT_OUT_MWEB_STEALTH_ADDRESS], change[PSBT_OUT_MWEB_STEALTH_ADDRESS] = change[PSBT_OUT_MWEB_STEALTH_ADDRESS], payment[PSBT_OUT_MWEB_STEALTH_ADDRESS]
+        swapped = parsed.to_base64()
+        for wallet in (sender, receiver):
+            with wallet.assert_debug_log(["does not pay the amount and address stated for it"]):
+                assert_raises_rpc_error(-8, "PSBT is not well-formed", wallet.walletprocesspsbt, swapped)
+
+        self.log.info("The transaction as signed is accepted by both")
+        for wallet in (sender, receiver):
+            assert wallet.walletprocesspsbt(signed)['complete']
 
     def test_mweb_raw_hex_rejected(self, node0, node1):
         self.log.info("Raw transaction hex RPCs reject unsupported MWEB workflows")

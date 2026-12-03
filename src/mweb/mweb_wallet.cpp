@@ -57,6 +57,22 @@ void MergeMissingMetadata(mw::WalletCoin& target, const mw::WalletCoin& source)
     }
 }
 
+// Whether the output is the one a sender holding sender_key creates to pay amount to address.
+bool IsOutputFor(const mw::Output& output, const SecretKey& sender_key, const StealthAddress& address, const CAmount amount)
+{
+    if (!output.HasStandardFields() || PublicKey::From(sender_key) != output.GetSenderPubKey()) {
+        return false;
+    }
+
+    const BigInt<16> nonce = mw::DeriveOutputNonce(sender_key);
+    const SecretKey send_key = mw::DeriveOutputSendKey(address, amount, nonce);
+    const SecretKey shared_secret = mw::DeriveSharedSecret(sender_key, address, amount);
+    const OutputMask mask = OutputMask::FromShared(shared_secret);
+    return output.Ke() == mw::DeriveOutputKeyExchangePubKey(address, send_key) &&
+           output.Ko() == mw::DeriveOutputPubKey(address, shared_secret) &&
+           output.GetCommitment() == mask.SwitchCommit(amount);
+}
+
 bool HasCompleteOwnedMetadata(const mw::WalletCoin& coin)
 {
     return coin.IsMine() && coin.HasAddress() && coin.blind &&
@@ -554,6 +570,54 @@ bool Wallet::RewindOutputSentByMe(const mw::Output& output, mw::WalletCoin& coin
     }
 
     return true;
+}
+
+Wallet::OutputClaim Wallet::CheckOutputClaim(const mw::Output& output, const CAmount amount, const std::optional<StealthAddress>& address)
+{
+    AssertLockHeld(m_pWallet->cs_wallet);
+    if (!MoneyRange(amount)) {
+        return OutputClaim::REFUTED;
+    }
+
+    try {
+        // As the recipient: a scan secret recovers the amount and the address.
+        std::set<CKeyID> scanned;
+        for (const mw::Keychain::Ptr& keychain : GetAllKeychains()) {
+            if (!scanned.insert(keychain->GetScanKeyID()).second) {
+                continue;
+            }
+            if (const std::optional<mw::WalletCoin> coin = keychain->ScanOutput(output)) {
+                const bool matches = coin->amount == amount && (!address || coin->address == address);
+                return matches ? OutputClaim::VERIFIED : OutputClaim::REFUTED;
+            }
+        }
+
+        // The scan above finds every output that pays one of this wallet's addresses.
+        if (address && m_pWallet->IsMine(GenericAddress{*address}) != wallet::ISMINE_NO) {
+            return OutputClaim::REFUTED;
+        }
+
+        // As the sender: the sender key reproduces the output from the amount and the address.
+        std::optional<SecretKey> sender_key;
+        for (const auto* coins : {&m_staged_coins, &m_coins}) {
+            const auto coin = coins->find(output.GetOutputID());
+            if (!sender_key && coin != coins->end()) {
+                sender_key = coin->second.sender_key;
+            }
+        }
+        if (!sender_key) {
+            if (const std::optional<SenderKeyMatch> match = FindSenderKey(output.GetSenderPubKey())) {
+                sender_key = match->sender_key;
+            }
+        }
+        if (!sender_key || !address) {
+            return OutputClaim::UNKNOWN;
+        }
+        return IsOutputFor(output, *sender_key, *address, amount) ? OutputClaim::VERIFIED : OutputClaim::REFUTED;
+    } catch (const std::exception&) {
+        // Keys that are not valid curve points cannot be opened.
+        return OutputClaim::UNKNOWN;
+    }
 }
 
 bool Wallet::RecoverOwnedOutputFromSenderData(const mw::Output& output, mw::WalletCoin& coin) const

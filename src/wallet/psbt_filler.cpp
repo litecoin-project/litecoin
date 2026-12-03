@@ -81,6 +81,46 @@ private:
 
 } // namespace
 
+std::vector<UnconfirmedMWEBOutput> FindUnconfirmedMWEBOutputs(const CWallet& wallet, const PartiallySignedTransaction& psbtx)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const std::shared_ptr<MWEB::Wallet>& mweb_wallet = wallet.GetMWWallet();
+
+    std::vector<UnconfirmedMWEBOutput> unconfirmed;
+    for (size_t i = 0; i < psbtx.outputs.size(); ++i) {
+        const PSBTOutput& output = psbtx.outputs[i];
+        if (!output.IsMWEBSigned()) {
+            continue;
+        }
+
+        const uint8_t features = output.mweb_features.value_or(
+            (output.mweb_standard_fields ? mw::OutputMessage::STANDARD_FIELDS_FEATURE_BIT : 0) |
+            (output.mweb_extra_data.empty() ? 0 : mw::OutputMessage::EXTRA_DATA_FEATURE_BIT));
+        // Only outputs with standard fields can be opened, and their message is
+        // only well formed when the feature bit and the fields agree.
+        const bool can_open = mweb_wallet && output.amount && output.mweb_standard_fields &&
+            (features & mw::OutputMessage::STANDARD_FIELDS_FEATURE_BIT) != 0;
+
+        MWEB::Wallet::OutputClaim claim = MWEB::Wallet::OutputClaim::UNKNOWN;
+        if (can_open) {
+            const mw::Output mweb_output(
+                *output.mweb_commit,
+                *output.mweb_sender_pubkey,
+                *output.mweb_output_pubkey,
+                mw::OutputMessage(features, output.mweb_standard_fields, output.mweb_extra_data),
+                *output.mweb_rangeproof,
+                *output.mweb_sig);
+            claim = mweb_wallet->CheckOutputClaim(mweb_output, *output.amount, output.mweb_stealth_address);
+        }
+
+        if (claim != MWEB::Wallet::OutputClaim::VERIFIED) {
+            unconfirmed.push_back({i, claim == MWEB::Wallet::OutputClaim::REFUTED});
+        }
+    }
+
+    return unconfirmed;
+}
+
 SecretKey GetMWEBRewindKeyForSigning(const CWallet& wallet)
 {
     const std::shared_ptr<MWEB::Wallet>& mweb_wallet = wallet.GetMWWallet();
@@ -301,6 +341,16 @@ std::optional<util::Error> PSBTFiller::CheckBeforeSigning(const PartiallySignedT
     // not add up would hide part of what the canonical inputs pay.
     if (!VerifyMWEBAmounts(psbtx)) {
         return util::Error{Untranslated("MWEB amounts do not balance")};
+    }
+
+    // Outputs that other parties signed and that pay other parties cannot be
+    // opened; whoever reviews the PSBT has to treat them as unconfirmed. But the
+    // wallet can tell when one is not the payment to itself, or the payment it
+    // made, that the PSBT says it is.
+    for (const UnconfirmedMWEBOutput& output : FindUnconfirmedMWEBOutputs(m_wallet, psbtx)) {
+        if (output.refuted) {
+            return util::Error{Untranslated(strprintf("MWEB output %u does not pay the amount and address stated for it", output.index))};
+        }
     }
 
     return std::nullopt;
