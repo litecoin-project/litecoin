@@ -1,6 +1,8 @@
 #include <consensus/validation.h>
 #include <mweb/mweb_node.h>
+#include <mw/crypto/Pedersen.h>
 #include <mw/models/tx/Kernel.h>
+#include <mw/models/tx/Output.h>
 #include <mw/models/wallet/StealthAddress.h>
 #include <mw/wallet/sign.h>
 #include <primitives/transaction.h>
@@ -8,6 +10,7 @@
 #include <test_framework/TestMWEB.h>
 
 #include <set>
+#include <string>
 
 BOOST_FIXTURE_TEST_SUITE(TestSign, MWEBTestingSetup)
 
@@ -62,6 +65,58 @@ BOOST_AUTO_TEST_CASE(MultiplePegInsSameAmount)
     BOOST_REQUIRE(sign_result);
 
     CheckPegInScriptsMatchKernelIDs(tx);
+}
+
+// The offsets SignTx computes cover only the components it signs itself, and
+// they are all that ties the inputs it signs to particular outputs. An output
+// or kernel that arrives already signed could have been built to soak up value
+// its plaintext does not mention, so SignTx must refuse to complete such a
+// transaction, and must leave the unsigned components unsigned.
+BOOST_AUTO_TEST_CASE(RejectsPartiallySignedTx)
+{
+    static constexpr CAmount PEG_IN_AMOUNT{10'000'000};
+
+    const SecretKey sender_key = SecretKey::Random();
+    BlindingFactor raw_blind;
+    const mw::Output signed_output = mw::Output::Create(&raw_blind, sender_key, SecretKey::Random(), StealthAddress::Random(), PEG_IN_AMOUNT, {});
+    const mw::Kernel signed_kernel = mw::Kernel::Create(Pedersen::BlindSwitch(raw_blind, PEG_IN_AMOUNT), sender_key, std::nullopt, PEG_IN_AMOUNT, {}, std::nullopt, {});
+
+    for (const bool presigned_output : {true, false}) {
+        CMutableTransaction tx;
+        tx.vout = {
+            CTxOut{PEG_IN_AMOUNT, GetScriptForPegin(mw::Hash{})},
+            CTxOut{PEG_IN_AMOUNT, GetScriptForPegin(mw::Hash{})}
+        };
+
+        // One peg-in is left for SignTx to build.
+        mw::MutableOutput output;
+        output.amount = PEG_IN_AMOUNT;
+        output.address = StealthAddress::Random();
+        tx.mweb_tx.outputs.push_back(output);
+
+        mw::MutableKernel kernel;
+        kernel.pegin = PEG_IN_AMOUNT;
+        tx.mweb_tx.kernels.push_back(kernel);
+
+        // Of the other, either the output or the kernel is already signed.
+        if (presigned_output) {
+            output.Update(signed_output);
+        } else {
+            kernel.Update(signed_kernel);
+        }
+        tx.mweb_tx.outputs.push_back(output);
+        tx.mweb_tx.kernels.push_back(kernel);
+
+        const auto sign_result = mw::SignTx(tx, SecretKey::Random(), []() -> util::Result<SecretKey> {
+            return SecretKey::Random();
+        });
+        BOOST_REQUIRE(!sign_result);
+        BOOST_CHECK(util::ErrorString(sign_result).original.find("partially signed") != std::string::npos);
+        BOOST_CHECK(!tx.mweb_tx.outputs[0].IsFinal());
+        BOOST_CHECK(!tx.mweb_tx.kernels[0].IsFinal());
+        BOOST_CHECK(tx.mweb_tx.kernel_offset.IsNull());
+        BOOST_CHECK(tx.mweb_tx.stealth_offset.IsNull());
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

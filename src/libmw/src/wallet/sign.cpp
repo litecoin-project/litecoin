@@ -6,6 +6,7 @@
 #include <mw/models/tx/OutputMask.h>
 #include <script/standard.h>
 
+#include <algorithm>
 #include <vector>
 
 MW_NAMESPACE
@@ -236,11 +237,27 @@ static std::optional<util::Error> UpdatePegInScripts(CMutableTransaction& tx) no
     return std::nullopt;
 }
 
+static bool IsPartiallySigned(const MutableTx& tx) noexcept
+{
+    return std::any_of(tx.inputs.begin(), tx.inputs.end(), [](const MutableInput& input) { return input.IsFinal(); }) ||
+           std::any_of(tx.outputs.begin(), tx.outputs.end(), [](const MutableOutput& output) { return output.IsFinal(); }) ||
+           std::any_of(tx.kernels.begin(), tx.kernels.end(), [](const MutableKernel& kernel) { return kernel.IsFinal(); });
+}
+
 util::Result<mw::SignTxResult> SignTx(CMutableTransaction& tx, const SecretKey& rewind_key, const SenderKeyGenerator& generate_sender_key) noexcept
 {
     SignTxResult result{};
     if (tx.mweb_tx.IsNull() || tx.mweb_tx.IsFinal()) {
         return result;
+    }
+
+    // An input signature covers only the coin it spends. What ties a signed
+    // input to the outputs of its transaction is the kernel offset, and the
+    // offsets computed below cover only the components signed here. Completing
+    // a transaction that someone else has already signed part of would thus
+    // release the inputs to outputs whose amounts and owners cannot be checked.
+    if (IsPartiallySigned(tx.mweb_tx)) {
+        return util::Error{Untranslated("MWEB transaction is partially signed")};
     }
 
     if (!generate_sender_key) {
@@ -256,10 +273,6 @@ util::Result<mw::SignTxResult> SignTx(CMutableTransaction& tx, const SecretKey& 
 
     // Sign kernels
     for (MutableKernel& kernel : tx.mweb_tx.kernels) {
-        if (kernel.IsFinal()) {
-            continue;
-        }
-
         SecretKey kernel_blind = SecretKey::Random();
         SecretKey stealth_blind = SecretKey::Random();
 
@@ -296,10 +309,6 @@ util::Result<mw::SignTxResult> SignTx(CMutableTransaction& tx, const SecretKey& 
 
     // Sign outputs
     for (MutableOutput& output : tx.mweb_tx.outputs) {
-        if (output.IsFinal()) {
-            continue;
-        }
-
         util::Result<SignOutputResult> sign_output_result = SignOutput(output, first_kernel_id.value(), rewind_key, generate_sender_key);
         if (!sign_output_result) {
             return sign_output_result.error();
@@ -313,10 +322,6 @@ util::Result<mw::SignTxResult> SignTx(CMutableTransaction& tx, const SecretKey& 
 
     // Sign inputs
     for (MutableInput& input : tx.mweb_tx.inputs) {
-        if (input.IsFinal()) {
-            continue;
-        }
-
         util::Result<SignInputResult> input_sign_result = SignInput(input);
         if (!input_sign_result) {
             return input_sign_result.error();

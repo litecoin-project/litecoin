@@ -24,8 +24,11 @@ struct SignTxResult
 /// <summary>
 /// Finalizes the MWEB tx in the CMutableTransaction provided by generating all excesses, pubkeys, signatures, etc.
 /// </summary>
-/// <param name="tx">A CMutableTransaction containing an MWEB tx with all inputs, kernels, and outputs. Components can be stubs (unsigned) or already finalized/signed.</param>
+/// <param name="tx">A CMutableTransaction containing an MWEB tx with all inputs, kernels, and outputs.</param>
 /// <remarks>
+/// The MWEB tx must be signed in one pass: it is left untouched when it is already final, and it is an
+/// error when only some of its components are signed. The signer picks the kernel blinding factors and
+/// creates every output, which is what binds the inputs it signs to the outputs it intends to pay.
 /// This may rewrite peg-in scriptPubKeys in tx.vout with finalized kernel IDs.
 /// Any PrecomputedTransactionData built from tx before this call must be discarded and rebuilt.
 /// </remarks>

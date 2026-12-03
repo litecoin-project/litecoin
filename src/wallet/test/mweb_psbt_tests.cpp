@@ -445,6 +445,36 @@ BOOST_AUTO_TEST_CASE(sign_mweb_pegin_mismatch_is_error)
     }
 }
 
+// A counterparty can balance a transaction around someone else's unsigned input
+// using only an output and a kernel it signed itself, and can label that output
+// with any amount and address. Signing the input would hand its value over, so
+// the MWEB stage must refuse a transaction that is already partly signed.
+BOOST_AUTO_TEST_CASE(sign_mweb_rejects_presigned_components)
+{
+    const MWEBTestKeys keys = MWEBTestKeys::Create();
+    const mw::Hash output_id = mw::Hash::ValueOf(1);
+
+    CMutableTransaction mtx;
+    mw::MutableInput input(output_id);
+    input.amount = 100'000;
+    mtx.mweb_tx.inputs.push_back(std::move(input));
+    // The output really pays the counterparty's own address.
+    test::AddPresignedOutputAndKernel(mtx.mweb_tx, StealthAddress::Random(), 90'000, /*fee=*/10'000);
+
+    PartiallySignedTransaction psbt(mtx, 2);
+    psbt.inputs[0].mweb_shared_secret = TestSecret('b');
+    // The PSBT claims that it pays the signer.
+    psbt.outputs[0].amount = 90'000;
+    psbt.outputs[0].mweb_stealth_address = keys.Address(0);
+
+    const std::unordered_map<mw::Hash, SecretKey> spend_keys{{output_id, TestSecret('a')}};
+    util::Result<MWEBSignOutcome> outcome = SignPSBTMWEBComponents(psbt, spend_keys, TestSecret('c'), TestSenderKeyGenerator());
+    BOOST_REQUIRE(!outcome);
+    BOOST_CHECK(util::ErrorString(outcome).original.find("partially signed") != std::string::npos);
+    BOOST_CHECK(!psbt.inputs[0].mweb_sig.has_value());
+    BOOST_CHECK(!psbt.mweb_tx_offset.has_value());
+}
+
 //! The ordering lock-in: sighash precomputation data built BEFORE MWEB signing
 //! is invalidated by the peg-in script rewrite. Signing against the stale data
 //! trips SignatureHash's cache-consistency assertion (and would commit to the
