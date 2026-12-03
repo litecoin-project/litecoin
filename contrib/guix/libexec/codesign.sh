@@ -81,8 +81,8 @@ mkdir -p "$DISTSRC"
             done
             ;;
         *darwin*)
-            # Apply detached codesignatures to dist/ (in-place)
-            signapple apply dist/Litecoin-Qt.app codesignatures/osx/dist
+            # Apply detached codesignatures (in-place)
+            signapple apply dist/Litecoin-Qt.app codesignatures/osx/"${HOST}"/dist
 
             # Make a DMG from dist/
             xorrisofs -D -l -V "$(< osx_volname)" -no-pad -r -dir-mode 0755 \
