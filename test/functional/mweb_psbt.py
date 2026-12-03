@@ -262,11 +262,12 @@ class MWEBPsbtTest(LitecoinTestFramework):
         MWEB outputs, and the kernel's creator can replace those afterwards. When another party has
         signed the MWEB side, the wallet must therefore not sign the transparent inputs that fund the
         peg-in, even though the signed output pays the wallet itself, unless it is told to trust that
-        party."""
+        party. decodepsbt must mark the signed output's amount and address as unverified."""
         coin = next(coin for coin in victim.listunspent() if 'vout' in coin)
         recipient = victim.getnewaddress(address_type='mweb')
         funded = victim.walletcreatefundedpsbt([{'txid': coin['txid'], 'vout': coin['vout']}], [{recipient: Decimal('1')}], 0, {'add_inputs': False, 'fee_rate': 10})['psbt']
         mweb_output_index = self.find_recipient_output_index(victim.decodepsbt(funded), recipient, 'mweb')
+        assert 'unverified' not in victim.decodepsbt(funded)['outputs'][mweb_output_index]['mweb']
 
         self.log.info("A peg-in whose MWEB side the wallet signs itself needs no trust")
         assert victim.walletprocesspsbt(funded)['complete']
@@ -277,6 +278,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
         foreign = processed['psbt']
         decoded = victim.decodepsbt(foreign)
         assert_equal(decoded['outputs'][mweb_output_index]['mweb']['address'], recipient)
+        assert_equal(decoded['outputs'][mweb_output_index]['mweb']['unverified'], True)
         assert all('signature' in kernel for kernel in decoded['kernels'])
         assert all('final_scriptwitness' not in txin and 'partial_signatures' not in txin for txin in decoded['inputs'])
 

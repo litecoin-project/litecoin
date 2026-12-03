@@ -982,7 +982,9 @@ const RPCResult decodepsbt_outputs{
                     {RPCResult::Type::STR, "path", "The path"},
                 }},
             }},
-            {RPCResult::Type::NUM, "amount", /* optional=*/ true, "The amount (nValue) for this output"},
+            {RPCResult::Type::NUM, "amount", /* optional=*/ true, "The amount (nValue) for this output. For an MWEB output that is already signed (it has a commitment,\n"
+                                                                    "rangeproof and signature), the amount and the MWEB address are only what the PSBT states: nothing but the\n"
+                                                                    "wallet that created the output, or the one that receives it, can check them against the commitment."},
             {RPCResult::Type::OBJ, "script", /* optional=*/ true, "The output script (scriptPubKey) for this output",
                 {{RPCResult::Type::ELISION, "", "The layout is the same as the output of scriptPubKeys in decoderawtransaction."}},
             },
@@ -1023,6 +1025,9 @@ const RPCResult decodepsbt_outputs{
                 {RPCResult::Type::STR_HEX, "encrypted_nonce", /*optional=*/true, "The encrypted output nonce"},
                 {RPCResult::Type::STR_HEX, "rangeproof", /*optional=*/true, "The hex-encoded MWEB output rangeproof"},
                 {RPCResult::Type::STR_HEX, "sig", /*optional=*/true, "The hex-encoded MWEB output signature"},
+                {RPCResult::Type::BOOL, "unverified", /*optional=*/true, "Present and true if the output is already signed. Its commitment hides the amount and the address,\n"
+                                                                         "so the ones shown for it are only what the PSBT states. If it is funded by a peg-in, whoever created\n"
+                                                                         "the peg-in kernel can also replace the output after the transparent inputs are signed."},
             }},
             {RPCResult::Type::OBJ_DYN, "unknown", /*optional=*/true, "The unknown output fields",
             {
@@ -1693,6 +1698,12 @@ static RPCHelpMan decodepsbt()
 
             if (output.mweb_sig.has_value()) {
                 mweb_obj.pushKV("sig", output.mweb_sig->ToHex());
+            }
+
+            // Nothing here can open a signed output, so say that its amount
+            // and address are taken on trust.
+            if (output.IsMWEBSigned()) {
+                mweb_obj.pushKV("unverified", true);
             }
 
             out.pushKV("mweb", std::move(mweb_obj));

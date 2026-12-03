@@ -65,6 +65,7 @@ MWEB wallets and transactions
   side, that party can still replace the MWEB outputs after the transparent
   inputs are signed, so `walletprocesspsbt` fails unless its new
   `trust_mweb_signer` argument is set, and the GUI asks for confirmation.
+  `decodepsbt` marks MWEB outputs that are already signed as `unverified`.
 - Payments can combine transparent and MWEB recipients. MWEB change is created
   automatically when needed, and subtracting fees preserves the intended
   recipient amounts in mixed payments.
