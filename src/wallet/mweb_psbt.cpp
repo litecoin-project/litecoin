@@ -166,9 +166,24 @@ struct ResolvedSpendKey
     std::optional<SecretKey> shared_secret;
 };
 
-void PopulateInputFromWalletCoin(PSBTInput& input, const mw::WalletCoin& coin)
+//! Fills in what the wallet knows about the coin an input spends. A PSBT that
+//! contradicts the wallet about one of its own coins is rejected: the fee and
+//! the amounts shown for review are derived from these fields.
+std::optional<util::Error> PopulateInputFromWalletCoin(PSBTInput& input, const mw::WalletCoin& coin)
 {
     const mw::MutableInput wallet_input = mw::MutableInput::FromWalletCoin(coin);
+
+    if (coin.IsMine()) {
+        const auto differs = [](const auto& stated, const auto& known) {
+            return stated.has_value() && known.has_value() && *stated != *known;
+        };
+        if (differs(input.mweb_amount, wallet_input.amount) ||
+            differs(input.mweb_output_commit, wallet_input.commitment) ||
+            differs(input.mweb_output_pubkey, wallet_input.output_pubkey) ||
+            differs(input.mweb_shared_secret, coin.shared_secret)) {
+            return util::Error{Untranslated("MWEB input does not match the wallet's coin")};
+        }
+    }
 
     if (!input.mweb_amount) {
         input.mweb_amount = coin.amount;
@@ -182,6 +197,7 @@ void PopulateInputFromWalletCoin(PSBTInput& input, const mw::WalletCoin& coin)
     if (!input.mweb_shared_secret) {
         input.mweb_shared_secret = coin.shared_secret;
     }
+    return std::nullopt;
 }
 
 //! Derive the input's spend key into signing-local state. Wallet coins retain
@@ -285,7 +301,9 @@ util::Result<std::optional<SecretKey>> ResolveMWEBInputKeys(PSBTInput& input, co
     const std::optional<mw::WalletCoin> coin = keystore.GetWalletCoin(*input.mweb_output_id);
 
     if (coin) {
-        PopulateInputFromWalletCoin(input, *coin);
+        if (const std::optional<util::Error> error = PopulateInputFromWalletCoin(input, *coin)) {
+            return *error;
+        }
     }
 
     if (!input.mweb_address_descriptor && coin) {

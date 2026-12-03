@@ -15,6 +15,10 @@
 #include <boost/test/unit_test.hpp>
 #include <test/util/setup_common.h>
 
+#include <functional>
+#include <string>
+#include <vector>
+
 namespace wallet {
 
 using test::MockMWEBKeyStore;
@@ -122,6 +126,55 @@ BOOST_AUTO_TEST_CASE(resolve_populates_id_only_input_from_wallet_coin)
     BOOST_CHECK(input.mweb_shared_secret == coin.shared_secret);
     BOOST_CHECK(input.mweb_address_descriptor == keystore.m_inferred_descriptor);
     BOOST_CHECK(PublicKey::From(**result) == *input.mweb_output_pubkey);
+}
+
+// The amount, commitment, output key and shared secret of an input describe a
+// coin, and the fee and totals shown for review are derived from them. When a
+// PSBT states something else about one of the wallet's own coins, the wallet
+// must reject it instead of keeping the stated value and signing.
+BOOST_AUTO_TEST_CASE(resolve_rejects_input_contradicting_owned_coin)
+{
+    const MWEBTestKeys keys = MWEBTestKeys::Create();
+    const uint32_t index{2};
+    const mw::Hash output_id = mw::Hash::ValueOf(21);
+    const SecretKey shared_secret = TestSecret('d');
+    const BlindingFactor blind = BlindingFactor::FromHex(std::string(64, '3'));
+
+    mw::WalletCoin coin;
+    coin.address_index = index;
+    coin.address = keys.Address(index);
+    coin.amount = 125'000;
+    coin.blind = blind;
+    coin.output_id = output_id;
+    coin.shared_secret = shared_secret;
+
+    MockMWEBKeyStore keystore;
+    keystore.m_coins[output_id] = coin;
+    keystore.m_inferred_descriptor = keys.Descriptor(index);
+
+    // Fields that agree with the coin are accepted.
+    {
+        PSBTInput input = MWEBInput(output_id);
+        input.mweb_amount = coin.amount;
+        input.mweb_output_commit = Commitment::Switch(blind, coin.amount);
+        input.mweb_output_pubkey = keys.OutputPubKey(index, shared_secret);
+        input.mweb_shared_secret = shared_secret;
+        BOOST_CHECK(bool{ResolveMWEBInputKeys(input, keystore)});
+    }
+
+    const std::vector<std::function<void(PSBTInput&)>> contradictions{
+        [&](PSBTInput& input) { input.mweb_amount = coin.amount - 100'000; },
+        [&](PSBTInput& input) { input.mweb_output_commit = Commitment::Switch(blind, coin.amount - 100'000); },
+        [&](PSBTInput& input) { input.mweb_output_pubkey = keys.OutputPubKey(index, TestSecret('e')); },
+        [&](PSBTInput& input) { input.mweb_shared_secret = TestSecret('e'); },
+    };
+    for (const auto& contradict : contradictions) {
+        PSBTInput input = MWEBInput(output_id);
+        contradict(input);
+        const util::Result<std::optional<SecretKey>> result = ResolveMWEBInputKeys(input, keystore);
+        BOOST_REQUIRE(!result);
+        BOOST_CHECK(util::ErrorString(result).original.find("does not match the wallet's coin") != std::string::npos);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(resolve_derives_shared_secret_from_key_exchange_pubkey)

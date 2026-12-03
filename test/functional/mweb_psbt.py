@@ -6,7 +6,7 @@
 
 from decimal import Decimal
 
-from test_framework.messages import CTxOut
+from test_framework.messages import COIN, CTxOut
 from test_framework.psbt import (
     PSBT,
     PSBTMap,
@@ -84,6 +84,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
 
         self.test_decodepsbt_fees(node0, node1)
         self.test_pegin_without_kernel_is_refused(node0, node1)
+        self.test_mweb_statements_are_checked_before_signing(node0, node1)
         self.test_mweb_raw_hex_rejected(node0, node1)
         self.test_mweb_psbtv0_creation_rejected(node0, node1)
 
@@ -208,6 +209,25 @@ class MWEBPsbtTest(LitecoinTestFramework):
             for candidate in (psbt, updated):
                 with victim.assert_debug_log(["FillPSBT: Peg-in outputs do not match the MWEB kernels"]):
                     assert_raises_rpc_error(-8, "PSBT is not well-formed", victim.walletprocesspsbt, candidate)
+
+    def test_mweb_statements_are_checked_before_signing(self, sender, receiver):
+        """The amounts a PSBT states for MWEB coins are not covered by any signature. Where a wallet
+        can check them, as it can for those of its own coins, it must refuse a PSBT that states
+        something else."""
+        mweb_coin = next(coin for coin in sender.listunspent() if 'mweb_out' in coin)
+        recipient = receiver.getnewaddress(address_type='mweb')
+        funded = sender.walletcreatefundedpsbt([{'mweb_out': mweb_coin['mweb_out']}], [{recipient: Decimal('1')}], 0, {'add_inputs': False, 'fee_rate': 10})['psbt']
+        input_index = next(i for i, txin in enumerate(sender.decodepsbt(funded)['inputs']) if 'mweb' in txin)
+
+        self.log.info("An MWEB input amount that contradicts the wallet's coin is refused")
+        parsed = PSBT.from_base64(funded)
+        amount = parsed.i[input_index].map[PSBT_IN_MWEB_AMOUNT]
+        parsed.i[input_index].map[PSBT_IN_MWEB_AMOUNT] = (int.from_bytes(amount, 'little') + COIN).to_bytes(len(amount), 'little')
+        inflated = parsed.to_base64()
+        assert 'fee' not in receiver.decodepsbt(inflated)
+        assert_equal(receiver.analyzepsbt(inflated)['error'], "PSBT is not valid. MWEB amounts do not balance")
+        with sender.assert_debug_log(["FillPSBT: MWEB input does not match the wallet's coin"]):
+            assert_raises_rpc_error(-8, "PSBT is not well-formed", sender.walletprocesspsbt, inflated)
 
     def test_mweb_raw_hex_rejected(self, node0, node1):
         self.log.info("Raw transaction hex RPCs reject unsupported MWEB workflows")
