@@ -360,6 +360,37 @@ BOOST_AUTO_TEST_CASE(fill_error_paths)
     }
 }
 
+// A peg-in output moves value into the MWEB under whichever kernel its script
+// names. The canonical signature covers that script but none of the MWEB data,
+// so a PSBT naming a kernel it does not carry could be completed after signing
+// with any MWEB transaction the kernel's author likes. The wallet must not sign.
+BOOST_AUTO_TEST_CASE(fill_rejects_pegin_without_kernel)
+{
+    const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
+    const CScript wpkh_script = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+
+    LOCK(m_wallet.cs_wallet);
+    m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    ImportDescriptor(m_wallet, strprintf("wpkh(%s)", EncodeSecret(key)));
+
+    for (const uint32_t version : {0U, 2U}) {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        mtx.vout.emplace_back(10'000, wpkh_script);
+        mtx.vout.emplace_back(99'000, GetScriptForPegin(mw::Hash::ValueOf(7)));
+
+        PartiallySignedTransaction psbt(mtx, version);
+        psbt.inputs[0].witness_utxo = CTxOut(110'000, wpkh_script);
+
+        bool complete = true;
+        size_t n_signed = 0;
+        BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true) == TransactionError::INVALID_PSBT);
+        BOOST_CHECK_EQUAL(n_signed, 0U);
+        BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+        BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+    }
+}
+
 //! The signing-key sources must yield usable values even for a wallet without
 //! an MWEB keychain (the documented random fallback), so descriptor-key
 //! signing works on key-less wallets.

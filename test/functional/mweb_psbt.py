@@ -6,11 +6,14 @@
 
 from decimal import Decimal
 
+from test_framework.messages import CTxOut
 from test_framework.psbt import (
     PSBT,
+    PSBTMap,
     PSBT_GLOBAL_MWEB_TX_OFFSET,
     PSBT_GLOBAL_MWEB_TX_STEALTH_OFFSET,
     PSBT_GLOBAL_TX_MODIFIABLE,
+    PSBT_GLOBAL_UNSIGNED_TX,
     PSBT_IN_MWEB_ADDR_DESCRIPTOR,
     PSBT_IN_MWEB_AMOUNT,
     PSBT_IN_MWEB_COMMIT,
@@ -25,11 +28,13 @@ from test_framework.psbt import (
     PSBT_KERN_FEATURES,
     PSBT_KERN_PEGOUT,
     PSBT_KERN_SIG,
+    PSBT_OUT_AMOUNT,
     PSBT_OUT_MWEB_EXTRA_DATA,
     PSBT_OUT_MWEB_FEATURES,
     PSBT_OUT_MWEB_SIG,
     PSBT_OUT_SCRIPT,
 )
+from test_framework.script import CScript, OP_9
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -78,6 +83,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
         assert_equal(len(utxos), 1)
 
         self.test_decodepsbt_fees(node0, node1)
+        self.test_pegin_without_kernel_is_refused(node0, node1)
         self.test_mweb_raw_hex_rejected(node0, node1)
         self.test_mweb_psbtv0_creation_rejected(node0, node1)
 
@@ -170,6 +176,38 @@ class MWEBPsbtTest(LitecoinTestFramework):
                     fields.pop(PSBT_IN_NON_WITNESS_UTXO, None)
                     fields.pop(PSBT_IN_WITNESS_UTXO, None)
                 assert 'fee' not in receiver.decodepsbt(incomplete.to_base64())
+
+    def test_pegin_without_kernel_is_refused(self, victim, counterparty):
+        """A canonical signature covers a peg-in output but none of the MWEB data, so whoever holds the
+        kernel its script names decides where the value goes. A PSBT that does not carry that kernel
+        must be flagged by analysis, and the wallet must not sign it."""
+        coin = next(coin for coin in victim.listunspent() if 'vout' in coin)
+        payment = {counterparty.getnewaddress(address_type='bech32'): Decimal('1')}
+        pegin_amount = self.to_litoshis(coin['amount'] - Decimal('1.0001'))
+        pegin_script = bytes(CScript([OP_9, bytes([7]) * 32]))
+
+        for psbt_version in (0, 2):
+            self.log.info(f"A PSBTv{psbt_version} peg-in output without its kernel is not signed")
+            parsed = PSBT.from_base64(victim.createpsbt([{'txid': coin['txid'], 'vout': coin['vout']}], [payment], 0, False, psbt_version))
+            if psbt_version == 0:
+                parsed.tx.vout.append(CTxOut(pegin_amount, pegin_script))
+                parsed.g.map[PSBT_GLOBAL_UNSIGNED_TX] = parsed.tx.serialize_without_witness()
+                parsed.o.append(PSBTMap())
+            else:
+                parsed.o.append(PSBTMap({PSBT_OUT_AMOUNT: pegin_amount.to_bytes(8, 'little'), PSBT_OUT_SCRIPT: pegin_script}))
+            psbt = parsed.to_base64()
+
+            # The updater role is unaffected, and what it adds is enough to analyze the PSBT.
+            updated = victim.walletprocesspsbt(psbt, False)['psbt']
+            assert_equal(len(victim.decodepsbt(updated)['outputs']), 2)
+            assert 'fee' not in victim.decodepsbt(updated)
+            analysis = victim.analyzepsbt(updated)
+            assert_equal(analysis['error'], "PSBT is not valid. Peg-in outputs do not match the MWEB kernels")
+            assert 'fee' not in analysis
+
+            for candidate in (psbt, updated):
+                with victim.assert_debug_log(["FillPSBT: Peg-in outputs do not match the MWEB kernels"]):
+                    assert_raises_rpc_error(-8, "PSBT is not well-formed", victim.walletprocesspsbt, candidate)
 
     def test_mweb_raw_hex_rejected(self, node0, node1):
         self.log.info("Raw transaction hex RPCs reject unsupported MWEB workflows")

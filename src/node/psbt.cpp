@@ -174,6 +174,13 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
 
     result.inputs.resize(psbtx.inputs.size());
 
+    // A canonical signature commits to a peg-in output's script and amount, but
+    // not to the MWEB data that says where the value goes from there.
+    if (!VerifyPeginOutputs(psbtx, /*require_final=*/false)) {
+        result.SetInvalid("PSBT is not valid. Peg-in outputs do not match the MWEB kernels");
+        return result;
+    }
+
     const std::optional<PSBTRole> mweb_role = GetMWEBNextRole(psbtx);
 
     const PrecomputedTransactionData txdata = PrecomputePSBTData(psbtx);

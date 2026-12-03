@@ -19,13 +19,16 @@ namespace wallet {
  *                          script inputs, resolves MWEB input metadata, and
  *                          infers the fee for unambiguous MWEB-only drafts.
  *                          Runs regardless of Options::sign.
- *  2. SignMWEBAndStageCoins — signs the MWEB components and stages discovered
+ *  2. CheckBeforeSigning — refuses PSBTs with a peg-in output whose kernel
+ *                          they do not carry.
+ *                          Only runs when signing.
+ *  3. SignMWEBAndStageCoins — signs the MWEB components and stages discovered
  *                          wallet coins. Only runs when signing a PSBT with
  *                          MWEB components. May rewrite peg-in scripts.
- *  3. SignScriptInputs   — signs the canonical-side inputs via each
+ *  4. SignScriptInputs   — signs the canonical-side inputs via each
  *                          ScriptPubKeyMan. Builds sighash precomputation data
  *                          itself, and requires the MWEBSignOutcome from stage
- *                          2, so it cannot run against stale peg-in scripts.
+ *                          3, so it cannot run against stale peg-in scripts.
  */
 class PSBTFiller
 {
@@ -44,6 +47,7 @@ public:
 private:
     util::Result<std::unordered_map<mw::Hash, SecretKey>> PrepareInputs(PartiallySignedTransaction& psbtx) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     std::optional<util::Error> InferMWEBKernelFee(PartiallySignedTransaction& psbtx) const;
+    std::optional<util::Error> CheckBeforeSigning(const PartiallySignedTransaction& psbtx) const EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     util::Result<MWEBSignOutcome> SignMWEBAndStageCoins(PartiallySignedTransaction& psbtx, const std::unordered_map<mw::Hash, SecretKey>& spend_keys) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     TransactionError SignScriptInputs(PartiallySignedTransaction& psbtx, const MWEBSignOutcome& mweb_outcome, size_t* n_signed) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
 

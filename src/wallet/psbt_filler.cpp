@@ -119,6 +119,13 @@ TransactionError PSBTFiller::Fill(PartiallySignedTransaction& psbtx, bool& compl
         return TransactionError::INVALID_PSBT;
     }
 
+    if (m_opts.sign) {
+        if (const std::optional<util::Error> error = CheckBeforeSigning(psbtx)) {
+            m_wallet.WalletLogPrintf("FillPSBT: %s\n", error->message.original);
+            return TransactionError::INVALID_PSBT;
+        }
+    }
+
     MWEBSignOutcome mweb_outcome = MWEBSignOutcome::Skipped();
     if (m_opts.sign && psbtx.ContainsMWEBComponents()) {
         const auto count_unsigned_mweb = [&psbtx]() {
@@ -278,6 +285,18 @@ std::optional<util::Error> PSBTFiller::InferMWEBKernelFee(PartiallySignedTransac
     features |= kernel.stealth_commit.has_value() ? mw::Kernel::STEALTH_EXCESS_FEATURE_BIT : 0;
     features |= !kernel.extra_data.empty() ? mw::Kernel::EXTRA_DATA_FEATURE_BIT : 0;
     kernel.features = features;
+    return std::nullopt;
+}
+
+std::optional<util::Error> PSBTFiller::CheckBeforeSigning(const PartiallySignedTransaction& psbtx) const
+{
+    // A canonical signature commits to the script and amount of a peg-in output,
+    // but to none of the MWEB data. The value goes wherever the kernel named by
+    // the script sends it, so that kernel has to be part of what is signed.
+    if (!VerifyPeginOutputs(psbtx, /*require_final=*/false)) {
+        return util::Error{Untranslated("Peg-in outputs do not match the MWEB kernels")};
+    }
+
     return std::nullopt;
 }
 

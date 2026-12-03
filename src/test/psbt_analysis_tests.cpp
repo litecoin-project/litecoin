@@ -235,6 +235,41 @@ BOOST_AUTO_TEST_CASE(analyze_fee_and_weight)
     }
 }
 
+// A peg-in output moves value into the MWEB under the kernel its script names.
+// When the PSBT does not carry that kernel, nothing says where the value goes
+// from there, and whoever holds the kernel can decide after the canonical
+// inputs are signed. Analysis must flag the PSBT, not report a fee and a next
+// role as if the peg-in output were an ordinary payment.
+BOOST_AUTO_TEST_CASE(analyze_rejects_pegin_without_kernel)
+{
+    const CKey key = ToCKey(TestSecret('7'));
+    const CScript script = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+
+    for (const uint32_t version : {0U, 2U}) {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        mtx.vout.emplace_back(90'000, script);
+
+        // An ordinary payment is analyzed as before.
+        {
+            PartiallySignedTransaction psbt(mtx, version);
+            psbt.inputs[0].witness_utxo = CTxOut(200'000, script);
+            const PSBTAnalysis analysis = AnalyzePSBT(psbt);
+            BOOST_CHECK(analysis.error.empty());
+            BOOST_CHECK(analysis.fee == std::optional<CAmount>{110'000});
+        }
+
+        mtx.vout.emplace_back(100'000, GetScriptForPegin(TestHash(7)));
+        PartiallySignedTransaction psbt(mtx, version);
+        psbt.inputs[0].witness_utxo = CTxOut(200'000, script);
+        const PSBTAnalysis analysis = AnalyzePSBT(psbt);
+        BOOST_CHECK_EQUAL(analysis.error, "PSBT is not valid. Peg-in outputs do not match the MWEB kernels");
+        BOOST_CHECK(!analysis.fee.has_value());
+        BOOST_CHECK(analysis.inputs.empty());
+        BOOST_CHECK(analysis.next == PSBTRole::CREATOR);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(analyze_invalid_amounts_and_utxos)
 {
     // Output amount out of range
