@@ -19,6 +19,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -791,6 +792,64 @@ BOOST_AUTO_TEST_CASE(verify_mweb_amounts)
     // Transactions signed by the wallet balance.
     BOOST_CHECK(VerifyMWEBAmounts(DecodeHexPSBT(PSBT_MWEB_SIGNED)));
     BOOST_CHECK(VerifyMWEBAmounts(DecodeHexPSBT(PSBT_PEGIN_SIGNED)));
+}
+
+// A peg-in output may be left out of what a PSBT is shown to pay only when the
+// MWEB side says where all of its value goes: every peg-in output is paired
+// with a kernel in the PSBT, and the stated MWEB amounts are complete and
+// balance exactly. Otherwise the peg-in itself is the payment to show.
+BOOST_AUTO_TEST_CASE(mweb_accounts_for_pegins)
+{
+    const PartiallySignedTransaction final_psbt = DecodeHexPSBT(PSBT_PEGIN_SIGNED);
+    const auto mweb_output = [](PartiallySignedTransaction& psbt) -> PSBTOutput& {
+        const auto it = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        BOOST_REQUIRE(it != psbt.outputs.end());
+        return *it;
+    };
+
+    // The signed vector, and the same transaction before its kernel was signed.
+    BOOST_CHECK(MWEBAccountsForPegins(final_psbt));
+    {
+        PartiallySignedTransaction placeholder = StripMWEBSignatures(final_psbt);
+        placeholder.outputs[0].script = GetScriptForPegin(mw::Hash{});
+        BOOST_CHECK(MWEBAccountsForPegins(placeholder));
+    }
+
+    // The script names a kernel, but the PSBT carries no MWEB data at all.
+    {
+        PartiallySignedTransaction no_mweb = final_psbt;
+        no_mweb.kernels.clear();
+        no_mweb.outputs.erase(std::remove_if(no_mweb.outputs.begin(), no_mweb.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); }), no_mweb.outputs.end());
+        BOOST_CHECK(!MWEBAccountsForPegins(no_mweb));
+    }
+
+    // A placeholder peg-in output that no kernel is paired with.
+    {
+        PartiallySignedTransaction no_kernel = final_psbt;
+        no_kernel.outputs[0].script = GetScriptForPegin(mw::Hash{});
+        no_kernel.kernels[0].pegin_amount.reset();
+        BOOST_CHECK(!MWEBAccountsForPegins(no_kernel));
+    }
+
+    // The amount of an MWEB output is unknown, or does not add up.
+    {
+        PartiallySignedTransaction unknown_amount = final_psbt;
+        mweb_output(unknown_amount).amount.reset();
+        BOOST_CHECK(!MWEBAccountsForPegins(unknown_amount));
+
+        PartiallySignedTransaction wrong_amount = final_psbt;
+        *mweb_output(wrong_amount).amount -= 1;
+        BOOST_CHECK(!MWEBAccountsForPegins(wrong_amount));
+    }
+
+    // The fee is still open, so part of the peg-in is not accounted for.
+    {
+        PartiallySignedTransaction open_fee = StripMWEBSignatures(final_psbt);
+        open_fee.outputs[0].script = GetScriptForPegin(mw::Hash{});
+        open_fee.kernels[0].fee.reset();
+        BOOST_CHECK(VerifyMWEBAmounts(open_fee));
+        BOOST_CHECK(!MWEBAccountsForPegins(open_fee));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(combine_psbts)

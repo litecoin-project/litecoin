@@ -16,8 +16,10 @@
 #include <qt/optionsmodel.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -27,30 +29,55 @@ using node::PSBTAnalysis;
 
 namespace {
 struct PSBTRecipient {
+    enum class Kind {
+        PAYMENT,     //!< Value the transaction pays to the destination.
+        PEGIN,       //!< Value moved into the MWEB that the PSBT does not account for.
+        UNCONFIRMED, //!< A payment the MWEB side is stated to make, which nobody here can rely on.
+    };
+
     CTxDestination destination;
     CAmount amount;
+    Kind kind;
 };
 
 // PSBTv0 and PSBTv2 both populate output metadata; pegouts live in the kernels.
-std::vector<PSBTRecipient> GetPSBTRecipients(const PartiallySignedTransaction& psbt)
+//
+// What a signer authorizes is its inputs paying the canonical outputs, peg-in
+// outputs included. A peg-in is left out only when the MWEB side says where its
+// value ends up in terms that can be relied upon: outputs the signer will
+// create itself, outputs the wallet has opened, pegouts and fees.
+//
+// None of that can be relied upon when a peg-in goes through a kernel that
+// someone else created. A canonical signature commits to the kernel alone, and
+// its creator can pair it with other MWEB outputs afterwards. The peg-in is then
+// what the signer pays, and the MWEB side is only stated.
+std::vector<PSBTRecipient> GetPSBTRecipients(const PartiallySignedTransaction& psbt, const std::set<size_t>& unconfirmed_outputs, const bool foreign_pegin_kernel)
 {
+    const bool pegins_accounted_for = !foreign_pegin_kernel && unconfirmed_outputs.empty() && MWEBAccountsForPegins(psbt);
+
     std::vector<PSBTRecipient> recipients;
-    for (const PSBTOutput& output : psbt.outputs) {
-        // Peg-in outputs transfer value between layers, rather than to another recipient.
-        if (output.script && output.script->IsMWEBPegin()) continue;
+    for (size_t i = 0; i < psbt.outputs.size(); ++i) {
+        const PSBTOutput& output = psbt.outputs[i];
+        if (output.script && output.script->IsMWEBPegin()) {
+            if (!pegins_accounted_for) {
+                recipients.push_back({CNoDestination{}, *output.amount, PSBTRecipient::Kind::PEGIN});
+            }
+            continue;
+        }
         CTxDestination destination;
         if (output.mweb_stealth_address) {
             destination = *output.mweb_stealth_address;
         } else if (output.script) {
             ExtractDestination(*output.script, destination);
         }
-        recipients.push_back({destination, *output.amount});
+        const bool unconfirmed = unconfirmed_outputs.count(i) > 0 || (foreign_pegin_kernel && output.IsMWEB());
+        recipients.push_back({destination, *output.amount, unconfirmed ? PSBTRecipient::Kind::UNCONFIRMED : PSBTRecipient::Kind::PAYMENT});
     }
     for (const PSBTKernel& kernel : psbt.kernels) {
         for (const PegOutCoin& pegout : kernel.pegouts) {
             CTxDestination destination;
             ExtractDestination(pegout.GetScriptPubKey(), destination);
-            recipients.push_back({destination, pegout.GetAmount()});
+            recipients.push_back({destination, pegout.GetAmount(), foreign_pegin_kernel ? PSBTRecipient::Kind::UNCONFIRMED : PSBTRecipient::Kind::PAYMENT});
         }
     }
     return recipients;
@@ -174,7 +201,8 @@ void PSBTOperationsDialog::saveTransaction() {
 
     QString selected_filter;
     QStringList filename_parts;
-    for (const PSBTRecipient& recipient : GetPSBTRecipients(m_transaction_data)) {
+    for (const PSBTRecipient& recipient : GetPSBTRecipients(m_transaction_data, unconfirmedMWEBOutputs(m_transaction_data), pegsInThroughForeignKernel(m_transaction_data))) {
+        if (recipient.kind != PSBTRecipient::Kind::PAYMENT) continue;
         QString amount = BitcoinUnits::format(m_client_model->getOptionsModel()->getDisplayUnit(), recipient.amount);
         QString address = QString::fromStdString(EncodeDestination(recipient.destination));
         filename_parts.append(address + "-" + amount);
@@ -202,20 +230,42 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
 {
     QString tx_description = "";
     CAmount totalAmount = 0;
-    for (const PSBTRecipient& recipient : GetPSBTRecipients(psbtx)) {
+    bool has_unconfirmed = false;
+    const bool foreign_pegin_kernel = pegsInThroughForeignKernel(psbtx);
+    for (const PSBTRecipient& recipient : GetPSBTRecipients(psbtx, unconfirmedMWEBOutputs(psbtx), foreign_pegin_kernel)) {
         QString address = QString::fromStdString(EncodeDestination(recipient.destination));
         if (address.isEmpty()) address = tr("(unknown)");
-        totalAmount += recipient.amount;
-        tx_description.append(tr(" * Sends %1 to %2")
-            .arg(BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, recipient.amount))
-            .arg(address));
+        const QString amount = BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, recipient.amount);
+        switch (recipient.kind) {
+        case PSBTRecipient::Kind::PAYMENT:
+            totalAmount += recipient.amount;
+            tx_description.append(tr(" * Sends %1 to %2").arg(amount).arg(address));
+            break;
+        case PSBTRecipient::Kind::PEGIN:
+            totalAmount += recipient.amount;
+            tx_description.append(tr(" * Pegs %1 into the MWEB").arg(amount));
+            break;
+        case PSBTRecipient::Kind::UNCONFIRMED:
+            has_unconfirmed = true;
+            tx_description.append(tr(" * States, without proof, an MWEB payment of %1 to %2").arg(amount).arg(address));
+            break;
+        }
+        tx_description.append("<br>");
+    }
+    if (foreign_pegin_kernel) {
+        tx_description.append(" * ");
+        tx_description.append(tr("Warning: the MWEB part of this transaction was signed elsewhere. Whoever signed it can replace its outputs, even after the other inputs are signed, so the MWEB payments stated here are not guaranteed. The amount pegged in is what is paid."));
+        tx_description.append("<br>");
+    } else if (has_unconfirmed) {
+        tx_description.append(" * ");
+        tx_description.append(tr("Warning: this transaction has signed MWEB outputs that this wallet did not create and does not receive. Their amounts and recipients are hidden, so what is stated about them cannot be checked."));
         tx_description.append("<br>");
     }
 
     PSBTAnalysis analysis = AnalyzePSBT(psbtx);
     tx_description.append(" * ");
     if (!analysis.fee) {
-        // This happens if the transaction is missing input UTXO information.
+        // This happens if the transaction is missing input UTXO information, or is not valid.
         tx_description.append(tr("Unable to calculate transaction fee or total transaction amount."));
     } else {
         tx_description.append(tr("Pays transaction fee: "));
@@ -264,6 +314,31 @@ void PSBTOperationsDialog::showStatus(const QString &msg, StatusLevel level) {
     m_ui->statusBar->show();
 }
 
+std::set<size_t> PSBTOperationsDialog::unconfirmedMWEBOutputs(const PartiallySignedTransaction &psbtx) {
+    if (m_wallet_model) {
+        return m_wallet_model->wallet().getUnconfirmedMWEBOutputs(psbtx);
+    }
+
+    // Without a wallet, no signed MWEB output can be opened.
+    std::set<size_t> unconfirmed;
+    for (size_t i = 0; i < psbtx.outputs.size(); ++i) {
+        if (psbtx.outputs[i].IsMWEBSigned()) unconfirmed.insert(i);
+    }
+    return unconfirmed;
+}
+
+bool PSBTOperationsDialog::pegsInThroughForeignKernel(const PartiallySignedTransaction &psbtx) {
+    if (m_wallet_model) {
+        return m_wallet_model->wallet().pegsInThroughForeignKernel(psbtx);
+    }
+
+    // Without a wallet, nobody here created any kernel that a peg-in names.
+    return std::any_of(psbtx.outputs.begin(), psbtx.outputs.end(), [](const PSBTOutput& output) {
+        mw::Hash kernel_id;
+        return output.script && output.script->IsMWEBPegin(&kernel_id) && !kernel_id.IsZero();
+    });
+}
+
 size_t PSBTOperationsDialog::couldSignInputs(const PartiallySignedTransaction &psbtx) {
     if (!m_wallet_model) {
         return 0;
@@ -281,6 +356,11 @@ size_t PSBTOperationsDialog::couldSignInputs(const PartiallySignedTransaction &p
 
 void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransaction &psbtx) {
     PSBTAnalysis analysis = AnalyzePSBT(psbtx);
+    if (!analysis.error.empty()) {
+        // Say what is wrong with the PSBT; it has no next role to report.
+        showStatus(QString::fromStdString(analysis.error), StatusLevel::ERR);
+        return;
+    }
     size_t n_could_sign = couldSignInputs(psbtx);
 
     switch (analysis.next) {

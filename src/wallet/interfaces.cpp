@@ -24,6 +24,7 @@
 #include <wallet/fees.h>
 #include <wallet/ismine.h>
 #include <wallet/load.h>
+#include <wallet/psbt_filler.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/wallet.h>
 #include <wallet/spend.h>
@@ -32,6 +33,7 @@
 
 #include <memory>
 #include <limits>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -442,6 +444,20 @@ public:
         bool& complete) override
     {
         return m_wallet->FillPSBT(psbtx, complete, sighash_type, sign, bip32derivs, n_signed);
+    }
+    std::set<size_t> getUnconfirmedMWEBOutputs(const PartiallySignedTransaction& psbtx) override
+    {
+        LOCK(m_wallet->cs_wallet);
+        std::set<size_t> indexes;
+        for (const UnconfirmedMWEBOutput& output : FindUnconfirmedMWEBOutputs(*m_wallet, psbtx)) {
+            indexes.insert(output.index);
+        }
+        return indexes;
+    }
+    bool pegsInThroughForeignKernel(const PartiallySignedTransaction& psbtx) override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return PegsInThroughForeignKernel(*m_wallet, psbtx);
     }
     WalletBalances getBalances() override
     {

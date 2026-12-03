@@ -7,6 +7,8 @@
 #include <consensus/amount.h>
 #include <mw/models/tx/Kernel.h>
 
+#include <algorithm>
+
 namespace {
 template <typename T>
 bool MergeOptionalStrict(std::optional<T>& dst, const std::optional<T>& src)
@@ -507,6 +509,20 @@ MWEBBalance CheckMWEBBalance(const PartiallySignedTransaction& psbt)
 bool VerifyMWEBAmounts(const PartiallySignedTransaction& psbt)
 {
     return CheckMWEBBalance(psbt) != MWEBBalance::UNBALANCED;
+}
+
+bool MWEBAccountsForPegins(const PartiallySignedTransaction& psbt)
+{
+    const auto pegin_outputs = std::count_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) {
+        return output.script.has_value() && IsMWEBPeginScript(*output.script);
+    });
+    const auto pegin_kernels = std::count_if(psbt.kernels.begin(), psbt.kernels.end(), [](const PSBTKernel& kernel) {
+        return kernel.pegin_amount.has_value();
+    });
+
+    return pegin_outputs == pegin_kernels &&
+           VerifyPeginOutputs(psbt, /*require_final=*/false) &&
+           CheckMWEBBalance(psbt) == MWEBBalance::BALANCED;
 }
 
 void PSBTInput::Merge(const PSBTInput& input)

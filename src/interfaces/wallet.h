@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -218,6 +219,15 @@ public:
         size_t* n_signed,
         PartiallySignedTransaction& psbtx,
         bool& complete) = 0;
+
+    //! Get the indexes of the PSBT's signed MWEB outputs whose stated amount
+    //! and address the wallet cannot confirm.
+    virtual std::set<size_t> getUnconfirmedMWEBOutputs(const PartiallySignedTransaction& psbtx) = 0;
+
+    //! Whether the PSBT pegs in through an MWEB kernel that the wallet did not
+    //! create, so that its creator decides which MWEB outputs the transaction
+    //! ends up with.
+    virtual bool pegsInThroughForeignKernel(const PartiallySignedTransaction& psbtx) = 0;
 
     //! Get balances.
     virtual WalletBalances getBalances() = 0;

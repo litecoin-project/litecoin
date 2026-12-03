@@ -2421,6 +2421,14 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
 [[nodiscard]] bool VerifyMWEBAmounts(const PartiallySignedTransaction& psbt);
 
 /**
+ * Whether the stated MWEB amounts say where the value of every peg-in output
+ * ends up (defined in psbt_merge.cpp): each peg-in output is paired with a
+ * kernel, and the MWEB amounts are all known and balance exactly. This relies
+ * on the amounts of signed MWEB outputs, which only a wallet can check.
+ */
+[[nodiscard]] bool MWEBAccountsForPegins(const PartiallySignedTransaction& psbt);
+
+/**
  * Finalizes a PSBT if possible, combining partial signatures.
  *
  * @param[in,out] psbtx PartiallySignedTransaction to finalize

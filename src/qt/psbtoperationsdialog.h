@@ -8,6 +8,8 @@
 #include <QDialog>
 
 #include <psbt.h>
+
+#include <set>
 #include <qt/clientmodel.h>
 #include <qt/walletmodel.h>
 
@@ -45,6 +47,10 @@ private:
     };
 
     size_t couldSignInputs(const PartiallySignedTransaction &psbtx);
+    //! Signed MWEB outputs whose stated amount and address cannot be confirmed.
+    std::set<size_t> unconfirmedMWEBOutputs(const PartiallySignedTransaction &psbtx);
+    //! Whether a peg-in goes through a kernel that the wallet did not create.
+    bool pegsInThroughForeignKernel(const PartiallySignedTransaction &psbtx);
     void updateTransactionDisplay();
     std::string renderTransaction(const PartiallySignedTransaction &psbtx);
     void showStatus(const QString &msg, StatusLevel level);

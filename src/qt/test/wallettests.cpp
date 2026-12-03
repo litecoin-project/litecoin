@@ -33,6 +33,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
+#include <wallet/test/psbt_test_utils.h>
 #include <wallet/wallet.h>
 
 #include <algorithm>
@@ -49,6 +50,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
@@ -592,6 +594,160 @@ void TestPSBTOperations(ClientModel& client_model)
     QVERIFY(description->toPlainText().contains("Pays transaction fee: " + BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, 0)));
 }
 
+// PSBT review must not understate what signing gives away. A peg-in output is shown as a payment
+// when the PSBT does not carry its kernel, or when its value ends up in MWEB outputs that arrive
+// already signed; and what the PSBT states about signed MWEB outputs that nobody here can open is
+// shown as unproven, not as a payment.
+void TestPSBTReviewOfUnverifiableMWEB(ClientModel& client_model)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const CTxDestination address = WitnessV0KeyHash(key.GetPubKey());
+    const CScript script = GetScriptForDestination(address);
+    const CAmount fee{10000};
+    const BitcoinUnit unit = client_model.getOptionsModel()->getDisplayUnit();
+    const auto ltc = [](CAmount amount) { return BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, amount); };
+
+    // The script names a kernel, but the PSBT has no MWEB data: whoever holds that kernel decides
+    // where the value goes once the canonical inputs are signed.
+    for (const uint32_t version : {0U, 2U}) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        tx.vout.emplace_back(COIN, script);
+        tx.vout.emplace_back(2 * COIN, GetScriptForPegin(mw::Hash::ValueOf(7)));
+        PartiallySignedTransaction psbt(tx, version);
+        psbt.inputs[0].witness_utxo = CTxOut(3 * COIN + fee, script);
+
+        PSBTOperationsDialog dialog(nullptr, nullptr, &client_model);
+        dialog.openWithPSBT(psbt);
+        auto* description = dialog.findChild<QTextEdit*>("transactionDescription");
+        auto* status = dialog.findChild<QLabel*>("statusBar");
+        QVERIFY(description && status);
+        const QString text = description->toPlainText();
+        QCOMPARE(text.count("Sends "), 1);
+        QVERIFY(text.contains(QString("Sends %1 to %2").arg(ltc(COIN)).arg(QString::fromStdString(EncodeDestination(address)))));
+        QVERIFY(text.contains(QString("Pegs %1 into the MWEB").arg(ltc(2 * COIN))));
+        QVERIFY(text.contains("Unable to calculate transaction fee or total transaction amount."));
+        QVERIFY(status->text().contains("Peg-in outputs do not match the MWEB kernels"));
+    }
+
+    // The MWEB side arrives signed. Whoever signed it decides which outputs its kernel ends up
+    // with, so the amount and address stated for its output prove nothing, and the peg-in is
+    // what the signer pays.
+    {
+        const StealthAddress stated_address = StealthAddress::Random();
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        wallet::test::AddPresignedOutputAndKernel(tx.mweb_tx, StealthAddress::Random(), 2 * COIN, fee, /*pegin=*/2 * COIN + fee);
+        tx.vout.emplace_back(2 * COIN + fee, GetScriptForPegin(*tx.mweb_tx.kernels[0].GetKernelID()));
+        PartiallySignedTransaction psbt(tx, 2);
+        psbt.inputs[0].witness_utxo = CTxOut(2 * COIN + 2 * fee, script);
+        const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        QVERIFY(mweb_output != psbt.outputs.end());
+        mweb_output->amount = 2 * COIN;
+        mweb_output->mweb_stealth_address = stated_address;
+
+        PSBTOperationsDialog dialog(nullptr, nullptr, &client_model);
+        dialog.openWithPSBT(psbt);
+        auto* description = dialog.findChild<QTextEdit*>("transactionDescription");
+        QVERIFY(description);
+        const QString text = description->toPlainText();
+        QCOMPARE(text.count("Sends "), 0);
+        QVERIFY(text.contains(QString("Pegs %1 into the MWEB").arg(ltc(2 * COIN + fee))));
+        QVERIFY(text.contains(QString("States, without proof, an MWEB payment of %1 to %2")
+            .arg(ltc(2 * COIN)).arg(QString::fromStdString(EncodeDestination(CTxDestination{stated_address})))));
+        QVERIFY(text.contains("was signed elsewhere"));
+        QVERIFY(text.contains("Pays transaction fee: " + ltc(2 * fee)));
+        QVERIFY(text.contains("Total Amount: " + BitcoinUnits::formatWithUnit(unit, 2 * COIN + fee, false, BitcoinUnits::SeparatorStyle::ALWAYS)));
+    }
+
+    // No peg-in is at stake, but an MWEB output arrives signed and nobody here can open it.
+    {
+        const StealthAddress stated_address = StealthAddress::Random();
+        CMutableTransaction tx;
+        tx.mweb_tx.inputs.emplace_back(mw::Hash::ValueOf(9));
+        wallet::test::AddPresignedOutputAndKernel(tx.mweb_tx, StealthAddress::Random(), 2 * COIN, fee);
+        PartiallySignedTransaction psbt(tx, 2);
+        psbt.inputs[0].mweb_amount = 2 * COIN + fee;
+        const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        QVERIFY(mweb_output != psbt.outputs.end());
+        mweb_output->amount = 2 * COIN;
+        mweb_output->mweb_stealth_address = stated_address;
+
+        PSBTOperationsDialog dialog(nullptr, nullptr, &client_model);
+        dialog.openWithPSBT(psbt);
+        auto* description = dialog.findChild<QTextEdit*>("transactionDescription");
+        QVERIFY(description);
+        const QString text = description->toPlainText();
+        QCOMPARE(text.count("Sends "), 0);
+        QCOMPARE(text.count("Pegs "), 0);
+        QVERIFY(text.contains(QString("States, without proof, an MWEB payment of %1 to %2")
+            .arg(ltc(2 * COIN)).arg(QString::fromStdString(EncodeDestination(CTxDestination{stated_address})))));
+        QVERIFY(text.contains("cannot be checked"));
+        QVERIFY(text.contains("Total Amount: " + BitcoinUnits::formatWithUnit(unit, 0, false, BitcoinUnits::SeparatorStyle::ALWAYS)));
+    }
+}
+
+// A counterparty signs the MWEB side of a peg-in that this wallet funds, with an output that the
+// wallet can open and that does pay it. The counterparty can still swap that output once the
+// wallet has signed, so the review must show the peg-in as what is paid and the output as a mere
+// statement.
+void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& wallet, ClientModel& client_model)
+{
+    const auto mweb_destination = wallet.GetNewDestination(OutputType::MWEB, "");
+    const auto destination = wallet.GetNewDestination(OutputType::BECH32, "");
+    QVERIFY(mweb_destination && destination);
+    const StealthAddress mine = std::get<StealthAddress>(*mweb_destination);
+    {
+        // The test wallet was set up at a version without MWEB keychains. Load
+        // the one of its MWEB descriptor, so that it can open what pays it.
+        LOCK(wallet.cs_wallet);
+        wallet.SetMinVersion(wallet::FEATURE_MWEB);
+        auto* spk_man = wallet.GetScriptPubKeyMan(OutputType::MWEB, false);
+        QVERIFY(spk_man);
+        spk_man->LoadMWEBKeychain();
+        QVERIFY(spk_man->GetMWEBKeychain());
+    }
+    const CAmount fee{10000};
+    const CAmount pegin{2 * COIN + fee};
+    const BitcoinUnit unit = client_model.getOptionsModel()->getDisplayUnit();
+    const auto ltc = [](CAmount amount) { return BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, amount); };
+
+    const wallet::test::PeginKernelCreator counterparty(pegin, fee);
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+    tx.vout.emplace_back(pegin, GetScriptForPegin(counterparty.kernel.GetKernelID()));
+    tx.mweb_tx = counterparty.PayTo(mine, 2 * COIN);
+    PartiallySignedTransaction psbt(tx, 2);
+    psbt.inputs[0].witness_utxo = CTxOut(pegin + fee, GetScriptForDestination(*destination));
+    const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+    QVERIFY(mweb_output != psbt.outputs.end());
+    mweb_output->amount = 2 * COIN;
+    mweb_output->mweb_stealth_address = mine;
+
+    // The wallet finds nothing wrong with the output itself.
+    QVERIFY(wallet_model.wallet().getUnconfirmedMWEBOutputs(psbt).empty());
+    QVERIFY(wallet_model.wallet().pegsInThroughForeignKernel(psbt));
+
+    PSBTOperationsDialog dialog(nullptr, &wallet_model, &client_model);
+    dialog.openWithPSBT(psbt);
+    auto* description = dialog.findChild<QTextEdit*>("transactionDescription");
+    auto* status = dialog.findChild<QLabel*>("statusBar");
+    auto* sign_button = dialog.findChild<QPushButton*>("signTransactionButton");
+    auto* broadcast_button = dialog.findChild<QPushButton*>("broadcastTransactionButton");
+    QVERIFY(description && status && sign_button && broadcast_button);
+
+    const QString text = description->toPlainText();
+    QCOMPARE(text.count("Sends "), 0);
+    QVERIFY(text.contains(QString("Pegs %1 into the MWEB").arg(ltc(pegin))));
+    QVERIFY(text.contains(QString("States, without proof, an MWEB payment of %1 to %2")
+        .arg(ltc(2 * COIN)).arg(QString::fromStdString(EncodeDestination(CTxDestination{mine})))));
+    QVERIFY(text.contains("was signed elsewhere"));
+    QVERIFY(text.contains("Total Amount: " + BitcoinUnits::formatWithUnit(unit, pegin, false, BitcoinUnits::SeparatorStyle::ALWAYS)));
+    QVERIFY(text.contains("Transaction has 1 unsigned inputs."));
+    QVERIFY(sign_button->isEnabled());
+}
+
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.
 //
 // Test widgets can be debugged interactively calling show() on them and
@@ -773,6 +929,8 @@ void TestGUI(interfaces::Node& node)
     TestSendCoinsAddressEntry(walletModel, platformStyle.get());
     TestSendCoinsDust(walletModel, platformStyle.get());
     TestPSBTOperations(clientModel);
+    TestPSBTReviewOfUnverifiableMWEB(clientModel);
+    TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
 }
 
 } // namespace
