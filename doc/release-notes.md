@@ -60,6 +60,11 @@ MWEB wallets and transactions
 - Wallet RPCs support MWEB coin control, transaction funding and signing, and
   PSBTs with MWEB inputs and outputs. PSBT decoding accounts for MWEB amounts,
   fees, and transfers between the main chain and MWEB.
+- A wallet signs the transparent inputs that fund a peg-in only if it created
+  the MWEB side of the transaction itself. If another party signed the MWEB
+  side, that party can still replace the MWEB outputs after the transparent
+  inputs are signed, so `walletprocesspsbt` fails unless its new
+  `trust_mweb_signer` argument is set.
 - Payments can combine transparent and MWEB recipients. MWEB change is created
   automatically when needed, and subtracting fees preserves the intended
   recipient amounts in mixed payments.

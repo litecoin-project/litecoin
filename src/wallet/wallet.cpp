@@ -2998,14 +2998,14 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
     return mweb_complete && script_complete;
 }
 
-TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize) const
+TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool trust_mweb_signer) const
 {
     if (n_signed) {
         *n_signed = 0;
     }
     LOCK(cs_wallet);
 
-    PSBTFiller filler(*this, {sighash_type, sign, bip32derivs, finalize});
+    PSBTFiller filler(*this, {sighash_type, sign, bip32derivs, finalize, trust_mweb_signer});
     return filler.Fill(psbtx, complete, n_signed);
 }
 

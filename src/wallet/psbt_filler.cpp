@@ -6,6 +6,7 @@
 
 #include <mweb/mweb_wallet.h>
 #include <script/descriptor.h>
+#include <util/error.h>
 #include <util/translation.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -119,6 +120,26 @@ std::vector<UnconfirmedMWEBOutput> FindUnconfirmedMWEBOutputs(const CWallet& wal
     }
 
     return unconfirmed;
+}
+
+bool PegsInThroughForeignKernel(const CWallet& wallet, const PartiallySignedTransaction& psbtx)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const std::shared_ptr<MWEB::Wallet>& mweb_wallet = wallet.GetMWWallet();
+
+    return std::any_of(psbtx.outputs.begin(), psbtx.outputs.end(), [&](const PSBTOutput& output) {
+        AssertLockHeld(wallet.cs_wallet);
+        mw::Hash kernel_id;
+        if (!output.script || !output.script->IsMWEBPegin(&kernel_id)) {
+            return false;
+        }
+        // A placeholder names no kernel yet. A signature over it is void once
+        // the kernel is created, as that rewrites the script.
+        if (kernel_id.IsZero()) {
+            return false;
+        }
+        return !mweb_wallet || !mweb_wallet->CreatedPeginKernel(kernel_id);
+    });
 }
 
 SecretKey GetMWEBRewindKeyForSigning(const CWallet& wallet)
@@ -383,6 +404,20 @@ util::Result<MWEBSignOutcome> PSBTFiller::SignMWEBAndStageCoins(PartiallySignedT
 
 TransactionError PSBTFiller::SignScriptInputs(PartiallySignedTransaction& psbtx, const MWEBSignOutcome& /*mweb_outcome*/, size_t* n_signed)
 {
+    // A wallet without private keys only updates and finalizes: unless it hands
+    // the PSBT to an external signer, it has no signature to withhold.
+    const bool can_sign = !m_wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) || m_wallet.IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER);
+    const bool has_unsigned_script_input = std::any_of(psbtx.inputs.begin(), psbtx.inputs.end(), [](const PSBTInput& input) {
+        return !input.IsMWEB() && !PSBTInputSigned(input);
+    });
+    if (m_opts.sign && !m_opts.trust_mweb_signer && can_sign && has_unsigned_script_input && PegsInThroughForeignKernel(m_wallet, psbtx)) {
+        // The MWEB stage has run, so a peg-in kernel created in this pass is
+        // already on record. Any other one leaves its creator free to redirect
+        // the peg-in once the canonical inputs are signed.
+        m_wallet.WalletLogPrintf("FillPSBT: %s\n", TransactionErrorString(TransactionError::MWEB_SIGNER_NOT_TRUSTED).original);
+        return TransactionError::MWEB_SIGNER_NOT_TRUSTED;
+    }
+
     // Build sighash precomputation data only now: the MWEB signing stage,
     // whose outcome this stage requires, may have rewritten peg-in scripts.
     const PrecomputedTransactionData txdata = PrecomputePSBTData(psbtx);

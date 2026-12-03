@@ -376,6 +376,8 @@ RPCErrorCode RPCErrorFromTransactionError(TransactionError terr)
             return RPC_INVALID_PARAMETER;
         case TransactionError::SIGHASH_MISMATCH:
             return RPC_DESERIALIZATION_ERROR;
+        case TransactionError::MWEB_SIGNER_NOT_TRUSTED:
+            return RPC_WALLET_ERROR;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

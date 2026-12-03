@@ -39,6 +39,8 @@ bilingual_str TransactionErrorString(const TransactionError err)
             return Untranslated("External signer failed to sign");
         case TransactionError::INVALID_PACKAGE:
             return Untranslated("Transaction rejected due to invalid package");
+        case TransactionError::MWEB_SIGNER_NOT_TRUSTED:
+            return Untranslated("PSBT pegs in through an MWEB kernel that this wallet did not create. Whoever created it can change the MWEB outputs after this wallet signs (set trust_mweb_signer to sign anyway)");
         // no default case, so the compiler can warn about missing cases
     }
     assert(false);

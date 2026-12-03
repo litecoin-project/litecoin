@@ -29,6 +29,8 @@ namespace wallet {
  *                          ScriptPubKeyMan. Builds sighash precomputation data
  *                          itself, and requires the MWEBSignOutcome from stage
  *                          3, so it cannot run against stale peg-in scripts.
+ *                          Refuses to sign when a peg-in goes through a kernel
+ *                          of another signer, unless Options::trust_mweb_signer.
  */
 class PSBTFiller
 {
@@ -38,6 +40,9 @@ public:
         bool sign;
         bool bip32derivs;
         bool finalize;
+        //! Sign canonical inputs even when a peg-in goes through a kernel that
+        //! another signer created (see PegsInThroughForeignKernel).
+        bool trust_mweb_signer{false};
     };
 
     PSBTFiller(const CWallet& wallet, Options options) : m_wallet(wallet), m_opts(options) {}
@@ -70,6 +75,20 @@ struct UnconfirmedMWEBOutput {
  * fields stand unconfirmed unless this wallet created or receives the output.
  */
 std::vector<UnconfirmedMWEBOutput> FindUnconfirmedMWEBOutputs(const CWallet& wallet, const PartiallySignedTransaction& psbtx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
+/**
+ * Whether the PSBT has a peg-in output naming a kernel that this wallet did not
+ * create.
+ *
+ * A canonical signature commits to a peg-in output, and so to the ID of its
+ * kernel, but to nothing else on the MWEB side. A kernel does not commit to the
+ * outputs it is used with, and the offsets that tie them together are not
+ * signed. Whoever knows the kernel's blinding factors can therefore replace
+ * every MWEB output after the canonical inputs are signed, and the transaction
+ * stays valid. Checking the outputs that the PSBT carries proves nothing about
+ * the ones that will be broadcast, unless this wallet created the kernel.
+ */
+bool PegsInThroughForeignKernel(const CWallet& wallet, const PartiallySignedTransaction& psbtx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 //! Rewind key used when signing on behalf of the wallet; random if unavailable.
 SecretKey GetMWEBRewindKeyForSigning(const CWallet& wallet);

@@ -541,6 +541,8 @@ public:
      * @param[in]  bip32derivs whether to fill in bip32 derivation information if available
      * @param[out] n_signed the number of inputs signed by this wallet
      * @param[in] finalize whether to create the final scriptSig or scriptWitness if possible
+     * @param[in] trust_mweb_signer whether to sign canonical inputs that fund a peg-in through an
+     *            MWEB kernel this wallet did not create, whose creator can still change the MWEB outputs
      * return error
      */
     TransactionError FillPSBT(PartiallySignedTransaction& psbtx,
@@ -549,7 +551,8 @@ public:
                   bool sign = true,
                   bool bip32derivs = true,
                   size_t* n_signed = nullptr,
-                  bool finalize = true) const;
+                  bool finalize = true,
+                  bool trust_mweb_signer = false) const;
 
     /**
      * Submit the transaction to the node's mempool and then relay to peers.

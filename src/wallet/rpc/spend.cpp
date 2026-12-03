@@ -1640,7 +1640,9 @@ RPCHelpMan walletprocesspsbt()
 {
     return RPCHelpMan{"walletprocesspsbt",
                 "\nUpdate a PSBT with input information from our wallet and then sign inputs\n"
-                "that we can sign for." +
+                "that we can sign for.\n"
+                "Transparent inputs are not signed if they would fund a peg-in through an MWEB kernel that\n"
+                "this wallet did not create, unless trust_mweb_signer is set." +
         HELP_REQUIRING_PASSPHRASE,
                 {
                     {"psbt", RPCArg::Type::STR, RPCArg::Optional::NO, "The transaction base64 string"},
@@ -1655,6 +1657,10 @@ RPCHelpMan walletprocesspsbt()
             "       \"SINGLE|ANYONECANPAY\""},
                     {"bip32derivs", RPCArg::Type::BOOL, RPCArg::Default{true}, "Include BIP 32 derivation paths for public keys if we know them"},
                     {"finalize", RPCArg::Type::BOOL, RPCArg::Default{true}, "Also finalize inputs if possible"},
+                    {"trust_mweb_signer", RPCArg::Type::BOOL, RPCArg::Default{false}, "Sign transparent inputs that fund a peg-in even if another signer created the MWEB kernel it goes through.\n"
+            "       A signature on a transparent input commits to that kernel but not to the MWEB outputs, and the\n"
+            "       creator of the kernel can replace them after this wallet has signed. The MWEB outputs in the\n"
+            "       PSBT are therefore no more than what that signer says. Only set this if you trust them."},
                 },
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -1692,11 +1698,12 @@ RPCHelpMan walletprocesspsbt()
     bool sign = request.params[1].isNull() ? true : request.params[1].get_bool();
     bool bip32derivs = request.params[3].isNull() ? true : request.params[3].get_bool();
     bool finalize = request.params[4].isNull() ? true : request.params[4].get_bool();
+    bool trust_mweb_signer = request.params[5].isNull() ? false : request.params[5].get_bool();
     bool complete = true;
 
     if (sign) EnsureWalletIsUnlocked(*pwallet);
 
-    const TransactionError err{wallet.FillPSBT(psbtx, complete, nHashType, sign, bip32derivs, nullptr, finalize)};
+    const TransactionError err{wallet.FillPSBT(psbtx, complete, nHashType, sign, bip32derivs, nullptr, finalize, trust_mweb_signer)};
     if (err != TransactionError::OK) {
         throw JSONRPCTransactionError(err);
     }

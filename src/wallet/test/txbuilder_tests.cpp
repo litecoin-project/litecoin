@@ -318,6 +318,33 @@ BOOST_AUTO_TEST_CASE(SingleMWEBRecipientFromLTCBuildsPegin)
         *tx.mweb_tx.outputs[0].amount + *tx.mweb_tx.outputs[1].amount + mweb_fee);
 }
 
+// A peg-in that the wallet builds and signs itself is turned into a PSBT by
+// the send RPCs, and its canonical inputs are then signed through the PSBT
+// path. That path refuses a peg-in through a kernel of another signer, so the
+// builder has to put the kernel it creates on record as the wallet's own.
+BOOST_AUTO_TEST_CASE(SignedPeginIsSignedAgainAsPSBT)
+{
+    const auto recipient = NewDestination(OutputType::MWEB);
+    auto tx_result = BuildTx({{recipient, 5 * COIN, false}}, std::nullopt, /*sign=*/true);
+    BOOST_REQUIRE(tx_result);
+
+    CMutableTransaction tx = tx_result->tx;
+    BOOST_REQUIRE_EQUAL(tx.mweb_tx.GetPegIns().size(), 1U);
+    BOOST_REQUIRE(tx.mweb_tx.IsFinal());
+    for (CTxIn& txin : tx.vin) {
+        txin.scriptSig.clear();
+        txin.scriptWitness.SetNull();
+    }
+
+    PartiallySignedTransaction psbt(tx, 2);
+    LOCK(m_wallet.cs_wallet);
+    bool complete = false;
+    size_t n_signed = 0;
+    BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed) == TransactionError::OK);
+    BOOST_CHECK(complete);
+    BOOST_CHECK_EQUAL(n_signed, tx.vin.size());
+}
+
 // MWEB funds one MWEB recipient; automatic MWEB change; the sender pays the fee.
 BOOST_AUTO_TEST_CASE(SingleMWEBRecipientFromMWEBBuildsMWEBTransaction)
 {

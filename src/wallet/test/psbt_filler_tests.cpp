@@ -395,10 +395,11 @@ BOOST_AUTO_TEST_CASE(fill_rejects_pegin_without_kernel)
 }
 
 // A wallet with only canonical inputs may be handed a PSBT whose MWEB side
-// others have already signed. It cannot open their outputs, but it does review
-// a single fee across both layers, so the amounts stated for the MWEB side have
-// to add up at least. When they do, co-signing works; when they do not, the
-// wallet must not sign its canonical inputs.
+// others have already signed, and be told to trust them. It cannot open their
+// outputs, but it does review a single fee across both layers, so the amounts
+// stated for the MWEB side have to add up at least. When they do, co-signing
+// works; when they do not, the wallet must not sign its canonical inputs,
+// however much the other signer is trusted.
 BOOST_AUTO_TEST_CASE(fill_rejects_unbalanced_mweb_amounts)
 {
     const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
@@ -423,7 +424,7 @@ BOOST_AUTO_TEST_CASE(fill_rejects_unbalanced_mweb_amounts)
 
         bool complete = false;
         size_t n_signed = 0;
-        const TransactionError result = m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true);
+        const TransactionError result = m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true, /*trust_mweb_signer=*/true);
         if (stated_amount == 90'000) {
             BOOST_CHECK(result == TransactionError::OK);
             BOOST_CHECK_EQUAL(n_signed, 1U);
@@ -470,6 +471,143 @@ BOOST_AUTO_TEST_CASE(pegin_kernel_creator_can_replace_mweb_outputs)
     const CScript script_code = GetScriptForDestination(PKHash(key.GetPubKey()));
     BOOST_CHECK(SignatureHash(script_code, reviewed, 0, SIGHASH_ALL, 110'000, SigVersion::WITNESS_V0) ==
                 SignatureHash(script_code, broadcast, 0, SIGHASH_ALL, 110'000, SigVersion::WITNESS_V0));
+}
+
+// A PSBT whose MWEB side arrives signed pegs in through a kernel of the party
+// that signed it, so signing the canonical input hands that party the peg-in
+// (see pegin_kernel_creator_can_replace_mweb_outputs). The wallet must refuse
+// with an error that says so, sign once it is told to trust that party, and
+// not get in the way of anything short of signing: updating the PSBT,
+// processing it once nothing is left to sign, or a watch-only wallet.
+BOOST_AUTO_TEST_CASE(fill_refuses_pegin_through_foreign_kernel)
+{
+    const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
+    const CScript wpkh_script = GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey()));
+
+    // A complete peg-in of 100k, signed by someone else.
+    const test::PeginKernelCreator counterparty(/*pegin=*/100'000, /*fee=*/10'000);
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+    mtx.vout.emplace_back(100'000, GetScriptForPegin(counterparty.kernel.GetKernelID()));
+    mtx.mweb_tx = counterparty.PayTo(StealthAddress::Random(), 90'000);
+    const auto make_psbt = [&] {
+        PartiallySignedTransaction psbt(mtx, 2);
+        psbt.inputs[0].witness_utxo = CTxOut(100'000, wpkh_script);
+        const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+        BOOST_REQUIRE(mweb_output != psbt.outputs.end());
+        mweb_output->amount = 90'000;
+        return psbt;
+    };
+
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        ImportDescriptor(m_wallet, strprintf("wpkh(%s)", EncodeSecret(key)));
+
+        PartiallySignedTransaction psbt = make_psbt();
+        BOOST_CHECK(PegsInThroughForeignKernel(m_wallet, psbt));
+
+        // Signing is refused, for either way of leaving a signature in the PSBT.
+        for (const bool finalize : {true, false}) {
+            bool complete = true;
+            size_t n_signed = 0;
+            BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, finalize) == TransactionError::MWEB_SIGNER_NOT_TRUSTED);
+            BOOST_CHECK_EQUAL(n_signed, 0U);
+            BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+            BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+        }
+
+        // Updating is not.
+        bool complete = true;
+        BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/false, /*bip32derivs=*/true) == TransactionError::OK);
+        BOOST_CHECK(!complete);
+        BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+        BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+
+        // Told to trust the signer of the MWEB side, the wallet signs.
+        size_t n_signed = 0;
+        BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true, /*trust_mweb_signer=*/true) == TransactionError::OK);
+        BOOST_CHECK(complete);
+        BOOST_CHECK_EQUAL(n_signed, 1U);
+        const PrecomputedTransactionData txdata = PrecomputePSBTData(psbt);
+        BOOST_CHECK(PSBTInputSignedAndVerified(psbt, 0, &txdata));
+
+        // That did not make the kernel the wallet's own, but with every input
+        // signed there is nothing left to refuse.
+        BOOST_CHECK(PegsInThroughForeignKernel(m_wallet, psbt));
+        BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false) == TransactionError::OK);
+        BOOST_CHECK(complete);
+    }
+
+    // A wallet without private keys is asked to sign by default too, but can
+    // only ever update.
+    {
+        CWallet watch_only(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+        BOOST_REQUIRE(watch_only.LoadWallet() == DBErrors::LOAD_OK);
+        LOCK(watch_only.cs_wallet);
+        watch_only.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        watch_only.SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        ImportDescriptor(watch_only, strprintf("wpkh(%s)", HexStr(key.GetPubKey())));
+
+        PartiallySignedTransaction psbt = make_psbt();
+        bool complete = true;
+        BOOST_CHECK(watch_only.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/true) == TransactionError::OK);
+        BOOST_CHECK(!complete);
+        BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+    }
+}
+
+// A wallet that created the MWEB side of a peg-in is the only one able to
+// change it, so it goes on to sign the canonical input that funds the peg-in
+// in a later pass as well, without being told to trust anybody. Another wallet
+// holding the same canonical key did not create the kernel, and must refuse the
+// very same PSBT.
+BOOST_AUTO_TEST_CASE(fill_signs_pegin_through_own_kernel_in_later_pass)
+{
+    const MWEBTestKeys keys = MWEBTestKeys::Create();
+    const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
+
+    PartiallySignedTransaction psbt = MixedPeginPSBT(key, keys.Address(0));
+    {
+        LOCK(m_wallet.cs_wallet);
+        m_wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        ImportDescriptor(m_wallet, strprintf("wpkh(%s)", EncodeSecret(key)));
+
+        BOOST_CHECK(!PegsInThroughForeignKernel(m_wallet, psbt)); // only a placeholder so far
+
+        bool complete = false;
+        BOOST_REQUIRE_EQUAL(TransactionError::OK, m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false));
+        BOOST_REQUIRE(complete);
+        BOOST_REQUIRE(psbt.kernels[0].IsSigned());
+        BOOST_CHECK(!PegsInThroughForeignKernel(m_wallet, psbt));
+    }
+
+    // The PSBT as it stands when the MWEB side is signed and the canonical input is not.
+    psbt.inputs[0].final_script_witness.SetNull();
+    BOOST_REQUIRE(!PSBTInputSigned(psbt.inputs[0]));
+
+    {
+        CWallet other(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+        BOOST_REQUIRE(other.LoadWallet() == DBErrors::LOAD_OK);
+        LOCK(other.cs_wallet);
+        other.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        ImportDescriptor(other, strprintf("wpkh(%s)", EncodeSecret(key)));
+
+        PartiallySignedTransaction copy = psbt;
+        bool complete = true;
+        BOOST_CHECK(PegsInThroughForeignKernel(other, copy));
+        BOOST_CHECK(other.FillPSBT(copy, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false) == TransactionError::MWEB_SIGNER_NOT_TRUSTED);
+        BOOST_CHECK(!PSBTInputSigned(copy.inputs[0]));
+    }
+
+    LOCK(m_wallet.cs_wallet);
+    bool complete = false;
+    size_t n_signed = 0;
+    BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed) == TransactionError::OK);
+    BOOST_CHECK(complete);
+    BOOST_CHECK_EQUAL(n_signed, 1U);
+    const PrecomputedTransactionData txdata = PrecomputePSBTData(psbt);
+    BOOST_CHECK(PSBTInputSignedAndVerified(psbt, 0, &txdata));
 }
 
 //! The signing-key sources must yield usable values even for a wallet without

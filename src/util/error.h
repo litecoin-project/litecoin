@@ -33,6 +33,7 @@ enum class TransactionError {
     EXTERNAL_SIGNER_NOT_FOUND,
     EXTERNAL_SIGNER_FAILED,
     INVALID_PACKAGE,
+    MWEB_SIGNER_NOT_TRUSTED,
 };
 
 bilingual_str TransactionErrorString(const TransactionError error);

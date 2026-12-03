@@ -86,6 +86,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
         self.test_decodepsbt_fees(node0, node1)
         self.test_pegin_without_kernel_is_refused(node0, node1)
         self.test_mweb_statements_are_checked_before_signing(node0, node1)
+        self.test_pegin_through_foreign_kernel_needs_trust(node0, node1)
         self.test_mweb_raw_hex_rejected(node0, node1)
         self.test_mweb_psbtv0_creation_rejected(node0, node1)
 
@@ -255,6 +256,47 @@ class MWEBPsbtTest(LitecoinTestFramework):
         self.log.info("The transaction as signed is accepted by both")
         for wallet in (sender, receiver):
             assert wallet.walletprocesspsbt(signed)['complete']
+
+    def test_pegin_through_foreign_kernel_needs_trust(self, victim, counterparty):
+        """A signature on a transparent input commits to the kernel a peg-in goes through, not to the
+        MWEB outputs, and the kernel's creator can replace those afterwards. When another party has
+        signed the MWEB side, the wallet must therefore not sign the transparent inputs that fund the
+        peg-in, even though the signed output pays the wallet itself, unless it is told to trust that
+        party."""
+        coin = next(coin for coin in victim.listunspent() if 'vout' in coin)
+        recipient = victim.getnewaddress(address_type='mweb')
+        funded = victim.walletcreatefundedpsbt([{'txid': coin['txid'], 'vout': coin['vout']}], [{recipient: Decimal('1')}], 0, {'add_inputs': False, 'fee_rate': 10})['psbt']
+        mweb_output_index = self.find_recipient_output_index(victim.decodepsbt(funded), recipient, 'mweb')
+
+        self.log.info("A peg-in whose MWEB side the wallet signs itself needs no trust")
+        assert victim.walletprocesspsbt(funded)['complete']
+
+        self.log.info("The counterparty signs the MWEB side, which takes none of the victim's keys")
+        processed = counterparty.walletprocesspsbt(funded)
+        assert not processed['complete']
+        foreign = processed['psbt']
+        decoded = victim.decodepsbt(foreign)
+        assert_equal(decoded['outputs'][mweb_output_index]['mweb']['address'], recipient)
+        assert all('signature' in kernel for kernel in decoded['kernels'])
+        assert all('final_scriptwitness' not in txin and 'partial_signatures' not in txin for txin in decoded['inputs'])
+
+        self.log.info("The victim's wallet does not sign for a peg-in through the counterparty's kernel")
+        refusal = "PSBT pegs in through an MWEB kernel that this wallet did not create"
+        with victim.assert_debug_log([f"FillPSBT: {refusal}"]):
+            assert_raises_rpc_error(-4, refusal, victim.walletprocesspsbt, foreign)
+        assert_raises_rpc_error(-4, "trust_mweb_signer", victim.walletprocesspsbt, foreign, True, "ALL", True, False)
+
+        self.log.info("It still updates the PSBT, and signs once it is told to trust the counterparty")
+        updated = victim.walletprocesspsbt(foreign, False)
+        assert not updated['complete']
+        signed = victim.walletprocesspsbt(psbt=foreign, trust_mweb_signer=True)
+        assert signed['complete']
+        final = victim.finalizepsbt(signed['psbt'])
+        assert final['complete']
+        assert victim.testmempoolaccept([final['hex']])[0]['allowed']
+
+        self.log.info("A fully signed PSBT has nothing left to refuse")
+        assert victim.walletprocesspsbt(signed['psbt'])['complete']
 
     def test_mweb_raw_hex_rejected(self, node0, node1):
         self.log.info("Raw transaction hex RPCs reject unsupported MWEB workflows")

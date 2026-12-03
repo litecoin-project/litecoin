@@ -552,6 +552,61 @@ BOOST_AUTO_TEST_CASE(FillPSBTRefusesSignedOutputFalselyPayingWallet)
         BOOST_CHECK(fill(psbt) == TransactionError::INVALID_PSBT);
     }
 }
+
+// A counterparty builds and signs the MWEB side of a peg-in that this wallet is
+// to fund, with an output that pays this wallet. The wallet can open the output
+// and finds every statement about it true. That must not be enough for it to
+// sign: the counterparty created the kernel, and can swap the output for one
+// paying itself once the canonical input is signed, as the replacement built
+// here shows. The wallet signs only when told to trust the counterparty.
+BOOST_AUTO_TEST_CASE(FillPSBTRefusesForeignPeginKernelWithOutputPayingWallet)
+{
+    const StealthAddress mine = NewMWEBAddress(m_wallet);
+    const auto canonical = m_wallet.GetNewDestination(OutputType::BECH32, "");
+    BOOST_REQUIRE(canonical);
+    const CScript canonical_script = GetScriptForDestination(*canonical);
+
+    const test::PeginKernelCreator counterparty(/*pegin=*/100'000, /*fee=*/10'000);
+    const auto tx_paying = [&](const StealthAddress& recipient) {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        mtx.vout.emplace_back(100'000, GetScriptForPegin(counterparty.kernel.GetKernelID()));
+        mtx.mweb_tx = counterparty.PayTo(recipient, 90'000);
+        return mtx;
+    };
+
+    PartiallySignedTransaction psbt(tx_paying(mine), 2);
+    psbt.inputs[0].witness_utxo = CTxOut(100'000, canonical_script);
+    const auto mweb_output = std::find_if(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& output) { return output.IsMWEB(); });
+    BOOST_REQUIRE(mweb_output != psbt.outputs.end());
+    mweb_output->amount = 90'000;
+    mweb_output->mweb_stealth_address = mine;
+
+    LOCK(m_wallet.cs_wallet);
+    BOOST_CHECK(FindUnconfirmedMWEBOutputs(m_wallet, psbt).empty());
+    BOOST_CHECK(PegsInThroughForeignKernel(m_wallet, psbt));
+
+    bool complete = true;
+    size_t n_signed = 0;
+    BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed) == TransactionError::MWEB_SIGNER_NOT_TRUSTED);
+    BOOST_CHECK_EQUAL(n_signed, 0U);
+    BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
+    BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
+
+    // What a signature would have been good for: the same canonical outputs,
+    // and so the same peg-in script, over an output that pays somebody else.
+    const CMutableTransaction replacement = tx_paying(StealthAddress::Random());
+    BOOST_CHECK(replacement.vout == psbt.GetUnsignedTx().vout);
+    const CTransaction replacement_tx(replacement);
+    BOOST_REQUIRE(!replacement_tx.mweb_tx.IsNull());
+    BOOST_CHECK(!replacement_tx.mweb_tx.m_transaction->Validate().has_value());
+    BOOST_CHECK(!Rewind(m_wallet, replacement_tx.mweb_tx.m_transaction->GetOutputs()[0]));
+
+    BOOST_CHECK(m_wallet.FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/true, /*bip32derivs=*/false, &n_signed, /*finalize=*/true, /*trust_mweb_signer=*/true) == TransactionError::OK);
+    BOOST_CHECK(complete);
+    BOOST_CHECK_EQUAL(n_signed, 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace
