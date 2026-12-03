@@ -12,6 +12,7 @@
 #include <key_io.h>
 #include <psbt.h>
 #include <script/descriptor.h>
+#include <script/interpreter.h>
 #include <script/signingprovider.h>
 #include <script/standard.h>
 #include <uint256.h>
@@ -434,6 +435,41 @@ BOOST_AUTO_TEST_CASE(fill_rejects_unbalanced_mweb_amounts)
             BOOST_CHECK(psbt.inputs[0].partial_sigs.empty());
         }
     }
+}
+
+// The property that makes a peg-in through someone else's kernel unsafe to sign
+// for. One kernel is completed into two valid MWEB transactions, paying
+// different recipients, and a signature on the canonical input that funds the
+// peg-in is the same for both: it covers the script naming the kernel and
+// nothing else of the MWEB side. Whoever created the kernel can therefore show
+// one set of outputs for review and broadcast another.
+BOOST_AUTO_TEST_CASE(pegin_kernel_creator_can_replace_mweb_outputs)
+{
+    const CKey key = MWEBTestKeys::ToCKey(TestSecret('7'));
+    const test::PeginKernelCreator creator(/*pegin=*/100'000, /*fee=*/10'000);
+
+    const auto tx_paying = [&](const StealthAddress& recipient) {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(uint256::ONE, 0));
+        mtx.vout.emplace_back(100'000, GetScriptForPegin(creator.kernel.GetKernelID()));
+        mtx.mweb_tx = creator.PayTo(recipient, 90'000);
+        return mtx;
+    };
+    const CMutableTransaction reviewed = tx_paying(StealthAddress::Random());
+    const CMutableTransaction broadcast = tx_paying(StealthAddress::Random());
+
+    for (const CMutableTransaction& mtx : {reviewed, broadcast}) {
+        const CTransaction tx(mtx);
+        BOOST_REQUIRE(!tx.mweb_tx.IsNull());
+        BOOST_CHECK(!tx.mweb_tx.m_transaction->Validate().has_value());
+        BOOST_REQUIRE_EQUAL(tx.mweb_tx.m_transaction->GetKernels().size(), 1U);
+        BOOST_CHECK(tx.mweb_tx.m_transaction->GetKernels()[0].GetKernelID() == creator.kernel.GetKernelID());
+    }
+    BOOST_CHECK(reviewed.mweb_tx.outputs[0].CalcOutputID() != broadcast.mweb_tx.outputs[0].CalcOutputID());
+
+    const CScript script_code = GetScriptForDestination(PKHash(key.GetPubKey()));
+    BOOST_CHECK(SignatureHash(script_code, reviewed, 0, SIGHASH_ALL, 110'000, SigVersion::WITNESS_V0) ==
+                SignatureHash(script_code, broadcast, 0, SIGHASH_ALL, 110'000, SigVersion::WITNESS_V0));
 }
 
 //! The signing-key sources must yield usable values even for a wallet without

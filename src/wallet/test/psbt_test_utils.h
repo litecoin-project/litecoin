@@ -7,6 +7,7 @@
 
 #include <key.h>
 #include <key_io.h>
+#include <mw/crypto/Blinds.h>
 #include <mw/crypto/Hasher.h>
 #include <mw/crypto/KeyDerivation.h>
 #include <mw/crypto/Pedersen.h>
@@ -178,6 +179,40 @@ inline void AddPresignedOutputAndKernel(mw::MutableTx& mweb_tx, const StealthAdd
     kernel.Update(mw::Kernel::Create(Pedersen::BlindSwitch(raw_blind, amount), sender_key, fee, pegin, {}, std::nullopt, {}));
     mweb_tx.kernels.push_back(std::move(kernel));
 }
+
+//! A signed peg-in kernel, held by the party that created it. That party knows
+//! the kernel's blinding factors, which is all it takes to complete the kernel
+//! into a valid MWEB transaction with any outputs of the right total.
+struct PeginKernelCreator
+{
+    const SecretKey kernel_blind{SecretKey::Random()};
+    const SecretKey stealth_blind{SecretKey::Random()};
+    const mw::Kernel kernel;
+
+    PeginKernelCreator(CAmount pegin, CAmount fee)
+        : kernel(mw::Kernel::Create(kernel_blind, stealth_blind, fee, pegin, {}, std::nullopt, {})) {}
+
+    //! An MWEB transaction of the kernel and one new output paying `amount` to `recipient`.
+    mw::MutableTx PayTo(const StealthAddress& recipient, CAmount amount) const
+    {
+        const SecretKey sender_key = SecretKey::Random();
+        BlindingFactor raw_blind;
+        mw::MutableOutput output;
+        output.Update(mw::Output::Create(&raw_blind, sender_key, SecretKey::Random(), recipient, amount, {}));
+
+        mw::MutableKernel mutable_kernel;
+        mutable_kernel.Update(kernel);
+
+        mw::MutableTx mweb_tx;
+        mweb_tx.outputs.push_back(std::move(output));
+        mweb_tx.kernels.push_back(std::move(mutable_kernel));
+        // The offsets are not covered by any signature: they are whatever
+        // makes the chosen outputs add up to the kernel.
+        mweb_tx.kernel_offset = Blinds().Add(Pedersen::BlindSwitch(raw_blind, amount)).Sub(kernel_blind).Total();
+        mweb_tx.stealth_offset = Blinds().Add(sender_key).Sub(stealth_blind).Total();
+        return mweb_tx;
+    }
+};
 
 } // namespace test
 } // namespace wallet
