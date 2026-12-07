@@ -295,6 +295,7 @@ BASE_SCRIPTS = [
     'mweb_wtxid_recentrejects.py',
     'mweb_attached_tx.py',
     'mweb_p2p_mutated_block_attribution.py',
+    'mweb_p2p_mutated_block_duplicate.py',
     'mweb_p2p_mutated_block_submitblock.py',
     'mweb_p2p_mutated_compactblock.py',
     'mweb_newpowvalidblock.py',
