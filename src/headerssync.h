@@ -127,7 +127,12 @@ public:
     /** Return the amount of work in the chain received during the PRESYNC phase. */
     arith_uint256 GetPresyncWork() const { return m_current_chain_work; }
 
-    uint256 GetLastHeaderHash() const { return m_last_header_received.GetHash(); }
+    /** Return the hash of the header that the next headers we process must
+     *  build on: the last header received during PRESYNC, or the last header
+     *  buffered during REDOWNLOAD. This is the first entry of
+     *  NextHeadersRequestLocator(), so it is what a peer that is asked to
+     *  continue this sync will build on. */
+    uint256 NextHeadersPrevHash() const;
 
     /** Construct a HeadersSyncState object representing a headers sync via this
      *  download-twice mechanism).

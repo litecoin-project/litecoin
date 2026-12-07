@@ -903,9 +903,18 @@ private:
 
     // --------  Resume support for low-work headers pre-sync  --------
     // When a peer disconnects mid pre-sync, we can move its HeadersSyncState
-    // into this single-slot "parking lot". If a new peer starts a low-work
-    // pre-sync that connects to the same chain-start block, we transfer the
+    // into this single-slot "parking lot". If a new peer sends headers that
+    // build on the header the parked sync is waiting for, we transfer the
     // parked state to that new peer and continue without starting from 0.
+    //
+    // The state is moved, never copied: its commitments may only ever be
+    // checked against one attempt, so a peer that takes the state over and
+    // then fails to continue the sync ends it. Likewise the slot holds one
+    // state, which the next one parked replaces. Either would let any peer
+    // throw away the progress made with another, so only the sync of a peer
+    // we prefer to download from (IsPreferredDownloadPeer) is parked, and
+    // only such a peer is asked to continue it or allowed to take it over.
+    // An attacker cannot become one at will.
     // TODO - If further improvements are needed, we could change this to a small map of states by highest header hash
     std::unique_ptr<HeadersSyncState> m_headers_presync_resume_state GUARDED_BY(m_headers_presync_mutex) {};
 
@@ -1166,6 +1175,13 @@ static void AddKnownTx(Peer& peer, const uint256& hash)
 static bool CanServeBlocks(const Peer& peer)
 {
     return peer.m_their_services & (NODE_NETWORK|NODE_NETWORK_LIMITED);
+}
+
+/** Whether we prefer this peer for downloading blocks and headers: a peer we
+ *  chose to connect to, or one with NoBan permission, that can serve blocks. */
+static bool IsPreferredDownloadPeer(const CNode& node, const Peer& peer)
+{
+    return (!node.IsInboundConn() || node.HasPermission(NetPermissionFlags::NoBan)) && !node.IsAddrFetchConn() && CanServeBlocks(peer);
 }
 
 /** Whether this peer can only serve limited recent blocks (e.g. because
@@ -1616,11 +1632,11 @@ void PeerManagerImpl::FinalizeNode(const CNode& node)
 
         // If this peer was the best peer in headers pre-sync, try to park its state for reuse with a future peer.
         LOCK(peer->m_headers_sync_mutex);
-        if (peer->m_headers_sync) {
+        if (peer->m_headers_sync && IsPreferredDownloadPeer(node, *peer)) {
             const auto state_enum = peer->m_headers_sync->GetState();
             if (state_enum != HeadersSyncState::State::FINAL) {
                 const int64_t presync_height = peer->m_headers_sync->GetPresyncHeight();
-                const uint256 header_hash = peer->m_headers_sync->GetLastHeaderHash();
+                const uint256 header_hash = peer->m_headers_sync->NextHeadersPrevHash();
                 LOCK(m_headers_presync_mutex);
                 if (m_headers_presync_bestpeer == nodeid) {
                     m_headers_presync_resume_state = std::move(peer->m_headers_sync);
@@ -2892,16 +2908,19 @@ bool PeerManagerImpl::CheckHeadersAreContinuous(const std::vector<CBlockHeader>&
 
 bool PeerManagerImpl::IsContinuationOfLowWorkHeadersSync(Peer& peer, CNode& pfrom, std::vector<CBlockHeader>& headers)
 {
-    if (!peer.m_headers_sync) {
-        // Try to resume from a previously parked pre-sync state if (and
-        // only if) the new peer's headers connect to the same
-        // chain-start block hash.
+    if (!peer.m_headers_sync && IsPreferredDownloadPeer(pfrom, peer)) {
+        // Try to resume from a previously parked sync if (and only if) the
+        // new peer's headers build on the header that sync is waiting for.
+        // In the redownload phase that is the last header buffered, not the
+        // last header of the pre-sync: comparing against the latter would
+        // leave a sync parked in that phase impossible to resume, while every
+        // peer asked to continue it answered with headers we cannot connect.
         LOCK(m_headers_presync_mutex);
         if (m_headers_presync_resume_state) {
             Assert(!headers.empty());
-            if (m_headers_presync_resume_state->GetLastHeaderHash() == headers[0].hashPrevBlock) {
+            if (m_headers_presync_resume_state->NextHeadersPrevHash() == headers[0].hashPrevBlock) {
                 const int64_t presync_height = m_headers_presync_resume_state->GetPresyncHeight();
-                uint256 header_hash = m_headers_presync_resume_state->GetLastHeaderHash();
+                uint256 header_hash = m_headers_presync_resume_state->NextHeadersPrevHash();
                 peer.m_headers_sync = std::move(m_headers_presync_resume_state);
                 peer.m_headers_sync->SetNodeId(peer.m_id);
                 LogPrint(BCLog::NET, "Presync: resuming low-work headers sync with peer=%d from parked state (start=%s, height=%d)\n",
@@ -3802,7 +3821,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         {
             LOCK(cs_main);
             CNodeState* state = State(pfrom.GetId());
-            state->fPreferredDownload = (!pfrom.IsInboundConn() || pfrom.HasPermission(NetPermissionFlags::NoBan)) && !pfrom.IsAddrFetchConn() && CanServeBlocks(*peer);
+            state->fPreferredDownload = IsPreferredDownloadPeer(pfrom, *peer);
             m_num_preferred_download_peers += state->fPreferredDownload;
         }
 
@@ -4183,7 +4202,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 CBlockLocator locator = GetLocator(m_chainman.m_best_header);
                 {
                     LOCK(m_headers_presync_mutex);
-                    if (m_headers_presync_resume_state) {
+                    if (m_headers_presync_resume_state && IsPreferredDownloadPeer(pfrom, *peer)) {
                         locator = m_headers_presync_resume_state->NextHeadersRequestLocator();
                         presync_height = m_headers_presync_resume_state->GetPresyncHeight();
                     }
@@ -5993,7 +6012,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 std::optional<CBlockLocator> locator = std::nullopt;
                 {
                     LOCK(m_headers_presync_mutex);
-                    if (m_headers_presync_resume_state) {
+                    if (m_headers_presync_resume_state && IsPreferredDownloadPeer(*pto, *peer)) {
                         locator = m_headers_presync_resume_state->NextHeadersRequestLocator();
                         presync_height = m_headers_presync_resume_state->GetPresyncHeight();
                     }

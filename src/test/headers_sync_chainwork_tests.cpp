@@ -143,4 +143,64 @@ BOOST_AUTO_TEST_CASE(headers_sync_state)
     BOOST_CHECK(result.success);
 }
 
+// A sync that is handed to another peer continues from the header that peer
+// is asked to build on: the first entry of the request locator. Check that
+// NextHeadersPrevHash() names that header in both phases. In particular,
+// during REDOWNLOAD it must be the last header buffered so far and not the
+// last header of the PRESYNC phase, or a sync parked in that phase could
+// never be matched with the headers a peer sends to continue it.
+BOOST_AUTO_TEST_CASE(next_headers_prev_hash)
+{
+    const int target_blocks = 400;
+    const arith_uint256 chain_work = target_blocks * 2;
+    const uint256 genesis_hash{Params().GenesisBlock().GetHash()};
+
+    std::vector<CBlockHeader> chain;
+    GenerateHeaders(chain, target_blocks - 1, genesis_hash,
+            Params().GenesisBlock().nVersion, Params().GenesisBlock().nTime,
+            ArithToUint256(0), Params().GenesisBlock().nBits);
+
+    const CBlockIndex* chain_start = WITH_LOCK(::cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(genesis_hash));
+    HeadersSyncState hss{0, Params().GetConsensus(), chain_start, chain_work};
+
+    // A new sync continues from where the peer's chain forks off ours.
+    BOOST_CHECK(hss.GetState() == HeadersSyncState::State::PRESYNC);
+    BOOST_CHECK(hss.NextHeadersPrevHash() == genesis_hash);
+    BOOST_CHECK(hss.NextHeadersRequestLocator().vHave.front() == genesis_hash);
+
+    // During PRESYNC it continues from the last header received.
+    const std::vector<CBlockHeader> first_part(chain.begin(), chain.begin() + 100);
+    const std::vector<CBlockHeader> second_part(chain.begin() + 100, chain.end());
+    auto result = hss.ProcessNextHeaders(first_part, true);
+    BOOST_CHECK(result.success);
+    BOOST_CHECK(hss.GetState() == HeadersSyncState::State::PRESYNC);
+    BOOST_CHECK(hss.NextHeadersPrevHash() == first_part.back().GetHash());
+    BOOST_CHECK(hss.NextHeadersRequestLocator().vHave.front() == first_part.back().GetHash());
+
+    // Once the chain has shown enough work, the redownload starts over from
+    // the fork point.
+    result = hss.ProcessNextHeaders(second_part, true);
+    BOOST_CHECK(result.success);
+    BOOST_CHECK(hss.GetState() == HeadersSyncState::State::REDOWNLOAD);
+    BOOST_CHECK(hss.NextHeadersPrevHash() == genesis_hash);
+    BOOST_CHECK(hss.NextHeadersRequestLocator().vHave.front() == genesis_hash);
+
+    // During REDOWNLOAD it continues from the last header buffered, which is
+    // far behind the last header of the PRESYNC phase.
+    result = hss.ProcessNextHeaders(first_part, true);
+    BOOST_CHECK(result.success);
+    BOOST_CHECK(result.request_more);
+    BOOST_CHECK(result.pow_validated_headers.empty());
+    BOOST_CHECK(hss.GetState() == HeadersSyncState::State::REDOWNLOAD);
+    BOOST_CHECK(hss.NextHeadersPrevHash() == first_part.back().GetHash());
+    BOOST_CHECK(hss.NextHeadersPrevHash() != chain.back().GetHash());
+    BOOST_CHECK(hss.NextHeadersRequestLocator().vHave.front() == first_part.back().GetHash());
+
+    // The rest of the chain builds on that header and completes the sync.
+    result = hss.ProcessNextHeaders(second_part, true);
+    BOOST_CHECK(result.success);
+    BOOST_CHECK(result.pow_validated_headers.size() == chain.size());
+    BOOST_CHECK(hss.GetState() == HeadersSyncState::State::FINAL);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
