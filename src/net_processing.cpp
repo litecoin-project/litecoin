@@ -37,6 +37,7 @@
 #include <txorphanage.h>
 #include <txrequest.h>
 #include <util/check.h> // For NDEBUG compile time check
+#include <util/hasher.h>
 #include <util/strencodings.h>
 #include <util/system.h>
 #include <util/trace.h>
@@ -49,6 +50,7 @@
 #include <memory>
 #include <optional>
 #include <typeinfo>
+#include <unordered_set>
 
 using node::ReadBlockFromDisk;
 using node::ReadRawBlockFromDisk;
@@ -115,6 +117,9 @@ static constexpr auto BLOCK_STALLING_TIMEOUT{2s};
 /** Number of headers sent in one getheaders result. We rely on the assumption that if a peer sends
  *  less than this number, we reached its tip. Changing this value is a protocol upgrade. */
 static const unsigned int MAX_HEADERS_RESULTS = 2000;
+/** Number of headers outside the block index whose proof of work is remembered as already
+ *  checked: sixteen full headers messages. */
+static constexpr size_t MAX_RECENT_POW_HEADERS{16 * MAX_HEADERS_RESULTS};
 /** Maximum depth of blocks we're willing to serve as compact blocks to peers
  *  when requested. For older blocks, a regular BLOCK response will be sent. */
 static const int MAX_CMPCTBLOCK_DEPTH = 5;
@@ -618,7 +623,8 @@ private:
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_headers_presync_mutex);
     /** Various helpers for headers processing, invoked by ProcessHeadersMessage() */
-    /** Return true if headers are continuous and have valid proof-of-work (DoS points assigned on failure) */
+    /** Return true if headers are continuous and have valid proof-of-work (DoS points assigned on failure).
+     *  The proof of work is only computed for headers it has not been checked for before. */
     bool CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer);
     /** Calculate an anti-DoS work threshold for headers chains */
     arith_uint256 GetAntiDoSWorkThreshold();
@@ -842,6 +848,24 @@ private:
      */
     Mutex m_recent_confirmed_transactions_mutex;
     CRollingBloomFilter m_recent_confirmed_transactions GUARDED_BY(m_recent_confirmed_transactions_mutex){48'000, 0.000'001};
+
+    /**
+     * Hashes of headers that are not in the block index, but whose proof of
+     * work was checked recently.
+     *
+     * The headers of a chain with too little work are checked and then
+     * dropped rather than stored, so without this a peer could have the same
+     * headers hashed with scrypt again each time it resends them. The hash of
+     * a header commits to everything its proof of work depends on, so a hash
+     * found here needs no second check.
+     *
+     * This is an exact set rather than a filter, so that the check is never
+     * skipped for a header it was not made for. It is emptied when it would
+     * grow past MAX_RECENT_POW_HEADERS entries.
+     *
+     * Memory used: roughly 2.5 MB when full
+     */
+    std::unordered_set<uint256, SaltedTxidHasher> m_recent_pow_headers GUARDED_BY(cs_main);
 
     /**
      * For sending `inv`s to inbound peers, we use a single (exponentially
@@ -2760,9 +2784,36 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
 bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer)
 {
     // Do these headers have proof-of-work matching what's claimed?
-    if (!HasValidProofOfWork(headers, consensusParams)) {
+    // The scrypt hash makes that expensive to answer, so it is only computed
+    // for headers it was not computed for before: a header in the block index
+    // was checked before it was added, and m_recent_pow_headers remembers the
+    // ones that were checked without being added. Otherwise a peer could keep
+    // our cores busy, at no cost to itself and without ever being penalized,
+    // by resending headers we have already checked.
+    std::vector<CBlockHeader> unchecked_headers;
+    {
+        LOCK(cs_main);
+        for (const CBlockHeader& header : headers) {
+            const uint256 hash{header.GetHash()};
+            if (m_chainman.m_blockman.LookupBlockIndex(hash) || m_recent_pow_headers.count(hash)) continue;
+            unchecked_headers.push_back(header);
+        }
+    }
+    LogPrint(BCLog::NET, "Checking proof of work of %u of %u headers from peer=%d\n", unchecked_headers.size(), headers.size(), peer.m_id);
+
+    if (!HasValidProofOfWork(unchecked_headers, consensusParams)) {
         Misbehaving(peer, 100, "header with invalid proof of work");
         return false;
+    }
+
+    if (!unchecked_headers.empty()) {
+        LOCK(cs_main);
+        if (m_recent_pow_headers.size() + unchecked_headers.size() > MAX_RECENT_POW_HEADERS) {
+            m_recent_pow_headers.clear();
+        }
+        for (const CBlockHeader& header : unchecked_headers) {
+            m_recent_pow_headers.insert(header.GetHash());
+        }
     }
 
     // Are these headers connected to each other?
