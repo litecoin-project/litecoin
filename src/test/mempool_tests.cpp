@@ -432,6 +432,49 @@ BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockPreservesValidChild)
     }
 }
 
+// A reorg can return a confirmed transaction to a mempool that already holds a full
+// ancestor-limit chain built on top of it. Entries pushed over the ancestor limits are evicted.
+BOOST_AUTO_TEST_CASE(UpdateTransactionsFromBlockEnforcesAncestorLimits)
+{
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    CMutableTransaction parent;
+    parent.vin.resize(1);
+    parent.vin[0].scriptSig = CScript() << OP_11;
+    parent.vout.resize(1);
+    parent.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    parent.vout[0].nValue = 10 * COIN;
+
+    // 25 chained transactions, within the limits while the parent is confirmed.
+    std::vector<uint256> chain;
+    uint256 prev = parent.GetHash();
+    for (int i = 0; i < 25; ++i) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = COutPoint(prev, 0);
+        tx.vin[0].scriptSig = CScript() << OP_11;
+        tx.vout.resize(1);
+        tx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+        tx.vout[0].nValue = 10 * COIN - (i + 1) * 1000;
+        pool.addUnchecked(entry.Fee(1000).FromTx(tx));
+        prev = tx.GetHash();
+        chain.push_back(prev);
+    }
+
+    // The parent is disconnected and re-added.
+    pool.addUnchecked(entry.Fee(1000).FromTx(parent));
+    BOOST_CHECK_EQUAL(pool.size(), 26U);
+
+    // The last transaction of the chain now has 26 ancestors (itself included).
+    pool.UpdateTransactionsFromBlock({parent.GetHash()}, /* ancestor_size_limit */ 1000000, /* ancestor_count_limit */ 25);
+    BOOST_CHECK_EQUAL(pool.size(), 25U);
+    BOOST_CHECK(pool.exists(parent.GetHash()));
+    BOOST_CHECK(pool.exists(chain[23]));
+    BOOST_CHECK(!pool.exists(chain[24]));
+}
+
 // A reorg can remove the block that created an MWEB output without the creating
 // transaction returning to the mempool. Spends of such outputs can never be mined,
 // so they are evicted together with their descendants.
