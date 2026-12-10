@@ -16,7 +16,7 @@ void ConnmanTestMsg::NodeReceiveMsgBytes(CNode& node, const char* pch, unsigned 
         for (; it != node.vRecvMsg.end(); ++it) {
             // vRecvMsg contains only completed CNetMessage
             // the single possible partially deserialized message are held by TransportDeserializer
-            nSizeAdded += it->m_raw_message_size;
+            nSizeAdded += it->GetMemoryUsage();
         }
         {
             LOCK(node.cs_vProcessMsg);
