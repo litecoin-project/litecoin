@@ -8,6 +8,8 @@
 #include <key_io.h>
 #include <miner.h>
 
+#include <boost/functional/hash.hpp>
+
 using namespace MWEB;
 
 void Miner::NewBlock(const uint64_t nHeight)

@@ -2,10 +2,11 @@
 
 #include <mw/common/Traits.h>
 #include <mw/models/crypto/BigInteger.h>
+#include <mw/models/crypto/Hash.h>
 #include <mw/models/crypto/SecretKey.h>
 #include <pubkey.h>
 
-#include <boost/functional/hash.hpp>
+#include <crypto/siphash.h>
 
 class PublicKey :
     public Traits::IPrintable,
@@ -88,7 +89,9 @@ namespace std
     {
         size_t operator()(const PublicKey& pubkey) const
         {
-            return boost::hash_value(pubkey.vec());
+            CSipHasher hasher(mw::GetHashSeed().first, mw::GetHashSeed().second);
+            hasher.Write(pubkey.data(), pubkey.size());
+            return static_cast<size_t>(hasher.Finalize());
         }
     };
 }

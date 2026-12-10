@@ -6,8 +6,9 @@
 
 #include <mw/common/Traits.h>
 #include <mw/models/crypto/BigInteger.h>
+#include <mw/models/crypto/Hash.h>
 
-#include <boost/functional/hash.hpp>
+#include <crypto/siphash.h>
 #include <cassert>
 
 // Forward Declarations
@@ -91,7 +92,9 @@ namespace std
     {
         size_t operator()(const Commitment& commitment) const
         {
-            return boost::hash_value(commitment.vec());
+            CSipHasher hasher(mw::GetHashSeed().first, mw::GetHashSeed().second);
+            hasher.Write(commitment.data(), commitment.size());
+            return static_cast<size_t>(hasher.Finalize());
         }
     };
 } // namespace std

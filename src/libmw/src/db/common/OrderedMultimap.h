@@ -1,6 +1,6 @@
 #pragma once
 
-#include <unordered_map>
+#include <map>
 #include <vector>
 #include <memory>
 
@@ -52,5 +52,10 @@ public:
     }
 
 private:
-    std::unordered_map<K, std::vector<std::shared_ptr<const V>>> m_map;
+    // An ordered map: the keys include sender-chosen data (e.g. MWEB output
+    // IDs), and an unordered map with the standard library's fixed-seed
+    // string hash would let a sender precompute keys that all land in one
+    // bucket, making every insert during a chainstate flush walk the whole
+    // bucket chain while cs_main is held.
+    std::map<K, std::vector<std::shared_ptr<const V>>> m_map;
 };
