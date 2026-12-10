@@ -96,7 +96,9 @@ public:
     void SelfTest() const
     {
         // Manually recompute the dynamic usage of the whole data, and compare it.
+        // Recompute canonical allocations and include the separately accounted MWEB cache layer.
         size_t ret = memusage::DynamicUsage(cacheCoins);
+        ret += memusage::DynamicUsage(mweb_view) + (mweb_view ? mweb_view->DynamicMemoryUsage() : 0);
         size_t count = 0;
         for (const auto& entry : cacheCoins) {
             ret += entry.second.coin.DynamicMemoryUsage();

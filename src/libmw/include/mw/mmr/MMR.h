@@ -217,9 +217,12 @@ public:
 
     void Flush(const uint32_t index, const std::unique_ptr<mw::DBBatch>& pBatch);
 
+    size_t DynamicMemoryUsage() const noexcept;
+
 private:
     IMMR::Ptr m_pBase;
     mmr::LeafIndex m_firstLeaf;
     std::vector<mmr::Leaf> m_leaves;
     std::vector<mw::Hash> m_nodes;
+    size_t m_cachedUsage{0}; // Leaf payloads and hashes, excluding the outer vectors.
 };

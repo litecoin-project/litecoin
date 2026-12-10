@@ -79,6 +79,8 @@ public:
     LeafSetCache(const ILeafSet::Ptr& pBacked)
         : ILeafSet(pBacked->GetNextLeafIdx()), m_pBacked(pBacked) { }
 
+    size_t DynamicMemoryUsage() const noexcept;
+
     uint8_t GetByte(const uint64_t byteIdx) const final;
     void SetByte(const uint64_t byteIdx, const uint8_t value) final;
 

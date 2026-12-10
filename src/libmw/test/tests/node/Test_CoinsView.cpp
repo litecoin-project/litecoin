@@ -1,6 +1,7 @@
 #include <mw/crypto/SecretKeys.h>
 #include <mw/node/BlockValidator.h>
 #include <mw/node/CoinsView.h>
+#include <memusage.h>
 
 #include <test_framework/Miner.h>
 #include <test_framework/TestMWEB.h>
@@ -100,6 +101,36 @@ BOOST_AUTO_TEST_CASE(ApplyBlock_RejectedBlockDoesNotMutateCache)
     BOOST_CHECK(pCachedView->GetLeafSet()->Root() == leafset_root_before);
     BOOST_CHECK(pCachedView->GetUTXO(pegin_tx.GetOutputs().front().GetOutputID()) != nullptr);
     BOOST_CHECK(pCachedView->GetUTXO(next_pegin_tx.GetOutputs().front().GetOutputID()) == nullptr);
+}
+
+// The cache layer accounts for the outputs, spends and MMR data it retains, and a flush releases them.
+BOOST_AUTO_TEST_CASE(CoinsViewCache_MemoryUsage)
+{
+    auto pDBView = mw::CoinsViewDB::Open(GetDataDir(), nullptr, GetDB());
+    auto pParent = std::make_shared<mw::CoinsViewCache>(pDBView);
+    auto pChild = std::make_shared<mw::CoinsViewCache>(pParent);
+    test::Miner miner(GetDataDir());
+    const size_t empty_usage = pChild->DynamicMemoryUsage();
+
+    test::Tx pegin_tx = test::Tx::CreatePegIn(5'000'000);
+    const Output& output = pegin_tx.GetOutputs().front().GetOutput();
+    pChild->ApplyBlock(miner.MineBlock(1, {pegin_tx}).GetBlock(), false);
+    const size_t one_output_usage = pChild->DynamicMemoryUsage();
+    // The range proof dominates the footprint of a cached output.
+    BOOST_CHECK_GT(one_output_usage, empty_usage + memusage::DynamicUsage(output.GetRangeProof()->vec()));
+    BOOST_CHECK_GT(one_output_usage, empty_usage + 600);
+    BOOST_CHECK_EQUAL(pParent->DynamicMemoryUsage(), empty_usage);
+
+    // A spent output stays cached until its actions are flushed.
+    test::Tx pegout_tx = test::Tx::CreatePegOut(pegin_tx.GetOutputs().front(), 1'000);
+    pChild->ApplyBlock(miner.MineBlock(2, {pegout_tx}).GetBlock(), false);
+    BOOST_CHECK_GT(pChild->DynamicMemoryUsage(), one_output_usage);
+    BOOST_CHECK(pChild->GetUTXO(output.GetOutputID()) == nullptr);
+
+    const size_t child_usage = pChild->DynamicMemoryUsage();
+    pChild->Flush();
+    BOOST_CHECK_LT(pChild->DynamicMemoryUsage(), child_usage - 600);
+    BOOST_CHECK_GT(pParent->DynamicMemoryUsage(), empty_usage + 600);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
