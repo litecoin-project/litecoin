@@ -859,4 +859,63 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
     fIsBareMultisigStd = DEFAULT_PERMIT_BAREMULTISIG;
 }
 
+static CMutableTransaction WitnessLimitTestTx()
+{
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+    tx.vout.emplace_back(1000, CScript() << OP_TRUE);
+    return tx;
+}
+
+static void CheckWitnessItemsRejected(CDataStream& stream)
+{
+    CMutableTransaction decoded;
+    BOOST_CHECK_EXCEPTION(stream >> decoded, std::ios_base::failure, [](const std::ios_base::failure& e) {
+        return std::string(e.what()).find("Too many witness items") != std::string::npos;
+    });
+}
+
+// A witness stack claiming more items than could ever fit in a valid block is
+// rejected before anything is allocated for it.
+BOOST_AUTO_TEST_CASE(witness_item_count_is_bounded)
+{
+    CMutableTransaction tx = WitnessLimitTestTx();
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << tx.nVersion << uint8_t{0} << uint8_t{1} << tx.vin << tx.vout;
+    WriteCompactSize(stream, MAX_WITNESS_ITEMS_PER_TX + 1);
+    CheckWitnessItemsRejected(stream);
+}
+
+// The witness item budget is shared across all of a transaction's inputs.
+BOOST_AUTO_TEST_CASE(witness_item_budget_spans_inputs)
+{
+    CMutableTransaction tx = WitnessLimitTestTx();
+    tx.vin.emplace_back(COutPoint(uint256S("01"), 4));
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << tx.nVersion << uint8_t{0} << uint8_t{1} << tx.vin << tx.vout;
+    // First input: two empty witness items, honestly encoded.
+    WriteCompactSize(stream, 2);
+    WriteCompactSize(stream, 0);
+    WriteCompactSize(stream, 0);
+    // Second input: claims the full per-transaction budget, which the first
+    // input's items have already partly consumed.
+    WriteCompactSize(stream, MAX_WITNESS_ITEMS_PER_TX);
+    CheckWitnessItemsRejected(stream);
+}
+
+// A long witness stack below the bound still round-trips unchanged.
+BOOST_AUTO_TEST_CASE(witness_items_roundtrip)
+{
+    CMutableTransaction tx = WitnessLimitTestTx();
+    tx.vin[0].scriptWitness.stack.assign(300000, std::vector<unsigned char>{});
+    tx.vin[0].scriptWitness.stack.back() = {0x01, 0x02};
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << tx;
+    CMutableTransaction decoded;
+    stream >> decoded;
+    BOOST_CHECK(decoded.vin[0].scriptWitness.stack == tx.vin[0].scriptWitness.stack);
+    BOOST_CHECK(decoded.GetHash() == tx.GetHash());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

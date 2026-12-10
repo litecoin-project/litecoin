@@ -60,6 +60,10 @@
 #define MICRO 0.000001
 #define MILLI 0.001
 
+// Each witness stack item costs at least one weight unit, so the deserialization
+// bound must not be able to reject a transaction that could appear in a valid block.
+static_assert(MAX_WITNESS_ITEMS_PER_TX >= MAX_BLOCK_WEIGHT, "MAX_WITNESS_ITEMS_PER_TX must cover every valid block");
+
 /**
  * An extra transaction can be added to a package, as long as it only has one
  * ancestor and is no larger than this. Not really any reason to make this
