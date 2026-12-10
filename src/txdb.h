@@ -51,6 +51,11 @@ protected:
     mw::ICoinsView::Ptr mweb_view;
     fs::path m_ldb_path;
     bool m_is_memory;
+    //! Set when an MWEB flush fails mid-write. Once set, all further batch
+    //! writes are refused so nothing can mark the database consistent while
+    //! the failed batch's coin updates are missing; the node must shut down
+    //! and recover on restart (via ReplayBlocks if a partial batch committed).
+    bool m_mweb_flush_failed{false};
 public:
     /**
      * @param[in] ldb_path    Location in the filesystem where leveldb data will be stored.

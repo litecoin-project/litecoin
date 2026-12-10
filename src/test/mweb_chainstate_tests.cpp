@@ -16,8 +16,28 @@
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
+#include <stdexcept>
 
 namespace {
+
+// Inject a failure at the MWEB write boundary without depending on filesystem
+// permissions or altering production code. All reads use the real backing view.
+class FailingMWEBView : public mw::ICoinsView
+{
+public:
+    explicit FailingMWEBView(const mw::ICoinsView::Ptr& base)
+        : ICoinsView(base->GetBestHeader(), base->GetDatabase()), m_base(base) {}
+    bool IsCache() const noexcept override { return false; }
+    UTXO::CPtr GetUTXO(const mw::Hash& id) const override { return m_base->GetUTXO(id); }
+    void WriteBatch(const mw::DBBatch::UPtr&, const CoinsViewUpdates&, const mw::Header::CPtr&) override { throw std::runtime_error("injected MWEB write failure"); }
+    ILeafSet::Ptr GetLeafSet() const noexcept override { return m_base->GetLeafSet(); }
+    IMMR::Ptr GetOutputPMMR() const noexcept override { return m_base->GetOutputPMMR(); }
+    bool HasCoinInCache(const mw::Hash& id) const noexcept override { return m_base->HasCoinInCache(id); }
+    void Compact() const override { m_base->Compact(); }
+
+private:
+    mw::ICoinsView::Ptr m_base;
+};
 
 // A coin database paired with an on-disk MWEB view, as CChainState::InitCoinsDB sets them up.
 struct MWEBCoinsDBTestingSetup : public BasicTestingSetup {
@@ -103,6 +123,47 @@ BOOST_AUTO_TEST_CASE(rewinding_first_mweb_block_is_flushed)
     BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(competing_tx)) != nullptr);
     BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(first_tx)) == nullptr);
     BOOST_CHECK_EQUAL(m_mweb_base->GetOutputPMMR()->GetNumLeaves(), 1U);
+}
+
+// A failed MWEB write leaves the database tip unchanged and prevents later flushes on that instance.
+BOOST_AUTO_TEST_CASE(failed_mweb_flush_does_not_publish_and_latches_failure)
+{
+    const uint256 first_hash = InsecureRand256();
+    const uint256 second_hash = InsecureRand256();
+    const test::Tx first_tx = test::Tx::CreatePegIn(5'000'000);
+    {
+        CCoinsViewCache cache(m_db.get());
+        cache.GetMWEBCacheView()->ApplyBlock(m_miner.MineBlock(1, {first_tx}).GetBlock(), false);
+        cache.SetBestBlock(first_hash);
+        BOOST_REQUIRE(cache.Flush());
+    }
+    BOOST_REQUIRE(m_db->GetBestBlock() == first_hash);
+
+    m_db->SetMWEBView(std::make_shared<FailingMWEBView>(m_mweb_base));
+    const COutPoint canonical{InsecureRand256(), 0};
+    const test::Tx second_tx = test::Tx::CreatePegIn(2'000'000);
+    {
+        CCoinsViewCache cache(m_db.get());
+        cache.GetMWEBCacheView()->ApplyBlock(m_miner.MineBlock(2, {second_tx}).GetBlock(), false);
+        cache.AddCoin(canonical, Coin(CTxOut(COIN, CScript() << OP_TRUE), 2, /* fCoinBase */ false, /* fPegout */ false), false);
+        cache.SetBestBlock(second_hash);
+        BOOST_CHECK(!cache.Flush());
+    }
+    BOOST_CHECK(m_db->GetBestBlock() == first_hash);
+    BOOST_CHECK(m_db->GetHeadBlocks().empty());
+    BOOST_CHECK(!m_db->HaveCoin(canonical));
+    BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(second_tx)) == nullptr);
+    BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(first_tx)) != nullptr);
+
+    // The coin updates of the failed batch are gone, so even a flush that could now
+    // succeed must not mark the database consistent at the new tip.
+    m_db->SetMWEBView(m_mweb_base);
+    {
+        CCoinsViewCache retry(m_db.get());
+        retry.SetBestBlock(second_hash);
+        BOOST_CHECK(!retry.Flush());
+    }
+    BOOST_CHECK(m_db->GetBestBlock() == first_hash);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
