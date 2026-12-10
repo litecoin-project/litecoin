@@ -1458,18 +1458,23 @@ void CChainState::InitCoinsDB(
     m_coins_views = MakeUnique<CoinsViews>(
         leveldb_name, cache_size_bytes, in_memory, should_wipe);
 
-    CBlock block;
+    // MWEB: Initialize MWEB node APIs.
+    // The best MWEB header comes from the block index rather than the block
+    // itself: the tip's block data may be unreadable (for example after an
+    // interrupted prune), which would otherwise open the view with a null header.
     CBlockIndex* pindex = LookupBlockIndex(CoinsDB().GetBestBlock());
-    if (pindex != nullptr) {
-        if (!ReadBlockFromDisk(block, pindex, Params().GetConsensus())) {
-            // MW: TODO - Throw? return error("AppInitMain(): ReadBlockFromDisk() failed at %d, hash=%s", pindex->nHeight, pindex->GetBlockHash().ToString());
+    if (pindex == nullptr) {
+        // A partial canonical flush leaves MWEB at the old durable tip until
+        // ReplayBlocks completes the transition. Open that file generation.
+        const std::vector<uint256> heads = CoinsDB().GetHeadBlocks();
+        if (heads.size() == 2) {
+            pindex = LookupBlockIndex(heads[1]);
         }
     }
 
-    // MWEB: Initialize MWEB node APIs
     mw::CoinsViewDB::Ptr mweb_dbview = mw::CoinsViewDB::Open(
         FilePath{GetDataDir()},
-        block.mweb_block.GetMWEBHeader(),
+        pindex == nullptr ? nullptr : pindex->mweb_header,
         std::make_shared<MWEB::DBWrapper>(CoinsDB().GetDB())
     );
     CoinsDB().SetMWEBView(mweb_dbview);
