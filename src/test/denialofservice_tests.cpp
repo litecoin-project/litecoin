@@ -6,7 +6,9 @@
 
 #include <arith_uint256.h>
 #include <banman.h>
+#include <blockfilter.h>
 #include <chainparams.h>
+#include <index/blockfilterindex.h>
 #include <net.h>
 #include <net_processing.h>
 #include <pubkey.h>
@@ -440,6 +442,108 @@ BOOST_AUTO_TEST_CASE(DoS_mapOrphans)
     BOOST_CHECK(mapOrphanTransactions.size() <= 10);
     LimitOrphanTxSize(0);
     BOOST_CHECK(mapOrphanTransactions.empty());
+}
+
+// The filters a getcfilters request asks for are only queued while the peer's
+// send buffer has room. The rest follow as the peer reads what it was sent.
+BOOST_FIXTURE_TEST_CASE(getcfilters_waits_for_send_buffer, TestChain100Setup)
+{
+    BOOST_REQUIRE(InitBlockFilterIndex(BlockFilterType::BASIC, 1 << 20, /* f_memory */ true));
+    BlockFilterIndex* filter_index = GetBlockFilterIndex(BlockFilterType::BASIC);
+    BOOST_REQUIRE(filter_index != nullptr);
+    filter_index->Start();
+    while (!filter_index->BlockUntilSyncedToCurrentChain()) {
+        UninterruptibleSleep(std::chrono::milliseconds{100});
+    }
+
+    // The connection manager of the test setup has a send buffer limit of
+    // zero, and nothing leaves through the socket of a mocked peer: its send
+    // buffer is full as soon as it holds a message, until the test empties it.
+    PeerManager& peerman = *m_node.peerman;
+
+    CAddress addr(ip(0xa0b0c001), NODE_NONE);
+    CNode node(id++, ServiceFlags(NODE_NETWORK | NODE_COMPACT_FILTERS), 0, INVALID_SOCKET, addr, 0, 0, CAddress(), "", ConnectionType::INBOUND);
+    node.SetCommonVersion(PROTOCOL_VERSION);
+    node.nVersion = PROTOCOL_VERSION;
+    peerman.InitializeNode(&node);
+    node.fSuccessfullyConnected = true;
+
+    const CBlockIndex* stop_index = WITH_LOCK(cs_main, return ::ChainActive().Tip());
+    const int start_height = 1;
+    BOOST_REQUIRE_GT(stop_index->nHeight, start_height + 50);
+
+    const auto receive = [&node](const std::string& msg_type, CDataStream&& payload) {
+        CNetMessage msg(std::move(payload));
+        msg.m_command = msg_type;
+        msg.m_message_size = msg.m_recv.size();
+        msg.m_raw_message_size = msg.m_message_size + CMessageHeader::HEADER_SIZE;
+        LOCK(node.cs_vProcessMsg);
+        node.nProcessQueueSize += msg.GetMemoryUsage();
+        node.vProcessMsg.push_back(std::move(msg));
+    };
+
+    // What the peer would read: the types of the messages in its send buffer
+    // and the block hashes of the filters among them. Empties the buffer.
+    const auto read_sent = [&node](std::vector<uint256>& filter_blocks) {
+        std::vector<std::string> msg_types;
+        LOCK(node.cs_vSend);
+        for (auto it = node.vSendMsg.begin(); it != node.vSendMsg.end(); ++it) {
+            CMessageHeader header;
+            CDataStream(*it, SER_NETWORK, PROTOCOL_VERSION) >> header;
+            msg_types.push_back(header.GetCommand());
+            if (header.nMessageSize == 0) continue;
+            ++it;
+            BOOST_REQUIRE(it != node.vSendMsg.end());
+            if (msg_types.back() == NetMsgType::CFILTER) {
+                uint8_t filter_type;
+                uint256 block_hash;
+                CDataStream(*it, SER_NETWORK, PROTOCOL_VERSION) >> filter_type >> block_hash;
+                filter_blocks.push_back(block_hash);
+            }
+        }
+        node.vSendMsg.clear();
+        node.nSendSize = 0;
+        node.nSendOffset = 0;
+        node.fPauseSend = false;
+        return msg_types;
+    };
+
+    CDataStream request(SER_NETWORK, PROTOCOL_VERSION);
+    request << static_cast<uint8_t>(BlockFilterType::BASIC) << static_cast<uint32_t>(start_height) << stop_index->GetBlockHash();
+    receive(NetMsgType::GETCFILTERS, std::move(request));
+    // A message that follows the request is not looked at before the request
+    // has been answered in full.
+    CDataStream ping(SER_NETWORK, PROTOCOL_VERSION);
+    ping << uint64_t{7};
+    receive(NetMsgType::PING, std::move(ping));
+
+    std::atomic<bool> interrupt{false};
+    for (int height = start_height; height <= stop_index->nHeight; ++height) {
+        peerman.ProcessMessages(&node, interrupt);
+        BOOST_CHECK(node.fPauseSend);
+
+        std::vector<uint256> filter_blocks;
+        const std::vector<std::string> msg_types = read_sent(filter_blocks);
+        BOOST_REQUIRE_EQUAL(msg_types.size(), 1U);
+        BOOST_REQUIRE_EQUAL(filter_blocks.size(), 1U);
+        BOOST_CHECK(filter_blocks[0] == stop_index->GetAncestor(height)->GetBlockHash());
+    }
+
+    // With all filters sent, the peer's next message is processed.
+    peerman.ProcessMessages(&node, interrupt);
+    std::vector<uint256> filter_blocks;
+    const std::vector<std::string> msg_types = read_sent(filter_blocks);
+    BOOST_REQUIRE_EQUAL(msg_types.size(), 1U);
+    BOOST_CHECK_EQUAL(msg_types[0], NetMsgType::PONG);
+    BOOST_CHECK(filter_blocks.empty());
+    BOOST_CHECK(WITH_LOCK(node.cs_vProcessMsg, return node.vProcessMsg.empty()));
+
+    bool dummy;
+    peerman.FinalizeNode(node, dummy);
+
+    filter_index->Interrupt();
+    filter_index->Stop();
+    DestroyAllBlockFilterIndexes();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
