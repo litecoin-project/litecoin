@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <core_memusage.h>
 #include <mw/consensus/KernelSumValidator.h>
+#include <primitives/transaction.h>
 
 #include <test_framework/Deserializer.h>
 #include <test_framework/TestMWEB.h>
@@ -46,6 +48,31 @@ BOOST_AUTO_TEST_CASE(TxTransaction)
         BOOST_REQUIRE(total_fee.has_value());
         BOOST_REQUIRE(*total_fee == fee);
     }
+}
+
+// Memory accounting must cover the MWEB payload: -maxmempool eviction and the
+// compact-block extra-transaction guard both rely on RecursiveDynamicUsage, and
+// an MWEB-only transaction measuring zero bytes would be exempt from both.
+BOOST_AUTO_TEST_CASE(DynamicUsageCountsMWEBData)
+{
+    mw::Transaction::CPtr mweb_tx = test::TxBuilder()
+        .AddInput(20).AddInput(30)
+        .AddOutput(45)
+        .AddPlainKernel(5)
+        .Build().GetTransaction();
+
+    CMutableTransaction mtx;
+    mtx.mweb_tx = MWEB::Tx(mweb_tx);
+    const CTransaction with_mweb(mtx);
+    BOOST_REQUIRE(with_mweb.HasMWEBTx());
+    const size_t usage = RecursiveDynamicUsage(with_mweb);
+
+    mtx.mweb_tx = MWEB::Tx();
+    const size_t stripped_usage = RecursiveDynamicUsage(CTransaction(mtx));
+
+    // The payload holds at least a 675-byte range proof; make sure the usage
+    // of the whole payload, not just the wrapper, is counted.
+    BOOST_CHECK(usage > stripped_usage + 675);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
