@@ -432,6 +432,57 @@ BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockPreservesValidChild)
     }
 }
 
+// A reorg can remove the block that created an MWEB output without the creating
+// transaction returning to the mempool. Spends of such outputs can never be mined,
+// so they are evicted together with their descendants.
+BOOST_AUTO_TEST_CASE(MWEBRemoveForReorgEvictsSpendsOfMissingOutputs)
+{
+    // Created by a transaction that is neither in the mempool nor in the chain.
+    const test::Tx vanished = test::Tx::CreatePegIn(10'000);
+    const test::Tx orphaned = test::TxBuilder()
+        .AddInput(vanished.GetOutputs().front())
+        .AddOutput(9'000)
+        .AddPlainKernel(1'000)
+        .Build();
+    const test::Tx orphaned_child = test::TxBuilder()
+        .AddInput(orphaned.GetOutputs().front())
+        .AddOutput(8'000)
+        .AddPlainKernel(1'000)
+        .Build();
+
+    // A spend whose parent is still in the mempool is unaffected.
+    const test::Tx parent = test::Tx::CreatePegIn(20'000);
+    const test::Tx child = test::TxBuilder()
+        .AddInput(parent.GetOutputs().front())
+        .AddOutput(19'000)
+        .AddPlainKernel(1'000)
+        .Build();
+
+    const CTransactionRef orphaned_tx = WrapMWEBTx(orphaned.GetTransaction());
+    const CTransactionRef orphaned_child_tx = WrapMWEBTx(orphaned_child.GetTransaction());
+    const CTransactionRef parent_tx = WrapMWEBTx(parent.GetTransaction());
+    const CTransactionRef child_tx = WrapMWEBTx(child.GetTransaction());
+
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.FromTx(orphaned_tx));
+    pool.addUnchecked(entry.FromTx(orphaned_child_tx));
+    pool.addUnchecked(entry.FromTx(parent_tx));
+    pool.addUnchecked(entry.FromTx(child_tx));
+    BOOST_CHECK(!pool.CheckMWEBInputsForReorg(*orphaned_tx, ::ChainstateActive().CoinsTip()));
+    BOOST_CHECK(pool.CheckMWEBInputsForReorg(*orphaned_child_tx, ::ChainstateActive().CoinsTip()));
+    BOOST_CHECK(pool.CheckMWEBInputsForReorg(*child_tx, ::ChainstateActive().CoinsTip()));
+
+    pool.removeForReorg(&::ChainstateActive().CoinsTip(), ::ChainActive().Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+
+    BOOST_CHECK(!pool.exists(orphaned_tx->GetHash()));
+    BOOST_CHECK(!pool.exists(orphaned_child_tx->GetHash()));
+    BOOST_CHECK(pool.exists(parent_tx->GetHash()));
+    BOOST_CHECK(pool.exists(child_tx->GetHash()));
+    BOOST_CHECK_EQUAL(pool.size(), 2U);
+}
+
 BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockSupportsCutThrough)
 {
     const test::Tx funding = test::Tx::CreatePegIn(10'000);

@@ -561,6 +561,39 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
 
 }
 
+bool CTxMemPool::CheckMWEBInputsForReorg(const CTransaction& tx, const CCoinsViewCache& coins) const
+{
+    AssertLockHeld(cs);
+
+    if (!tx.HasMWEBTx()) {
+        return true;
+    }
+
+    for (const Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+        const mw::Hash& output_id = input.GetOutputID();
+        const auto spend_iter = mapNextTx.find(output_id);
+        if (spend_iter != mapNextTx.end() && spend_iter->second != &tx) {
+            return false;
+        }
+
+        Output output;
+        const auto output_iter = mapTxOutputs_MWEB.find(output_id);
+        if (output_iter != mapTxOutputs_MWEB.end()) {
+            if (!output_iter->second->mweb_tx.GetOutput(output_id, output)) {
+                return false;
+            }
+        } else if (!coins.GetMWEBCoin(output_id, output)) {
+            return false;
+        }
+
+        if (output.GetReceiverPubKey() != input.GetOutputPubKey() || output.GetCommitment() != input.GetCommitment()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMemPoolHeight, int flags)
 {
     // Remove transactions spending a coinbase which are now immature and no-longer-final transactions
@@ -573,6 +606,11 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
         if (!CheckFinalTx(tx, flags) || !CheckSequenceLocks(*this, tx, flags, &lp, validLP)) {
             // Note if CheckSequenceLocks fails the LockPoints may still be invalid
             // So it's critical that we remove the tx and not depend on the LockPoints.
+            txToRemove.insert(it);
+        } else if (!CheckMWEBInputsForReorg(tx, *pcoins)) {
+            // MWEB: The outputs of a disconnected block only return to the mempool when the
+            // transaction that created them could be recovered and re-accepted. Spends of
+            // outputs that are now in neither the mempool nor the chainstate can never be mined.
             txToRemove.insert(it);
         } else if (it->GetSpendsCoinbase()) {
             for (const CTxIn& txin : tx.vin) {
