@@ -444,14 +444,24 @@ bool TxAssembler::AttemptCoinSelection(InProcessTx& new_tx, const CAmount& nTarg
             return false;
         }
 
-        // If LTC-to-LTC fails, create a peg-out transaction
+        // If LTC-to-LTC fails, create a peg-out transaction.
+        // Fund it from MWEB inputs alone when they suffice: a canonical input in a peg-out
+        // shares its kernel, which publicly links that input to the peg-out's amount and recipient.
         CoinSelectionParams params_pegout = new_tx.coin_selection_params;
-        params_pegout.input_preference = InputPreference::ANY;
+        params_pegout.input_preference = InputPreference::MWEB_ONLY;
         params_pegout.mweb_change_output_weight = mw::STANDARD_OUTPUT_WEIGHT;
         params_pegout.mweb_nochange_weight = Weight::CalcKernelWeight(true, new_tx.recipients.front().GetScript());
         params_pegout.change_output_size = 0;
         params_pegout.change_spend_size = 0;
         new_tx.tx.vout.clear();
+
+        if (SelectCoins(new_tx, nTargetValue, params_pegout)) {
+            return std::any_of(new_tx.selected_coins.cbegin(), new_tx.selected_coins.cend(), is_mweb);
+        }
+
+        // Only when MWEB inputs can't cover the payment, mix LTC and MWEB inputs.
+        params_pegout.input_preference = InputPreference::ANY;
+        params_pegout.use_bnb = new_tx.coin_selection_params.use_bnb;
 
         if (SelectCoins(new_tx, nTargetValue, params_pegout)) {
             return std::any_of(new_tx.selected_coins.cbegin(), new_tx.selected_coins.cend(), is_mweb);
