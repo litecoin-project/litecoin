@@ -318,6 +318,18 @@ bool Node::CheckTransaction(const CTransaction& tx, TxValidationState& state)
         }
     }
 
+    // Every pegout is copied into a HogEx output, and HogEx outputs with pegin
+    // scripts are consensus-invalid (bad-tx-unexpected-pegin), so a pegout to a
+    // pegin script can never be mined. Reject it here so it can't sit in the
+    // mempool poisoning every block template that selects it.
+    // Nodes that predate this check still accept and relay such transactions,
+    // so the result must be one that does not penalize the relaying peer.
+    for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+        if (pegout.GetScriptPubKey().IsMWEBPegin()) {
+            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, "mweb-pegout-pegin-script");
+        }
+    }
+
     // If the transaction has MWEB data, call the libmw transaction validation logic.
     if (tx.HasMWEBTx()) {
         try {
