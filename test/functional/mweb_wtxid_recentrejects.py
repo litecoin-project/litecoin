@@ -126,6 +126,40 @@ class MWEBWtxidRecentRejectsTest(BitcoinTestFramework):
             node0, marked_tx, ordinary_tx, ordinary_wtxid, ordinary_txid,
             "hogex")
 
+        self.log.info("Create an MWEB parent and child that only node1 knows about")
+        node0.generate(1)
+        self.sync_all()
+        self.disconnect_nodes(1, 0)
+        self.disconnect_nodes(2, 1)
+        parent_txid = node1.sendtoaddress(node0.getnewaddress(address_type='mweb'), 0.2)
+        parent_hex = node1.gettransaction(txid=parent_txid)['hex']
+        # node1 does not broadcast wallet transactions. Its own mempool must
+        # hold the parent for the wallet to spend the unconfirmed change.
+        node1.sendrawtransaction(parent_hex)
+        child_txid = node1.sendtoaddress(node0.getnewaddress(address_type='mweb'), 0.1)
+        child_tx = FromHex(CTransaction(), node1.gettransaction(txid=child_txid)['hex'])
+        assert child_tx.mweb_tx is not None
+        assert len(child_tx.vin) == 0 and len(child_tx.vout) == 0
+
+        # The orphan pool cannot resolve MWEB inputs, and a parked transaction
+        # makes every later announcement of its identifiers look already known.
+        # A transaction that is only missing inputs must therefore be dropped,
+        # so that it is fetched again once its parent is known.
+        self.log.info("A missing-inputs MWEB transaction must not be kept as an orphan")
+        early = node0.add_p2p_connection(TxPeer(child_tx))
+        with node0.assert_debug_log(expected_msgs=["not keeping orphan with uncommitted MWEB payload"], timeout=20):
+            early.send_message(msg_inv([CInv(MSG_WTX, int(child_txid, 16))]))
+            self.wait_until(lambda: early.getdata_received, timeout=30)
+            early.sync_with_ping()
+        assert child_txid not in node0.getrawmempool()
+
+        node0.sendrawtransaction(parent_hex)
+        assert parent_txid in node0.getrawmempool()
+        later = node0.add_p2p_connection(TxPeer(child_tx))
+        later.send_message(msg_inv([CInv(MSG_WTX, int(child_txid, 16))]))
+        self.wait_until(lambda: later.getdata_received, timeout=30)
+        self.wait_until(lambda: child_txid in node0.getrawmempool(), timeout=30)
+
 
 if __name__ == '__main__':
     MWEBWtxidRecentRejectsTest().main()
