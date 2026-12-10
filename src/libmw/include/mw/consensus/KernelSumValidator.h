@@ -192,11 +192,10 @@ private:
         }
 
         if (sum_utxo_commitment != sum_excess_commitment) {
-            LOG_ERROR_F(
-                "UTXO sum {} does not match kernel excess sum {}.",
-                sum_utxo_commitment,
-                sum_excess_commitment
-            );
+            // Not logged here: this is reached from unvalidated relayed
+            // transactions, and the libmw logger writes unconditionally, so a
+            // peer could grow debug.log without bound. Callers report the
+            // BLOCK_SUMS failure.
             ThrowValidation(EConsensusError::BLOCK_SUMS);
         }
     }
