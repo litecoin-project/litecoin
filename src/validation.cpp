@@ -597,7 +597,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // MWEB: Reject oversized MWEB transactions under relay policy *before* the
-    // expensive signature/rangeproof verification in MWEB::Node::CheckTransaction.
+    // expensive signature/rangeproof verification in MWEB::Node::CheckTransactionMWEB.
     // The consensus limits allow a single tx to carry a whole block's worth of
     // inputs/outputs; verifying that for an unpaid, invalid tx would be a
     // cheap-to-relay, expensive-to-verify DoS.
@@ -743,6 +743,16 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
             // Otherwise assume this might be an orphan tx for which we just haven't seen parents yet
             return state.Invalid(TxValidationResult::TX_MISSING_INPUTS, "bad-txns-inputs-missingorspent");
         }
+    }
+
+    // MWEB: Validate the MWEB payload's signatures, range proofs and sums.
+    // This runs after the conflict and input checks so that a transaction
+    // that conflicts with the mempool or has missing inputs is rejected before
+    // the expensive verification: such rejections are not cached for MWEB
+    // payloads, so every announcing peer delivers the transaction again, and
+    // orphans are re-validated every time one of their parents arrives.
+    if (!MWEB::Node::CheckTransactionMWEB(tx, state)) {
+        return false; // state filled in by CheckTransactionMWEB
     }
 
     // Bring the best block into scope

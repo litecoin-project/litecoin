@@ -169,6 +169,11 @@ struct COrphanTx {
     NodeId fromPeer;
     int64_t nTimeExpire;
     size_t list_pos;
+    //! The first input found missing when the transaction was last validated.
+    //! While that output is still unavailable, a reconsideration cannot
+    //! succeed and can be skipped without repeating the validation work up to
+    //! that input.
+    Optional<OutputIndex> first_missing_input;
 };
 
 /** Guards orphan transactions and extra txs for compact blocks */
@@ -1000,7 +1005,7 @@ bool AddOrphanTx(const CTransactionRef& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRE
         return false;
     }
 
-    auto ret = mapOrphanTransactions.emplace(hash, COrphanTx{tx, peer, GetTime() + ORPHAN_TX_EXPIRE_TIME, g_orphan_list.size()});
+    auto ret = mapOrphanTransactions.emplace(hash, COrphanTx{tx, peer, GetTime() + ORPHAN_TX_EXPIRE_TIME, g_orphan_list.size(), nullopt});
     assert(ret.second);
     g_orphan_list.push_back(ret.first);
     // Allow for lookups in the orphan pool by wtxid, as well as txid
@@ -2352,6 +2357,42 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
  *                                  may be added to if accepting an orphan causes its children to be
  *                                  reconsidered.
  */
+/** Whether the previous output (canonical or MWEB) an input spends is
+ * available from the mempool or the active chainstate. May err on the
+ * side of "available"; a false positive only costs a validation attempt. */
+static bool InputAvailable(const CTxMemPool& mempool, const OutputIndex& index) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+
+    if (index.type() == typeid(mw::Hash)) {
+        const mw::Hash& output_id = boost::get<mw::Hash>(index);
+        if (WITH_LOCK(mempool.cs, return mempool.mapTxOutputs_MWEB.count(output_id) > 0)) return true;
+    } else {
+        const COutPoint& outpoint = boost::get<COutPoint>(index);
+        if (const CTransactionRef ptx = mempool.get(outpoint.hash)) {
+            // The parent's presence is not enough: mempool admission treats
+            // an out-of-range output index as a missing input, and treating
+            // it as available here would leave the orphan with no cached
+            // missing input, re-buying the full validation on every retry.
+            if (outpoint.n < ptx->vout.size()) return true;
+        }
+    }
+    return ::ChainstateActive().CoinsTip().HaveCoin(index);
+}
+
+/** The first of the transaction's inputs whose previous output is
+ * unavailable, if any. */
+static Optional<OutputIndex> FirstMissingInput(const CTxMemPool& mempool, const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+
+    for (const CTxInput& input : tx.GetInputs()) {
+        OutputIndex index = input.GetIndex();
+        if (!InputAvailable(mempool, index)) return index;
+    }
+    return nullopt;
+}
+
 void PeerManager::ProcessOrphanTx(std::set<uint256>& orphan_work_set)
 {
     AssertLockHeld(cs_main);
@@ -2363,6 +2404,11 @@ void PeerManager::ProcessOrphanTx(std::set<uint256>& orphan_work_set)
 
         auto orphan_it = mapOrphanTransactions.find(orphanHash);
         if (orphan_it == mapOrphanTransactions.end()) continue;
+
+        // While the input that last made this transaction an orphan is still
+        // unavailable, a reconsideration cannot succeed: skip it with one
+        // lookup instead of repeating the validation work up to that input.
+        if (orphan_it->second.first_missing_input && !InputAvailable(m_mempool, *orphan_it->second.first_missing_input)) continue;
 
         const CTransactionRef porphanTx = orphan_it->second.tx;
         TxValidationState state;
@@ -2431,6 +2477,17 @@ void PeerManager::ProcessOrphanTx(std::set<uint256>& orphan_work_set)
                 }
             }
             EraseOrphanTx(orphanHash);
+            break;
+        } else {
+            // Still missing inputs: keep the orphan for when another parent
+            // arrives, but record which input is missing so reconsiderations
+            // are skipped until that one shows up, and stop here anyway. Each
+            // revalidation repeats the work up to the missing input, so
+            // processing the rest of the work set now would let a peer buy up
+            // to a hundred validations, with cs_main held, for one cheap
+            // parent. The remaining entries stay queued and are handled
+            // before this peer's next message.
+            orphan_it->second.first_missing_input = FirstMissingInput(m_mempool, *porphanTx);
             break;
         }
     }
@@ -3515,7 +3572,13 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                     m_txrequest.ForgetTxHash(tx.GetHash());
                     m_txrequest.ForgetTxHash(tx.GetWitnessHash());
                 } else {
-                    AddOrphanTx(ptx, pfrom.GetId());
+                    if (AddOrphanTx(ptx, pfrom.GetId())) {
+                        // Skip reconsiderations until the missing input shows up.
+                        const auto orphan_it = mapOrphanTransactions.find(tx.GetHash());
+                        if (orphan_it != mapOrphanTransactions.end()) {
+                            orphan_it->second.first_missing_input = FirstMissingInput(m_mempool, tx);
+                        }
+                    }
 
                     // Once added to the orphan pool, a tx is considered AlreadyHave, and we shouldn't request it anymore.
                     m_txrequest.ForgetTxHash(tx.GetHash());

@@ -83,9 +83,20 @@ public:
     );
 
     /// <summary>
-    /// Performs basic context-independent validation checks on individual transactions.
+    /// Performs the cheap context-independent validation checks on individual
+    /// transactions: that the transaction's pegins match the pegin outputs it
+    /// carries, and that no pegout pays to a pegin script.
+    ///
+    /// WARNING: Don't apply this when validating blocks that pre-date MWEB activation.
+    /// </summary>
+    /// <param name="tx">The CTransaction to validate.</param>
+    /// <param name="state">The CValidationState to update if validation fails.</param>
+    /// <returns>True if all validation checks succeed.</returns>
+    static bool CheckTransaction(const CTransaction& tx, TxValidationState& state);
+
+    /// <summary>
+    /// Performs the expensive context-independent validation of the MWEB payload.
     /// The following rules are verified:
-    /// * No pegin witness programs are included in Coinbase and HogEx outputs
     /// * Kernel sums balance, proving no inflation occurred, and the sender(s) knew the input blinding factors
     /// * Owner sums balance, proving the sender(s) knew the input receiver keys
     /// * MWEB transaction does not exceed max weight
@@ -93,13 +104,15 @@ public:
     /// * No invalid duplicate inputs, outputs, or kernels
     /// * All signatures and rangeproofs are valid
     /// * Kernel features are valid
-    /// 
-    /// WARNING: Don't apply this when validating blocks that pre-date MWEB activation.
+    ///
+    /// This verifies every MWEB signature and range proof, so it should run only
+    /// after the cheap checks - in particular after the transaction's inputs were
+    /// found to exist.
     /// </summary>
     /// <param name="tx">The CTransaction to validate.</param>
     /// <param name="state">The CValidationState to update if validation fails.</param>
     /// <returns>True if all validation checks succeed.</returns>
-    static bool CheckTransaction(const CTransaction& tx, TxValidationState& state);
+    static bool CheckTransactionMWEB(const CTransaction& tx, TxValidationState& state);
 
 private:
     static bool ValidateMWEBBlock(const CBlock& block);
