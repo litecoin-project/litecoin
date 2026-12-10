@@ -390,31 +390,77 @@ static bool IsCurrentForFeeEstimation() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
  * and instead just erase from the mempool as needed.
  */
 
-static void UpdateMempoolForReorg(CTxMemPool& mempool, DisconnectedBlockTransactions& disconnectpool, bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, mempool.cs)
+// Cached MWEB transactions arrive in kernel order, not dependency order. Walk
+// both input types so every available parent precedes its children on recovery.
+static std::vector<CTransactionRef> GetDisconnectedTransactionsInDependencyOrder(const DisconnectedBlockTransactions& disconnectpool)
 {
-    AssertLockHeld(cs_main);
-    AssertLockHeld(mempool.cs);
-    std::vector<uint256> vHashUpdate;
+    std::map<mw::Hash, CTransactionRef> mweb_parents;
+    for (const CTransactionRef& tx : disconnectpool.queuedTx) {
+        for (const mw::Hash& output_id : tx->mweb_tx.GetOutputIDs()) {
+            mweb_parents.emplace(output_id, tx);
+        }
+    }
+
+    std::vector<CTransactionRef> ordered;
+    ordered.reserve(disconnectpool.queuedTx.size());
+    std::set<uint256> visited;
+    // Use an explicit stack to avoid recursion for long chains of transactions.
+    std::vector<std::pair<CTransactionRef, bool>> pending;
     // disconnectpool's insertion_order index sorts the entries from
     // oldest to newest, but the oldest entry will be the last tx from the
     // latest mined block that was disconnected.
     // Iterate disconnectpool in reverse, so that we add transactions
     // back to the mempool starting with the earliest transaction that had
     // been previously seen in a block.
-    auto it = disconnectpool.queuedTx.get<insertion_order>().rbegin();
-    while (it != disconnectpool.queuedTx.get<insertion_order>().rend()) {
+    for (const CTransactionRef& root : reverse_iterate(disconnectpool.queuedTx.get<insertion_order>())) {
+        pending.emplace_back(root, false);
+        while (!pending.empty()) {
+            const CTransactionRef tx = pending.back().first;
+            const bool parents_queued = pending.back().second;
+            pending.pop_back();
+            if (parents_queued) {
+                ordered.push_back(tx);
+                continue;
+            }
+            if (!visited.insert(tx->GetHash()).second) continue;
+
+            // Revisit this transaction after its parents. Shared ancestors and
+            // parents referenced by several inputs are only traversed once.
+            pending.emplace_back(tx, true);
+            for (const CTxInput& input : tx->GetInputs()) {
+                if (input.IsMWEB()) {
+                    const auto parent = mweb_parents.find(input.ToMWEB());
+                    if (parent != mweb_parents.end()) pending.emplace_back(parent->second, false);
+                } else {
+                    const auto parent = disconnectpool.queuedTx.find(input.GetTxIn().prevout.hash);
+                    if (parent != disconnectpool.queuedTx.end()) pending.emplace_back(*parent, false);
+                }
+            }
+        }
+    }
+    return ordered;
+}
+
+static void UpdateMempoolForReorg(CTxMemPool& mempool, DisconnectedBlockTransactions& disconnectpool, bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, mempool.cs)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(mempool.cs);
+    std::vector<uint256> vHashUpdate;
+    // Reverse insertion order preserves block order for canonical transactions,
+    // but cached MWEB transactions (including full hybrids) need their parents
+    // restored first, regardless of kernel order.
+    for (const CTransactionRef& tx : GetDisconnectedTransactionsInDependencyOrder(disconnectpool)) {
         // ignore validation errors in resurrected transactions
         TxValidationState stateDummy;
-        if (!fAddToMempool || (*it)->IsCoinBase() || (*it)->IsHogEx() ||
-            !AcceptToMemoryPool(mempool, stateDummy, *it,
+        if (!fAddToMempool || tx->IsCoinBase() || tx->IsHogEx() ||
+            !AcceptToMemoryPool(mempool, stateDummy, tx,
                                 nullptr /* plTxnReplaced */, true /* bypass_limits */)) {
             // If the transaction doesn't make it in to the mempool, remove any
             // transactions that depend on it (which would now be orphans).
-            mempool.removeRecursive(**it, MemPoolRemovalReason::REORG);
-        } else if (mempool.exists((*it)->GetHash())) {
-            vHashUpdate.push_back((*it)->GetHash());
+            mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+        } else if (mempool.exists(tx->GetHash())) {
+            vHashUpdate.push_back(tx->GetHash());
         }
-        ++it;
     }
     disconnectpool.queuedTx.clear();
     // AcceptToMemoryPool/addUnchecked all assume that new mempool entries have
