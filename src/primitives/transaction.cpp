@@ -85,8 +85,45 @@ uint256 CTransaction::ComputeHash() const
 
 uint256 CTransaction::ComputeWitnessHash() const
 {
+    if (IsMWEBOnly()) {
+        // The txid of a pure MWEB transaction is the hash of its first kernel,
+        // which commits to neither inputs nor outputs, so another valid
+        // transaction (e.g. one with an extra zero-value input and rebalanced
+        // offsets) can share it. Commit the relay wtxid to the whole MWEB
+        // transaction so no other payload can share this wtxid and displace or
+        // censor the transaction in wtxid-keyed relay bookkeeping.
+        return uint256(mweb_tx.m_transaction->GetHash().vec());
+    }
+
+    if (HasMWEBTx()) {
+        // Commit to the attached relay-only MWEB payload so that no other
+        // payload (e.g. one with an extra MWEB input) can share this wtxid
+        // and displace or censor the transaction. Blocks never carry per-tx
+        // MWEB payloads, so in-block transactions - including the HogEx,
+        // whose marker shares the serialization flag - are unaffected; see
+        // GetBlockWitnessHash() for the in-block form of this hash.
+        return SerializeHash(*this, SER_GETHASH, 0);
+    }
+
     if (!HasWitness()) {
         return hash;
+    }
+
+    return SerializeHash(*this, SER_GETHASH, SERIALIZE_NO_MWEB);
+}
+
+uint256 CTransaction::GetBlockWitnessHash() const
+{
+    if (!HasMWEBTx()) {
+        return GetWitnessHash();
+    }
+
+    // The witness hash this transaction will have once its relay-only MWEB
+    // payload is stripped for block inclusion. Used to match mempool
+    // transactions against compact block short IDs. A pure MWEB transaction
+    // is never included in a block's transaction list; its txid stands in.
+    if (IsMWEBOnly() || !HasWitness()) {
+        return GetHash();
     }
 
     return SerializeHash(*this, SER_GETHASH, SERIALIZE_NO_MWEB);

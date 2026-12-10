@@ -35,6 +35,7 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
     assert(node.mempool);
     std::promise<void> promise;
     uint256 hashTx = tx->GetHash();
+    uint256 wtxid = tx->GetWitnessHash();
     bool callback_set = false;
 
     { // cs_main scope
@@ -45,7 +46,17 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
     for (const CTxOutput& o : tx->GetOutputs()) {
         if (view.HaveCoin(o.GetIndex())) return TransactionError::ALREADY_IN_CHAIN;
     }
-    if (!node.mempool->exists(hashTx)) {
+    if (const CTransactionRef mempool_tx = node.mempool->get(hashTx)) {
+        // There's already a transaction in the mempool with this txid. Don't
+        // try to submit this transaction to the mempool (since it'll be
+        // rejected as a TX_CONFLICT), but do attempt to reannounce the mempool
+        // transaction if relay=true.
+        //
+        // The mempool transaction may have the same or different witness or
+        // MWEB payload (and wtxid) as this transaction. Use the mempool's
+        // wtxid for reannouncement.
+        wtxid = mempool_tx->GetWitnessHash();
+    } else {
         // Transaction is not already in the mempool.
         TxValidationState state;
         if (max_tx_fee > 0) {
@@ -97,7 +108,7 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
         node.mempool->AddUnbroadcastTx(hashTx);
 
         LOCK(cs_main);
-        RelayTransaction(hashTx, tx->GetWitnessHash(), *node.connman);
+        RelayTransaction(hashTx, wtxid, *node.connman);
     }
 
     return TransactionError::OK;

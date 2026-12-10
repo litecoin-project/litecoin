@@ -982,7 +982,9 @@ static void AddToCompactExtraTransactions(const CTransactionRef& tx) EXCLUSIVE_L
         return;
     if (!vExtraTxnForCompact.size())
         vExtraTxnForCompact.resize(max_extra_txn);
-    vExtraTxnForCompact[vExtraTxnForCompactIt] = std::make_pair(tx->GetWitnessHash(), tx);
+    // Compact block short IDs are computed from in-block witness hashes, which
+    // exclude any attached MWEB payload.
+    vExtraTxnForCompact[vExtraTxnForCompactIt] = std::make_pair(tx->GetBlockWitnessHash(), tx);
     vExtraTxnForCompactIt = (vExtraTxnForCompactIt + 1) % max_extra_txn;
 }
 
@@ -1508,10 +1510,14 @@ bool static AlreadyHaveTx(const GenTxid& gtxid, const CTxMemPool& mempool) EXCLU
 }
 
 /**
- * Return true when a transaction's txid/wtxid can identify a different MWEB
- * relay payload. MWEB data and the HogEx marker are excluded from both hashes.
- * A pegin with its required MWEB body stripped must also be classified here,
- * even though HasMWEBTx() is false for that invalid relay variant.
+ * Return true when one of a transaction's identifiers (txid or wtxid) can
+ * identify a different MWEB relay payload. The wtxid of a transaction with an
+ * attached MWEB payload commits to that payload, but its txid does not (for a
+ * pure MWEB transaction it is the hash of the first kernel), and the HogEx
+ * marker is excluded from both hashes. A pegin with its required MWEB body
+ * stripped must also be classified here, even though HasMWEBTx() is false for
+ * that invalid relay variant: its identifiers match the valid pegin's txid
+ * and in-block witness hash.
  */
 bool static HasUncommittedMWEBPayload(const CTransaction& tx)
 {
@@ -3402,7 +3408,16 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         }
 
         m_txrequest.ReceivedResponse(pfrom.GetId(), txid);
-        if (tx.HasWitness()) m_txrequest.ReceivedResponse(pfrom.GetId(), wtxid);
+        if (wtxid != txid) m_txrequest.ReceivedResponse(pfrom.GetId(), wtxid);
+        if (tx.HasMWEBTx()) {
+            // The relay wtxid commits to the attached MWEB payload, but peers
+            // that strip or alter the payload (or that compute wtxids without
+            // it) announce under the in-block witness hash. Treat this
+            // transaction as the response to such a request too, so a wrong
+            // payload cannot stall other announcements of that hash until the
+            // request timeout.
+            m_txrequest.ReceivedResponse(pfrom.GetId(), tx.GetBlockWitnessHash());
+        }
 
         // We do the AlreadyHaveTx() check using wtxid, rather than txid - in the
         // absence of witness malleation, this is strictly better, because the
