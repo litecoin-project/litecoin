@@ -289,10 +289,14 @@ void CoinsViewCache::WriteBatch(const std::unique_ptr<mw::DBBatch>&, const Coins
 
 void CoinsViewCache::Flush(const std::unique_ptr<mw::DBBatch>& pBatch)
 {
-    if (GetBestHeader() == nullptr) {
+    // A null best header usually means MWEB has never activated, in which case there's
+    // nothing to flush. But it also occurs after rewinding the first MWEB block: the
+    // base still has a header and/or updates are pending, and skipping the flush then
+    // would leave the base (and ultimately disk) holding the pre-rewind MWEB state.
+    if (GetBestHeader() == nullptr && m_pBase->GetBestHeader() == nullptr && m_pUpdates->GetActions().empty()) {
         return;
     }
-    
+
     m_pBase->WriteBatch(pBatch, *m_pUpdates, GetBestHeader());
 
     MMRInfo mmr_info;

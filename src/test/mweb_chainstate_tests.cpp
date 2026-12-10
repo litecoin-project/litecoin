@@ -60,4 +60,49 @@ BOOST_AUTO_TEST_CASE(mweb_cache_counts_towards_coins_cache_usage)
     BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(tx)) != nullptr);
 }
 
+// Undoing the first MWEB block leaves a null best header. That state must still reach the database,
+// or the next first MWEB block is applied on top of the stale one.
+BOOST_AUTO_TEST_CASE(rewinding_first_mweb_block_is_flushed)
+{
+    const test::Tx first_tx = test::Tx::CreatePegIn(5'000'000);
+    mw::BlockUndo::CPtr undo;
+    {
+        CCoinsViewCache cache(m_db.get());
+        undo = cache.GetMWEBCacheView()->ApplyBlock(m_miner.MineBlock(1, {first_tx}).GetBlock(), false);
+        cache.SetBestBlock(InsecureRand256());
+        BOOST_REQUIRE(cache.Flush());
+    }
+    BOOST_REQUIRE(m_mweb_base->GetBestHeader() != nullptr);
+    BOOST_REQUIRE(m_mweb_base->GetUTXO(OutputID(first_tx)) != nullptr);
+    BOOST_REQUIRE_EQUAL(m_mweb_base->GetOutputPMMR()->GetNumLeaves(), 1U);
+
+    {
+        CCoinsViewCache cache(m_db.get());
+        CCoinsViewCache disconnect_view(&cache);
+        disconnect_view.GetMWEBCacheView()->UndoBlock(undo);
+        BOOST_REQUIRE(disconnect_view.GetMWEBCacheView()->GetBestHeader() == nullptr);
+        disconnect_view.SetBestBlock(InsecureRand256());
+        BOOST_REQUIRE(disconnect_view.Flush());
+        BOOST_CHECK(cache.GetMWEBCacheView()->GetBestHeader() == nullptr);
+        BOOST_CHECK(cache.GetMWEBCacheView()->GetUTXO(OutputID(first_tx)) == nullptr);
+        BOOST_REQUIRE(cache.Flush());
+    }
+    BOOST_CHECK(m_mweb_base->GetBestHeader() == nullptr);
+    BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(first_tx)) == nullptr);
+    BOOST_CHECK_EQUAL(m_mweb_base->GetOutputPMMR()->GetNumLeaves(), 0U);
+
+    // A competing first MWEB block connects on the rewound state.
+    m_miner.Rewind(0);
+    const test::Tx competing_tx = test::Tx::CreatePegIn(3'000'000);
+    {
+        CCoinsViewCache cache(m_db.get());
+        cache.GetMWEBCacheView()->ApplyBlock(m_miner.MineBlock(1, {competing_tx}).GetBlock(), false);
+        cache.SetBestBlock(InsecureRand256());
+        BOOST_REQUIRE(cache.Flush());
+    }
+    BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(competing_tx)) != nullptr);
+    BOOST_CHECK(m_mweb_base->GetUTXO(OutputID(first_tx)) == nullptr);
+    BOOST_CHECK_EQUAL(m_mweb_base->GetOutputPMMR()->GetNumLeaves(), 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

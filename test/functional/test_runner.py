@@ -251,6 +251,7 @@ BASE_SCRIPTS = [
     'mweb_mempool.py',
     'mweb_mining.py',
     'mweb_reorg.py',
+    'mweb_rewind_activation.py',
     'mweb_dbcrash.py',
     'mweb_duplicate_pegin.py',
     'mweb_p2p.py',
