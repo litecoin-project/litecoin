@@ -181,6 +181,16 @@ namespace {
 
     /** Dirty block file entries. */
     std::set<int> setDirtyFileInfo;
+
+    /** Extents of discarded block data (e.g. mutated MWEB bodies) that were
+     * not the last write of their file, keyed by block hash so a replacement
+     * body for the same block can overwrite them. Entries are in-memory only
+     * and bounded; each one is (position of the magic bytes, full extent
+     * size including the 8-byte magic and length prefix). */
+    std::map<uint256, std::pair<FlatFilePos, unsigned int>> mapDiscardedExtents GUARDED_BY(cs_LastBlockFile);
+
+    /** Bound on remembered discarded extents; each entry is a few dozen bytes. */
+    constexpr size_t MAX_DISCARDED_EXTENTS{1000};
 } // anon namespace
 
 CBlockIndex* LookupBlockIndex(const uint256& hash)
@@ -2811,7 +2821,8 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
                 if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
                     // The same block hash may be valid with different
                     // non-committed data, so do not retain these bytes.
-                    EraseBlockData(pindexNew, /*preserve_tx_metadata=*/true);
+                    EraseBlockData(pindexNew, /*preserve_tx_metadata=*/true,
+                                   GetSerializeSize(blockConnecting, CLIENT_VERSION));
                 }
             }
             return error("%s: ConnectBlock %s failed, %s", __func__, pindexNew->GetBlockHash().ToString(), state.ToString());
@@ -3994,8 +4005,40 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
 static FlatFilePos SaveBlockToDisk(const CBlock& block, int nHeight, const CChainParams& chainparams, const FlatFilePos* dbp) {
     unsigned int nBlockSize = ::GetSerializeSize(block, CLIENT_VERSION);
     FlatFilePos blockPos;
-    if (dbp != nullptr)
+    if (dbp == nullptr) {
+        // If an earlier body for this block was stored and discarded (e.g. a
+        // mutated MWEB body), overwrite it instead of growing the file.
+        FlatFilePos reuse_pos;
+        {
+            LOCK(cs_LastBlockFile);
+            const auto extent = mapDiscardedExtents.find(block.GetHash());
+            if (extent != mapDiscardedExtents.end()) {
+                if (nBlockSize + 8 <= extent->second.second) {
+                    reuse_pos = extent->second.first;
+                }
+                mapDiscardedExtents.erase(extent);
+            }
+        }
+        if (!reuse_pos.IsNull()) {
+            blockPos = reuse_pos;
+            if (!WriteBlockToDisk(block, blockPos, chainparams.MessageStart())) {
+                AbortNode("Failed to write block");
+                return FlatFilePos();
+            }
+            // The file may already be finalized, in which case the ordinary
+            // last-file flushing no longer covers it: commit the write now so
+            // the index never points at unwritten data after a crash.
+            if (!BlockFileSeq().Flush(FlatFilePos(blockPos.nFile, blockPos.nPos + nBlockSize))) {
+                AbortNode("Flushing block file to disk failed. This is likely the result of an I/O error.");
+                return FlatFilePos();
+            }
+            WITH_LOCK(cs_LastBlockFile, setDirtyFileInfo.insert(blockPos.nFile));
+            LogPrint(BCLog::VALIDATION, "Reused discarded block space in blk%05u.dat for %s\n", blockPos.nFile, block.GetHash().ToString());
+            return blockPos;
+        }
+    } else {
         blockPos = *dbp;
+    }
     if (!FindBlockPos(blockPos, nBlockSize+8, nHeight, block.GetBlockTime(), dbp != nullptr)) {
         error("%s: FindBlockPos failed", __func__);
         return FlatFilePos();
@@ -4200,6 +4243,15 @@ void BlockManager::PruneOneBlockFile(const int fileNumber)
                     m_blocks_unlinked.erase(_it);
                 }
             }
+        }
+    }
+
+    // Discarded extents in a pruned file must not be written into again.
+    for (auto it = mapDiscardedExtents.begin(); it != mapDiscardedExtents.end();) {
+        if (it->second.first.nFile == fileNumber) {
+            it = mapDiscardedExtents.erase(it);
+        } else {
+            ++it;
         }
     }
 
@@ -4722,11 +4774,72 @@ bool CChainState::ReplayBlocks(const CChainParams& params)
     return true;
 }
 
+/** Hand back the disk space of a stored block whose bytes were discarded
+ * (e.g. a mutated MWEB body rejected while connecting). When the block is
+ * the last data written to its file, the next stored block overwrites the
+ * discarded bytes instead of appending after them. Otherwise - typical
+ * while syncing, where later blocks were stored before an earlier one
+ * failed to connect - the extent is remembered so that a replacement body
+ * for the same block hash overwrites it. Either way, repeated same-hash
+ * variants reuse one slot instead of growing the block files. */
+static void ReleaseDiscardedBlockSpace(const uint256& block_hash, const FlatFilePos& data_pos, unsigned int block_size)
+{
+    LOCK(cs_LastBlockFile);
+    if (data_pos.IsNull() || data_pos.nFile < 0 || vinfoBlockFile.size() <= (size_t)data_pos.nFile || data_pos.nPos < 8) {
+        return;
+    }
+    // The stored block occupies [nPos - 8, nPos + block_size): eight bytes of
+    // network magic and length prefix, then the serialized block.
+    const FlatFilePos extent_pos{data_pos.nFile, data_pos.nPos - 8};
+    const unsigned int extent_size{block_size + 8};
+
+    // The caller's size comes from the block object that failed to connect,
+    // which is normally the stored one. AcceptBlock does not store a block
+    // whose data it already has, though, so a same-hash block handed straight
+    // to ConnectTip (e.g. submitblock racing a peer) can differ from the
+    // stored bytes in its non-committed data. Releasing the wrong extent
+    // could overwrite a neighbouring block, so only trust a size that matches
+    // the stored length prefix.
+    {
+        CAutoFile filein(OpenBlockFile(extent_pos, true), SER_DISK, CLIENT_VERSION);
+        if (filein.IsNull()) return;
+        try {
+            CMessageHeader::MessageStartChars stored_magic;
+            unsigned int stored_size;
+            filein >> stored_magic >> stored_size;
+            if (stored_size != block_size) return;
+        } catch (const std::exception&) {
+            return;
+        }
+    }
+
+    CBlockFileInfo& file_info = vinfoBlockFile[data_pos.nFile];
+    if (file_info.nSize == data_pos.nPos + block_size) {
+        // The last write of its file: new blocks are appended at nSize, so
+        // rolling it back lets the next block overwrite the discarded bytes.
+        file_info.nSize = extent_pos.nPos;
+        setDirtyFileInfo.insert(data_pos.nFile);
+        mapDiscardedExtents.erase(block_hash);
+        LogPrint(BCLog::VALIDATION, "Released %u bytes of discarded block data at the end of blk%05u.dat\n", extent_size, data_pos.nFile);
+        return;
+    }
+    // Blocks stored later already follow it, so it cannot be appended into.
+    // Remember the extent so a replacement body for this block overwrites it.
+    if (mapDiscardedExtents.size() < MAX_DISCARDED_EXTENTS || mapDiscardedExtents.count(block_hash) > 0) {
+        mapDiscardedExtents[block_hash] = {extent_pos, extent_size};
+        LogPrint(BCLog::VALIDATION, "Remembering %u bytes of discarded block data inside blk%05u.dat for reuse\n", extent_size, data_pos.nFile);
+    }
+}
+
 //! Discard stored block data, optionally retaining validated transaction metadata.
-void CChainState::EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata)
+void CChainState::EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata, unsigned int block_size)
 {
     AssertLockHeld(cs_main);
     assert(!m_chain.Contains(index)); // Make sure this block isn't active
+
+    if (block_size > 0 && (index->nStatus & BLOCK_HAVE_DATA)) {
+        ReleaseDiscardedBlockSpace(index->GetBlockHash(), FlatFilePos(index->nFile, index->nDataPos), block_size);
+    }
 
     if (preserve_tx_metadata) {
         // Keep descendants linked without walking the entire block index. The
@@ -4884,6 +4997,7 @@ void UnloadBlockIndex(CTxMemPool* mempool, ChainstateManager& chainman)
     pindexBestHeader = nullptr;
     if (mempool) mempool->clear();
     vinfoBlockFile.clear();
+    WITH_LOCK(cs_LastBlockFile, mapDiscardedExtents.clear());
     nLastBlockFile = 0;
     setDirtyBlockIndex.clear();
     setDirtyFileInfo.clear();

@@ -744,7 +744,10 @@ private:
     bool RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs, const CChainParams& params) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     //! Mark a block as not having block data.
-    void EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Discard a block's stored data, e.g. a mutated MWEB body. When the
+     * caller knows the serialized size of the stored block, passing it lets
+     * the block file space be handed back for the next block to overwrite. */
+    void EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata = false, unsigned int block_size = 0) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     friend ChainstateManager;
 };
