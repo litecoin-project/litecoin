@@ -4133,6 +4133,22 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
         const uint256 hash(pblock->GetHash());
         {
             LOCK(cs_main);
+            const CBlockIndex* prev_block = LookupBlockIndex(pblock->hashPrevBlock);
+
+            // Check for possible mutations of the block's uncommitted bytes
+            // before this peer is recorded as the block's source: a mutated
+            // copy of a block an honest peer delivered earlier must be
+            // attributed to the peer who sent the mutated copy, not to
+            // whichever peer mapBlockSource still records for the hash.
+            // This can only be done when the parent is known, so the
+            // deployment status of the commitments can be determined.
+            if (prev_block && IsBlockMutated(*pblock, m_chainparams.GetConsensus(), prev_block)) {
+                LogPrint(BCLog::NET, "Received mutated block from peer=%d\n", pfrom.GetId());
+                MarkBlockAsReceived(hash, pfrom.GetId());
+                Misbehaving(pfrom.GetId(), 100, "mutated block");
+                return;
+            }
+
             // Also always process if we requested the block explicitly, as we may
             // need it even though it is not a candidate for a new best tip.
             forceProcessing |= MarkBlockAsReceived(hash, pfrom.GetId());
