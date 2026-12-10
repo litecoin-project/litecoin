@@ -1073,9 +1073,19 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const boost::
             }
         }
 
-        mweb_wallet->RewindOutputs(tx);
+        const bool fExisted = mapWallet.count(hash) != 0;
 
-        bool fExisted = mapWallet.count(hash) != 0;
+        // MWEB: We must rewind outputs before checking if the transaction is ours, since those checks depend on the mw::Coins that are rewound.
+        // Only do so the first time the transaction is seen: rewinding trial-scans
+        // every unknown output against the wallet's keychain, so repeating it on
+        // each re-sync (mempool update, block connect/disconnect, rescan) would let
+        // a sender who pads a transaction to the wallet with decoy outputs buy that
+        // scan over and over. A known transaction had its outputs rewound when it
+        // was added, block outputs are scanned once per block when the block is
+        // connected, and UpgradeCoins retries every stored transaction when the
+        // keychain is loaded.
+        if (!fExisted) mweb_wallet->RewindOutputs(tx);
+
         if (fExisted && !fUpdate) return false;
         if (fExisted || IsMine(tx, mweb_wtx_info) || IsFromMe(tx, mweb_wtx_info))
         {
