@@ -7,9 +7,9 @@
 
 #include <tinyformat.h>
 
+#include <algorithm>
 #include <limits>
 
-namespace {
 CAmount GetMWEBFeeForWeight(uint64_t mweb_weight)
 {
     assert(mweb_weight <= uint64_t(std::numeric_limits<int64_t>::max()));
@@ -19,26 +19,35 @@ CAmount GetMWEBFeeForWeight(uint64_t mweb_weight)
 
     return CAmount(mweb_weight) * BASE_MWEB_FEE;
 }
-} // namespace
 
+// MWEB weight is equivalent to MWEB_WEIGHT_TO_VBYTES virtual bytes per weight
+// unit for fee-rate purposes. Saturates instead of overflowing.
+static int64_t SizeWithMWEBEquivalentVBytes(int64_t size, uint64_t mweb_weight)
+{
+    const uint64_t max_size = uint64_t(std::numeric_limits<int64_t>::max());
+    if (mweb_weight > (max_size - uint64_t(size)) / MWEB_WEIGHT_TO_VBYTES) {
+        return std::numeric_limits<int64_t>::max();
+    }
+
+    return size + int64_t(mweb_weight * MWEB_WEIGHT_TO_VBYTES);
+}
+
+// Rate fees over vsize plus the MWEB weight's virtual-byte equivalent so that
+// zero-vsize MWEB-only packages have a meaningful fee rate. In particular the
+// rolling mempool minimum fee, which is bumped to the fee rate of evicted
+// packages, must rise when fee-paying transactions are evicted by MWEB-only
+// transactions, or size limiting could never price them out.
 CFeeRate::CFeeRate(const CAmount& nFeePaid, size_t nBytes_, uint64_t mweb_weight)
     : m_nFeePaid(nFeePaid), m_nBytes(nBytes_), m_weight(mweb_weight)
 {
     assert(nBytes_ <= uint64_t(std::numeric_limits<int64_t>::max()));
     assert(mweb_weight <= uint64_t(std::numeric_limits<int64_t>::max()));
 
-    const CAmount mweb_fee = GetMWEBFeeForWeight(mweb_weight);
-    if (mweb_fee > 0 && nFeePaid < mweb_fee) {
+    const int64_t nSize = SizeWithMWEBEquivalentVBytes(int64_t(nBytes_), mweb_weight);
+    if (nSize > 0)
+        nSatoshisPerK = nFeePaid * 1000 / nSize;
+    else
         nSatoshisPerK = 0;
-    } else {
-        CAmount ltc_fee = (nFeePaid - mweb_fee);
-
-        int64_t nSize = int64_t(nBytes_);
-        if (nSize > 0)
-            nSatoshisPerK = ltc_fee * 1000 / nSize;
-        else
-            nSatoshisPerK = 0;
-    }
 }
 
 CAmount CFeeRate::GetFee(size_t nBytes_) const
@@ -73,6 +82,16 @@ CAmount CFeeRate::GetTotalFee(size_t nBytes, uint64_t mweb_weight) const
     }
 
     return byte_fee + mweb_fee;
+}
+
+CAmount GetMWEBAdmissionFee(const CFeeRate& min_fee_rate, uint64_t mweb_weight)
+{
+    const CAmount flat_fee = GetMWEBFeeForWeight(mweb_weight);
+    constexpr uint64_t max_scalable_weight{std::numeric_limits<uint32_t>::max() / MWEB_WEIGHT_TO_VBYTES};
+    const CAmount scaled_fee = mweb_weight > max_scalable_weight
+        ? std::numeric_limits<CAmount>::max()
+        : min_fee_rate.GetFee(size_t(mweb_weight) * MWEB_WEIGHT_TO_VBYTES);
+    return std::max(flat_fee, scaled_fee);
 }
 
 bool CFeeRate::MeetsFeePerK(const CAmount& min_fee_per_k) const

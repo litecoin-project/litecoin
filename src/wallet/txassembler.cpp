@@ -162,11 +162,15 @@ void TxAssembler::CreateTransaction_Locked(
 
         // Calculate transaction size and the total necessary fee amount (includes LTC and MWEB fees)
         new_tx.bytes = CalculateMaximumTxSize(new_tx);
-        new_tx.fee_needed = new_tx.coin_selection_params.m_effective_feerate.GetTotalFee(new_tx.bytes, new_tx.mweb_weight);
+        // Canonical and pegout bytes are charged at the target fee rate; MWEB
+        // weight owes its admission fee (flat, or the mempool minimum fee rate
+        // charge when that minimum has risen).
+        const CAmount mweb_weight_fee = GetMWEBFee(m_wallet, new_tx.mweb_weight);
+        new_tx.fee_needed = new_tx.coin_selection_params.m_effective_feerate.GetFee(new_tx.bytes) + mweb_weight_fee;
 
         // Calculate the portion of the fee that should be paid on the MWEB side (using kernel fees)
         size_t pegout_bytes = MWEB::CalcPegOutBytes(new_tx.mweb_type, new_tx.recipients);
-        new_tx.mweb_fee = new_tx.coin_selection_params.m_effective_feerate.GetTotalFee(pegout_bytes, new_tx.mweb_weight);
+        new_tx.mweb_fee = new_tx.coin_selection_params.m_effective_feerate.GetFee(pegout_bytes) + mweb_weight_fee;
 
         if (new_tx.total_fee < new_tx.fee_needed && !pick_new_inputs) {
             // This shouldn't happen, we should have had enough excess
@@ -544,7 +548,7 @@ void TxAssembler::ReduceFee(InProcessTx& new_tx) const
     if (new_tx.change_position == -1 && new_tx.subtract_fee_from_amount == 0 && !new_tx.change_on_mweb && !new_tx.change_addr.IsMWEB()) {
         unsigned int output_buffer = 2; // Add 2 as a buffer in case increasing # of outputs changes compact size
         unsigned int tx_size_with_change = new_tx.change_on_mweb ? new_tx.bytes : new_tx.bytes + new_tx.coin_selection_params.change_output_size + output_buffer;
-        CAmount fee_needed_with_change = new_tx.coin_selection_params.m_effective_feerate.GetTotalFee(tx_size_with_change, new_tx.mweb_weight);
+        CAmount fee_needed_with_change = new_tx.coin_selection_params.m_effective_feerate.GetFee(tx_size_with_change) + GetMWEBFee(m_wallet, new_tx.mweb_weight);
 
         CTxOut change_prototype_txout(0, new_tx.change_addr.GetScript());
         CAmount minimum_value_for_change = GetDustThreshold(change_prototype_txout, new_tx.coin_selection_params.m_discard_feerate);

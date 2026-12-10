@@ -63,6 +63,7 @@
 // Each witness stack item costs at least one weight unit, so the deserialization
 // bound must not be able to reject a transaction that could appear in a valid block.
 static_assert(MAX_WITNESS_ITEMS_PER_TX >= MAX_BLOCK_WEIGHT, "MAX_WITNESS_ITEMS_PER_TX must cover every valid block");
+static_assert(MWEB_WEIGHT_TO_VBYTES == BASE_MWEB_FEE * 1000 / DEFAULT_MIN_RELAY_TX_FEE, "MWEB weight must owe exactly the flat MWEB fee at the default minimum relay fee rate");
 
 /**
  * An extra transaction can be added to a package, as long as it only has one
@@ -531,15 +532,20 @@ private:
     bool Finalize(ATMPArgs& args, Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
     // Compare a package's feerate against minimum allowed.
+    // MWEB weight is charged via GetMWEBAdmissionFee so a raised minimum fee
+    // rate applies to it too: with only the flat MWEB fee, zero-vsize
+    // MWEB-only transactions would never owe a rising mempool minimum.
     bool CheckFeeRate(size_t package_size, uint64_t mweb_weight, CAmount package_fee, TxValidationState& state)
     {
-        CAmount mempoolRejectFee = m_pool.GetMinFee(gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000).GetTotalFee(package_size, mweb_weight);
+        const CFeeRate mempool_min_feerate = m_pool.GetMinFee(gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000);
+        CAmount mempoolRejectFee = mempool_min_feerate.GetFee(package_size) + GetMWEBAdmissionFee(mempool_min_feerate, mweb_weight);
         if (mempoolRejectFee > 0 && package_fee < mempoolRejectFee) {
             return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "mempool min fee not met", strprintf("%d < %d", package_fee, mempoolRejectFee));
         }
 
-        if (package_fee < ::minRelayTxFee.GetTotalFee(package_size, mweb_weight)) {
-            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met", strprintf("%d < %d", package_fee, ::minRelayTxFee.GetTotalFee(package_size, mweb_weight)));
+        const CAmount min_relay_fee = ::minRelayTxFee.GetFee(package_size) + GetMWEBAdmissionFee(::minRelayTxFee, mweb_weight);
+        if (package_fee < min_relay_fee) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met", strprintf("%d < %d", package_fee, min_relay_fee));
         }
         return true;
     }

@@ -14,6 +14,15 @@ class CWallet;
 struct FeeCalculation;
 
 /**
+ * Return the fee required for the given MWEB weight: the flat required MWEB
+ * fee, raised to the node's current mempool minimum fee rate charge when that
+ * minimum has risen, so transactions can still enter a mempool pricing out
+ * MWEB weight. The wallet's confirmation-target fee rate is deliberately not
+ * applied to MWEB weight, which buys no priority beyond admission.
+ */
+CAmount GetMWEBFee(const CWallet& wallet, uint64_t mweb_weight);
+
+/**
  * Return the minimum required absolute fee for this size
  * based on the required fee rate
  */

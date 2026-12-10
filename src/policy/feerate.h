@@ -25,6 +25,28 @@ enum class FeeEstimateMode {
 
 /** Fee in litoshis required per unit of MWEB weight. */
 static constexpr CAmount BASE_MWEB_FEE = 100;
+/** Virtual bytes one unit of MWEB weight is equivalent to for fee-rate
+ * purposes. Chosen so that at the default minimum relay fee rate the
+ * rate-scaled charge for MWEB weight equals the flat BASE_MWEB_FEE,
+ * i.e. BASE_MWEB_FEE * 1000 / DEFAULT_MIN_RELAY_TX_FEE. Pricing MWEB weight
+ * as virtual bytes keeps zero-vsize MWEB-only transactions from outranking
+ * every fee-paying transaction in mempool eviction (see the mempool fee-rate
+ * comparators) and from bypassing a raised mempool minimum fee (see
+ * GetMWEBAdmissionFee). */
+static constexpr unsigned int MWEB_WEIGHT_TO_VBYTES = 100;
+
+/** The flat BASE_MWEB_FEE owed for a given MWEB weight. */
+CAmount GetMWEBFeeForWeight(uint64_t mweb_weight);
+
+class CFeeRate;
+
+/**
+ * The fee a mempool whose minimum fee rate is min_fee_rate charges for MWEB
+ * weight: the flat fee at and below the default minimum relay fee rate, and
+ * the rate applied to the weight's virtual-byte equivalent above it. Without
+ * this, zero-vsize MWEB-only transactions would never owe a raised minimum.
+ */
+CAmount GetMWEBAdmissionFee(const CFeeRate& min_fee_rate, uint64_t mweb_weight);
 
 /**
  * Fee rate in satoshis per kilobyte: CAmount / kB
@@ -58,6 +80,8 @@ public:
     CFeeRate(const CAmount& nFeePaid, size_t nBytes_, uint64_t mweb_weight);
     /**
      * Return the fee in satoshis for the given size in bytes.
+     * MWEB weight is not charged here: use GetTotalFee for the flat MWEB fee
+     * or GetMWEBAdmissionFee for the charge a mempool minimum applies to it.
      */
     CAmount GetFee(size_t nBytes_) const;
     /**

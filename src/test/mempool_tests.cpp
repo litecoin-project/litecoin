@@ -936,6 +936,44 @@ BOOST_AUTO_TEST_CASE(MempoolAncestorScoreMWEBFeeTest)
     }
 }
 
+// MWEB weight must count as virtual size when ranking entries for eviction and
+// relay: a zero-vsize MWEB-only transaction paying only its flat MWEB fee is
+// evicted before a transaction whose fee rate over (vsize + MWEB weight) is
+// higher, and the rolling minimum fee its eviction raises then applies to MWEB
+// weight too, so the evicted transaction cannot simply be resubmitted.
+BOOST_AUTO_TEST_CASE(MempoolSizeTrimmingPricesMWEBWeight)
+{
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+
+    const CTransactionRef cheap = MWEBTransferTestTx();
+    const uint64_t cheap_weight = cheap->mweb_tx.GetMWEBWeight();
+    const CAmount flat_fee = CFeeRate{0}.GetTotalFee(0, cheap_weight);
+    pool.addUnchecked(entry.Fee(flat_fee).SigOpsCost(0).FromTx(cheap));
+    BOOST_REQUIRE_EQUAL(pool.mapTx.find(cheap->GetHash())->GetTxSize(), 0U);
+
+    // Pays 10x the default minimum relay fee rate.
+    const CTransactionRef high_fee = CanonicalTestTx(1 * COIN);
+    pool.addUnchecked(entry.Fee(CFeeRate{10000}.GetFee(GetVirtualTransactionSize(*high_fee))).SigOpsCost(4).FromTx(high_fee));
+
+    // The zero-vsize entry is the lowest scoring entry for eviction and relay.
+    BOOST_CHECK(pool.mapTx.get<descendant_score>().begin()->GetTx().GetHash() == cheap->GetHash());
+    BOOST_CHECK(CompareTxMemPoolEntryByScore()(*pool.mapTx.find(high_fee->GetHash()), *pool.mapTx.find(cheap->GetHash())));
+    BOOST_CHECK(pool.CompareDepthAndScore(high_fee->GetHash(), cheap->GetHash()));
+
+    pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
+    BOOST_CHECK(!pool.exists(cheap->GetHash()));
+    BOOST_CHECK(pool.exists(high_fee->GetHash()));
+
+    // Its eviction raises the rolling minimum, and that minimum is now owed on
+    // MWEB weight: the evicted transaction's flat fee no longer gets it in.
+    const CFeeRate min_fee = pool.GetMinFee(1);
+    BOOST_CHECK(min_fee > CFeeRate{DEFAULT_MIN_RELAY_TX_FEE});
+    BOOST_CHECK_GT(GetMWEBAdmissionFee(min_fee, cheap_weight), flat_fee);
+    BOOST_CHECK_EQUAL(GetMWEBAdmissionFee(CFeeRate{DEFAULT_MIN_RELAY_TX_FEE}, cheap_weight), flat_fee);
+}
+
 // Extreme negative prioritisation stays below ordinary candidates even after
 // subtracting MWEB charges.
 BOOST_AUTO_TEST_CASE(MempoolAncestorScoreExtremeNegativePriority)
