@@ -23,6 +23,9 @@ class TestP2PConn(P2PInterface):
     def __init__(self, cmpct_version):
         super().__init__()
         self.last_sendcmpct = []
+        # Whether the node last asked us to announce blocks with compact
+        # blocks, i.e. whether it treats us as a high-bandwidth peer.
+        self.high_bandwidth = False
         self.block_announced = False
         # Store the hashes of blocks we've seen announced.
         # This is for synchronizing the p2p message traffic,
@@ -32,6 +35,7 @@ class TestP2PConn(P2PInterface):
 
     def on_sendcmpct(self, message):
         self.last_sendcmpct.append(message)
+        self.high_bandwidth = message.announce
 
     def on_cmpctblock(self, message):
         self.block_announced = True
@@ -60,6 +64,10 @@ class TestP2PConn(P2PInterface):
             self.last_message.pop("inv", None)
             self.last_message.pop("headers", None)
             self.last_message.pop("cmpctblock", None)
+
+    def clear_getblocktxn(self):
+        with p2p_lock:
+            self.last_message.pop("getblocktxn", None)
 
     def get_headers(self, locator, hashstop):
         msg = msg_getheaders()
@@ -769,6 +777,88 @@ class CompactBlocksTest(BitcoinTestFramework):
         stalling_peer.send_and_ping(msg)
         assert_equal(int(node.getbestblockhash(), 16), block.sha256)
 
+        self.utxos.append([block.vtx[-1].sha256, 0, block.vtx[-1].vout[0].nValue])
+
+    # A peer that announces a block first and then withholds its transactions
+    # must not stall the download: the block is requested in parallel from
+    # high-bandwidth peers. Two request slots are open to inbound peers, the
+    # third is reserved for an outbound peer, and the first valid completion
+    # is accepted.
+    def test_compactblock_reconstruction_parallel(self, stalling_peer, delivery_peer, inbound_peer, outbound_peer):
+        node = self.nodes[0]
+        version = 3
+        assert len(self.utxos)
+
+        for peer in [stalling_peer, delivery_peer, inbound_peer, outbound_peer]:
+            peer.clear_getblocktxn()
+
+        def announce_cmpct_block(peer, txn_count):
+            utxo = self.utxos.pop(0)
+            block = self.build_block_with_transactions(node, utxo, txn_count)
+
+            cmpct_block = HeaderAndShortIDs()
+            cmpct_block.initialize_from_block(block, version=version)
+            peer.send_and_ping(msg_cmpctblock(cmpct_block.to_p2p(), version))
+            with p2p_lock:
+                assert "getblocktxn" in peer.last_message
+            return block, cmpct_block
+
+        def deliver_blocktxn(peer, block):
+            msg = msg_blocktxn()
+            msg.block_transactions.blockhash = block.sha256
+            msg.block_transactions.transactions = block.vtx[1:]
+            peer.send_and_ping(msg)
+
+        # Select three high-bandwidth peers. The remaining peer makes the
+        # initial request and simulates a peer that withholds BLOCKTXN.
+        for name, peer in [("delivery", delivery_peer), ("inbound", inbound_peer), ("outbound", outbound_peer)]:
+            self.log.info("Setting {} as high-bandwidth peer".format(name))
+            block, _ = announce_cmpct_block(peer, 1)
+            deliver_blocktxn(peer, block)
+            assert_equal(int(node.getbestblockhash(), 16), block.sha256)
+            self.utxos.append([block.vtx[-1].sha256, 0, block.vtx[-1].vout[0].nValue])
+            peer.clear_getblocktxn()
+
+        for num_missing in [1, 5, 20]:
+            # The node keeps three high-bandwidth peers: the last three that
+            # were first to deliver a block.
+            for peer in [stalling_peer, delivery_peer, inbound_peer, outbound_peer]:
+                peer.sync_with_ping()
+            with p2p_lock:
+                assert_equal([peer.high_bandwidth for peer in [stalling_peer, delivery_peer, inbound_peer, outbound_peer]], [False, True, True, True])
+
+            block, cmpct_block = announce_cmpct_block(stalling_peer, num_missing)
+
+            # The first inbound high-bandwidth peer gets a parallel request
+            delivery_peer.send_and_ping(msg_cmpctblock(cmpct_block.to_p2p(), version))
+            with p2p_lock:
+                assert "getblocktxn" in delivery_peer.last_message
+            assert int(node.getbestblockhash(), 16) != block.sha256
+
+            # The last slot is reserved for an outbound peer
+            inbound_peer.send_and_ping(msg_cmpctblock(cmpct_block.to_p2p(), version))
+            with p2p_lock:
+                assert "getblocktxn" not in inbound_peer.last_message
+            assert int(node.getbestblockhash(), 16) != block.sha256
+
+            outbound_peer.send_and_ping(msg_cmpctblock(cmpct_block.to_p2p(), version))
+            with p2p_lock:
+                assert "getblocktxn" in outbound_peer.last_message
+            assert int(node.getbestblockhash(), 16) != block.sha256
+
+            # The second request completes first and must clear all losing requests.
+            deliver_blocktxn(delivery_peer, block)
+            assert_equal(int(node.getbestblockhash(), 16), block.sha256)
+            assert all(peer["inflight"] == [] for peer in node.getpeerinfo())
+
+            # A late response from the original stalling peer is ignored safely.
+            deliver_blocktxn(stalling_peer, block)
+            assert_equal(int(node.getbestblockhash(), 16), block.sha256)
+            self.utxos.append([block.vtx[-1].sha256, 0, block.vtx[-1].vout[0].nValue])
+
+            for peer in [stalling_peer, delivery_peer, inbound_peer, outbound_peer]:
+                peer.clear_getblocktxn()
+
     def run_test(self):
         # Get the nodes out of IBD
         self.nodes[0].generate(1)
@@ -810,6 +900,18 @@ class CompactBlocksTest(BitcoinTestFramework):
 
         self.log.info("Testing reconstructing compact blocks from all peers...")
         self.test_compactblock_reconstruction_multiple_peers(self.segwit_node, self.additional_segwit_node)
+
+        self.log.info("Testing parallel compact-block reconstruction...")
+        self.onemore_inbound_node = self.nodes[0].add_p2p_connection(TestP2PConn(cmpct_version=3))
+        self.outbound_node = self.nodes[0].add_outbound_p2p_connection(TestP2PConn(cmpct_version=3), p2p_idx=3, connection_type="outbound-full-relay")
+        for peer in [self.onemore_inbound_node, self.outbound_node]:
+            peer.send_and_ping(msg_sendcmpct(announce=True, version=3))
+        self.test_compactblock_reconstruction_parallel(
+            stalling_peer=self.segwit_node,
+            delivery_peer=self.additional_segwit_node,
+            inbound_peer=self.onemore_inbound_node,
+            outbound_peer=self.outbound_node,
+        )
 
         # Test that if we submitblock to node1, we'll get a compact block
         # announcement to all peers.
