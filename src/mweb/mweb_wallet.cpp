@@ -70,7 +70,13 @@ bool Wallet::RewindOutput(const Output& output, mw::Coin& coin)
     }
 
     m_coins[coin.output_id] = coin;
-    WalletBatch(m_pWallet->GetDatabase()).WriteMWEBCoin(coin);
+    // Coins are recognized while processing network data, one batch per coin,
+    // so closing the batch must not force a database flush: anyone who can
+    // relay a standard transaction to this wallet's addresses could otherwise
+    // buy hundreds of synchronous disk syncs per transaction. The wallet's
+    // periodic flush provides durability, as it does for the transaction
+    // records written on the same code paths.
+    WalletBatch(m_pWallet->GetDatabase(), /* _fFlushOnClose */ false).WriteMWEBCoin(coin);
     return true;
 }
 
