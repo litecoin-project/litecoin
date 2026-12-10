@@ -364,6 +364,72 @@ void CTxMemPoolEntry::UpdateAncestorState(int64_t modifySize, CAmount modifyFee,
     assert(int64_t(nMWEBWeightWithAncestors) >= 0);
 }
 
+void RecentMWEBTxCache::Put(const mw::Hash& kernel_id, const CTransactionRef& tx)
+{
+    const auto it = m_index.find(kernel_id);
+    if (it != m_index.end()) {
+        // Keep the kernel's place in the queue: it is as old as it was.
+        if (it->second->tx == tx) return;
+        Release(it->second->tx);
+        it->second->tx = tx;
+    } else {
+        m_index.emplace(kernel_id, m_queue.insert(m_queue.end(), Entry{kernel_id, tx}));
+    }
+
+    const auto usage = m_tx_usage.emplace(tx.get(), TxUsage{0, 0});
+    if (usage.second) {
+        usage.first->second.bytes = RecursiveDynamicUsage(tx);
+        m_tx_bytes += usage.first->second.bytes;
+    }
+    ++usage.first->second.kernels;
+
+    while (m_queue.size() > m_max_kernels || m_tx_bytes > m_max_bytes) {
+        EvictOldest();
+    }
+}
+
+CTransactionRef RecentMWEBTxCache::Get(const mw::Hash& kernel_id) const
+{
+    const auto it = m_index.find(kernel_id);
+    return it == m_index.end() ? nullptr : it->second->tx;
+}
+
+bool RecentMWEBTxCache::EvictOldest()
+{
+    if (m_queue.empty()) return false;
+
+    Release(m_queue.front().tx);
+    m_index.erase(m_queue.front().kernel_id);
+    m_queue.pop_front();
+    return true;
+}
+
+void RecentMWEBTxCache::Clear()
+{
+    m_queue.clear();
+    m_index.clear();
+    m_tx_usage.clear();
+    m_tx_bytes = 0;
+}
+
+size_t RecentMWEBTxCache::DynamicMemoryUsage() const
+{
+    return m_tx_bytes
+        + memusage::MallocUsage(sizeof(Entry) + 2 * sizeof(void*)) * m_queue.size()
+        + memusage::DynamicUsage(m_index)
+        + memusage::DynamicUsage(m_tx_usage);
+}
+
+void RecentMWEBTxCache::Release(const CTransactionRef& tx)
+{
+    const auto usage = m_tx_usage.find(tx.get());
+    assert(usage != m_tx_usage.end());
+    if (--usage->second.kernels == 0) {
+        m_tx_bytes -= usage->second.bytes;
+        m_tx_usage.erase(usage);
+    }
+}
+
 CTxMemPool::CTxMemPool(CBlockPolicyEstimator* estimator)
     : nTransactionsUpdated(0), minerPolicyEstimator(estimator), m_epoch(0), m_has_epoch_guard(false)
 {
@@ -889,6 +955,7 @@ void CTxMemPool::_clear()
     mapNextTx.clear();
     mapTxOutputs_MWEB.clear();
     mapTxKernels_MWEB.clear();
+    recentTxsByKernel.Clear();
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();
@@ -1320,7 +1387,7 @@ bool CCoinsViewMemPool::GetMWEBCoin(const mw::Hash& output_id, Output& coin) con
 size_t CTxMemPool::DynamicMemoryUsage() const {
     LOCK(cs);
     // Estimate the overhead of mapTx to be 15 pointers + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapTxKernels_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage;
+    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapTxKernels_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage + recentTxsByKernel.DynamicMemoryUsage();
 }
 
 void CTxMemPool::RemoveUnbroadcastTx(const uint256& txid, const bool unchecked) {
@@ -1422,6 +1489,10 @@ void CTxMemPool::trackPackageRemoved(const CFeeRate& rate) {
 
 void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpendsRemaining) {
     AssertLockHeld(cs);
+
+    // Transactions that were mined are only kept to restore them after a
+    // reorg. Give their memory back before evicting an unconfirmed one.
+    while (DynamicMemoryUsage() > sizelimit && recentTxsByKernel.EvictOldest()) {}
 
     unsigned nTxnRemoved = 0;
     CFeeRate maxFeeRateRemoved(0);

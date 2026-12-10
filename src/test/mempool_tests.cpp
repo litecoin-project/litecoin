@@ -432,6 +432,156 @@ BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockPreservesValidChild)
     }
 }
 
+// The transactions kept for reorg replay are bounded by the memory they use,
+// not only by the number of their kernels.
+BOOST_AUTO_TEST_CASE(RecentMWEBTxCacheLimits)
+{
+    const auto kernel_of = [](const CTransactionRef& tx) {
+        const std::set<mw::Hash> kernel_ids = tx->mweb_tx.GetKernelIDs();
+        BOOST_REQUIRE_EQUAL(kernel_ids.size(), 1U);
+        return *kernel_ids.begin();
+    };
+
+    std::vector<CTransactionRef> txs;
+    std::vector<mw::Hash> kernels;
+    for (int i = 0; i < 3; ++i) {
+        txs.push_back(WrapMWEBTx(test::Tx::CreatePegIn(1'000 + i).GetTransaction()));
+        kernels.push_back(kernel_of(txs.back()));
+    }
+    const size_t tx_bytes = RecursiveDynamicUsage(txs[0]);
+    BOOST_REQUIRE_EQUAL(RecursiveDynamicUsage(txs[1]), tx_bytes);
+    BOOST_REQUIRE_EQUAL(RecursiveDynamicUsage(txs[2]), tx_bytes);
+    const size_t no_limit = std::numeric_limits<size_t>::max();
+
+    // The oldest kernel is dropped when there are too many.
+    {
+        RecentMWEBTxCache cache(2, no_limit);
+        for (int i = 0; i < 3; ++i) cache.Put(kernels[i], txs[i]);
+        BOOST_CHECK_EQUAL(cache.Size(), 2U);
+        BOOST_CHECK(!cache.Cached(kernels[0]));
+        BOOST_CHECK(cache.Get(kernels[0]) == nullptr);
+        BOOST_CHECK(cache.Get(kernels[1]) == txs[1]);
+        BOOST_CHECK(cache.Get(kernels[2]) == txs[2]);
+    }
+
+    // The oldest kernels are dropped when the transactions use too much memory.
+    {
+        RecentMWEBTxCache cache(1000, 2 * tx_bytes);
+        cache.Put(kernels[0], txs[0]);
+        cache.Put(kernels[1], txs[1]);
+        BOOST_CHECK_EQUAL(cache.Size(), 2U);
+        BOOST_CHECK_GE(cache.DynamicMemoryUsage(), 2 * tx_bytes);
+        cache.Put(kernels[2], txs[2]);
+        BOOST_CHECK_EQUAL(cache.Size(), 2U);
+        BOOST_CHECK(!cache.Cached(kernels[0]));
+        BOOST_CHECK(cache.Cached(kernels[1]));
+        BOOST_CHECK(cache.Cached(kernels[2]));
+
+        BOOST_CHECK(cache.EvictOldest());
+        BOOST_CHECK(!cache.Cached(kernels[1]));
+        BOOST_CHECK(cache.EvictOldest());
+        BOOST_CHECK(!cache.EvictOldest());
+        BOOST_CHECK_EQUAL(cache.Size(), 0U);
+        BOOST_CHECK_EQUAL(cache.DynamicMemoryUsage(), 0U);
+    }
+
+    // A transaction that is too large on its own is not kept.
+    {
+        RecentMWEBTxCache cache(1000, tx_bytes - 1);
+        cache.Put(kernels[0], txs[0]);
+        BOOST_CHECK_EQUAL(cache.Size(), 0U);
+        BOOST_CHECK_EQUAL(cache.DynamicMemoryUsage(), 0U);
+    }
+
+    // A transaction is counted once, however many of its kernels are cached.
+    {
+        const CTransactionRef aggregate = WrapMWEBTx(Aggregation::Aggregate({
+            txs[0]->mweb_tx.m_transaction,
+            txs[1]->mweb_tx.m_transaction
+        }));
+        const size_t aggregate_bytes = RecursiveDynamicUsage(aggregate);
+        BOOST_REQUIRE_GT(aggregate_bytes, tx_bytes);
+
+        RecentMWEBTxCache cache(1000, aggregate_bytes);
+        cache.Put(kernels[0], aggregate);
+        cache.Put(kernels[1], aggregate);
+        BOOST_CHECK_EQUAL(cache.Size(), 2U);
+        BOOST_CHECK(cache.Get(kernels[0]) == aggregate);
+        BOOST_CHECK(cache.Get(kernels[1]) == aggregate);
+        BOOST_CHECK_LT(cache.DynamicMemoryUsage(), 2 * aggregate_bytes);
+
+        // Putting a kernel again neither counts its transaction twice nor
+        // makes the kernel newer.
+        cache.Put(kernels[0], aggregate);
+        BOOST_CHECK_EQUAL(cache.Size(), 2U);
+
+        // The aggregate's memory is only given back with its last kernel, so
+        // making room for another transaction drops both.
+        cache.Put(kernels[2], txs[2]);
+        BOOST_CHECK_EQUAL(cache.Size(), 1U);
+        BOOST_CHECK(cache.Get(kernels[2]) == txs[2]);
+
+        // A kernel can be moved to another transaction.
+        cache.Put(kernels[2], txs[0]);
+        BOOST_CHECK_EQUAL(cache.Size(), 1U);
+        BOOST_CHECK(cache.Get(kernels[2]) == txs[0]);
+        BOOST_CHECK_GE(cache.DynamicMemoryUsage(), tx_bytes);
+        BOOST_CHECK_LT(cache.DynamicMemoryUsage(), 2 * tx_bytes);
+
+        cache.Clear();
+        BOOST_CHECK_EQUAL(cache.Size(), 0U);
+        BOOST_CHECK_EQUAL(cache.DynamicMemoryUsage(), 0U);
+    }
+}
+
+// Mined transactions kept for reorg replay count towards the mempool's memory
+// usage, and are the first thing to go when the mempool is over its limit.
+BOOST_AUTO_TEST_CASE(MWEBRecentTxCacheCountsTowardsMempoolUsage)
+{
+    const test::Tx mined = test::Tx::CreatePegIn(10'000);
+    const test::Tx unconfirmed = test::Tx::CreatePegIn(5'000);
+    const CTransactionRef mined_tx = WrapMWEBTx(mined.GetTransaction());
+    const CTransactionRef unconfirmed_tx = WrapMWEBTx(unconfirmed.GetTransaction());
+    const CBlock block = BuildMWEBBlock(mined.GetTransaction());
+    const mw::Hash mined_kernel = *mined_tx->mweb_tx.GetKernelIDs().begin();
+
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.FromTx(unconfirmed_tx));
+    pool.addUnchecked(entry.FromTx(mined_tx));
+
+    pool.removeForBlock(block, 1, nullptr);
+    BOOST_CHECK(!pool.exists(mined_tx->GetHash()));
+    BOOST_CHECK(pool.recentTxsByKernel.Cached(mined_kernel));
+    const size_t cache_usage = pool.recentTxsByKernel.DynamicMemoryUsage();
+    BOOST_CHECK_GE(cache_usage, RecursiveDynamicUsage(mined_tx));
+    const size_t usage_with_cache = pool.DynamicMemoryUsage();
+    pool.recentTxsByKernel.Clear();
+    BOOST_CHECK_EQUAL(pool.DynamicMemoryUsage(), usage_with_cache - cache_usage);
+    pool.recentTxsByKernel.Put(mined_kernel, mined_tx);
+    BOOST_CHECK_EQUAL(pool.DynamicMemoryUsage(), usage_with_cache);
+
+    // Trimming takes the memory of the mined transaction back first.
+    pool.TrimToSize(usage_with_cache - 1);
+    BOOST_CHECK(!pool.recentTxsByKernel.Cached(mined_kernel));
+    BOOST_CHECK(pool.exists(unconfirmed_tx->GetHash()));
+    BOOST_CHECK_EQUAL(pool.DynamicMemoryUsage(), usage_with_cache - cache_usage);
+    BOOST_CHECK(pool.GetMinFee(1) == CFeeRate(0));
+
+    // Only then are unconfirmed transactions evicted.
+    pool.TrimToSize(pool.DynamicMemoryUsage() - 1);
+    BOOST_CHECK(!pool.exists(unconfirmed_tx->GetHash()));
+
+    // Clearing the mempool clears the cache.
+    pool.addUnchecked(entry.FromTx(mined_tx));
+    pool.removeForBlock(block, 1, nullptr);
+    BOOST_CHECK(pool.recentTxsByKernel.Cached(mined_kernel));
+    pool.clear();
+    BOOST_CHECK(!pool.recentTxsByKernel.Cached(mined_kernel));
+    BOOST_CHECK_EQUAL(pool.recentTxsByKernel.DynamicMemoryUsage(), 0U);
+}
+
 // A reorg can return a confirmed transaction to a mempool that already holds a full
 // ancestor-limit chain built on top of it. Entries pushed over the ancestor limits are evicted.
 BOOST_AUTO_TEST_CASE(UpdateTransactionsFromBlockEnforcesAncestorLimits)
