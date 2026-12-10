@@ -3485,6 +3485,14 @@ void CChainState::ReceivedBlockTransactions(const CBlock& block, CBlockIndex* pi
             CBlockIndex *pindex = queue.front();
             queue.pop_front();
             pindex->nChainTx = (pindex->pprev ? pindex->pprev->nChainTx : 0) + pindex->nTx;
+            // The block may already be in setBlockIndexCandidates: a mutated
+            // block discarded by ConnectTip keeps its transaction metadata so
+            // its descendants stay connectable, and this function runs again
+            // when its data is received a second time. The set is ordered by
+            // nSequenceId, so the entry must be removed before the id changes
+            // (as PreciousBlock does), or the set's ordering silently breaks
+            // and FindMostWorkChain can loop on an entry it cannot erase.
+            setBlockIndexCandidates.erase(pindex);
             {
                 LOCK(cs_nBlockSequenceId);
                 pindex->nSequenceId = nBlockSequenceId++;
