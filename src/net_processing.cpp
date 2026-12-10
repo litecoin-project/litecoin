@@ -2096,6 +2096,16 @@ void static ProcessGetData(CNode& pfrom, Peer& peer, const ChainstateManager& ch
     const std::chrono::seconds mempool_req = pfrom.m_tx_relay != nullptr ? pfrom.m_tx_relay->m_last_mempool_req.load()
                                                                           : std::chrono::seconds::min();
 
+    // Whether the peer can be sent MWEB data. mapNodeState is modified under
+    // cs_main by the net thread whenever a connection is opened or closed, so
+    // the flag is read once here, with the lock, rather than per transaction.
+    bool peer_has_mweb{false};
+    {
+        LOCK(cs_main);
+        const CNodeState* state = State(pfrom.GetId());
+        peer_has_mweb = state != nullptr && state->fHaveMWEB;
+    }
+
     // Process as many TX items from the front of the getdata queue as
     // possible, since they're common and it's efficient to batch process
     // them.
@@ -2115,7 +2125,7 @@ void static ProcessGetData(CNode& pfrom, Peer& peer, const ChainstateManager& ch
         CTransactionRef tx = FindTxForGetData(mempool, pfrom, ToGenTxid(inv), mempool_req, now);
         if (tx) {
             // WTX and WITNESS_TX imply we serialize with witness
-            int nSendFlags = (inv.IsMsgTx() ? SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB : (State(pfrom.GetId())->fHaveMWEB ? 0 : SERIALIZE_NO_MWEB));
+            int nSendFlags = (inv.IsMsgTx() ? SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB : (peer_has_mweb ? 0 : SERIALIZE_NO_MWEB));
             connman.PushMessage(&pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, *tx));
             mempool.RemoveUnbroadcastTx(tx->GetHash());
             // As we're going to send tx, make sure its unconfirmed parents are made requestable.
