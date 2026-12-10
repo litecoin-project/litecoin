@@ -415,6 +415,64 @@ BOOST_AUTO_TEST_CASE(ismine_standard)
         result = keystore.GetLegacyScriptPubKeyMan()->IsMine(scriptPubKey);
         BOOST_CHECK_EQUAL(result, ISMINE_NO);
     }
+
+    // MWEB addresses
+    {
+        CWallet keystore(chain.get(), "", CreateDummyWalletDatabase());
+        keystore.SetupLegacyScriptPubKeyMan();
+        LegacyScriptPubKeyMan* spk_man = keystore.GetLegacyScriptPubKeyMan();
+        LOCK(spk_man->cs_KeyStore);
+
+        CHDChain hd_chain;
+        hd_chain.seed_id = keys[1].GetPubKey().GetID();
+        hd_chain.mweb_scan_key = SecretKey(std::vector<uint8_t>(keys[1].begin(), keys[1].end()));
+        spk_man->LoadHDChain(hd_chain);
+        BOOST_REQUIRE(spk_man->GetScanSecret() == *hd_chain.mweb_scan_key);
+
+        const PublicKey address_spend_key = PublicKey::From(SecretKey(std::vector<uint8_t>(keys[0].begin(), keys[0].end())));
+        const PublicKey address_scan_key = address_spend_key.Mul(*hd_chain.mweb_scan_key);
+        const StealthAddress mweb_address(address_scan_key, address_spend_key);
+
+        // Keystore does not have key
+        BOOST_CHECK_EQUAL(spk_man->IsMine(mweb_address), ISMINE_NO);
+
+        // Keystore has the spend key, marked as an MWEB key by its metadata
+        BOOST_CHECK(spk_man->AddKey(keys[0]));
+        CKeyMetadata metadata;
+        metadata.mweb_index = 1;
+        spk_man->LoadKeyMetadata(keys[0].GetPubKey().GetID(), metadata);
+        BOOST_CHECK(spk_man->IsMWEBKey(keys[0].GetPubKey().GetID()));
+        BOOST_CHECK_EQUAL(spk_man->IsMine(mweb_address), ISMINE_SPENDABLE);
+
+        // Canonical scripts paying the MWEB spend key must not be ours, even
+        // though the key is in the key store: the spend public key is readable
+        // from the MWEB address, so anyone who knows the address could
+        // otherwise plant coins whose later spend publishes the spend key on
+        // chain and links the stealth address to the wallet's other coins.
+        scriptPubKey = GetScriptForRawPubKey(keys[0].GetPubKey());
+        BOOST_CHECK_EQUAL(spk_man->IsMine(scriptPubKey), ISMINE_NO);
+
+        scriptPubKey = GetScriptForDestination(PKHash(keys[0].GetPubKey()));
+        BOOST_CHECK_EQUAL(spk_man->IsMine(scriptPubKey), ISMINE_NO);
+
+        scriptPubKey = GetScriptForDestination(WitnessV0KeyHash(keys[0].GetPubKey()));
+        BOOST_CHECK(spk_man->AddCScript(scriptPubKey));
+        BOOST_CHECK_EQUAL(spk_man->IsMine(scriptPubKey), ISMINE_NO);
+
+        // A multisig that includes the MWEB spend key is not ours either.
+        CKey normal_key;
+        normal_key.MakeNewKey(true);
+        BOOST_CHECK(spk_man->AddKey(normal_key));
+        CScript redeem_script = GetScriptForMultisig(2, {normal_key.GetPubKey(), keys[0].GetPubKey()});
+        BOOST_CHECK(spk_man->AddCScript(redeem_script));
+        scriptPubKey = GetScriptForDestination(ScriptHash(redeem_script));
+        BOOST_CHECK_EQUAL(spk_man->IsMine(scriptPubKey), ISMINE_NO);
+
+        // An ordinary key in the same key store is unaffected.
+        BOOST_CHECK(!spk_man->IsMWEBKey(normal_key.GetPubKey().GetID()));
+        scriptPubKey = GetScriptForDestination(PKHash(normal_key.GetPubKey()));
+        BOOST_CHECK_EQUAL(spk_man->IsMine(scriptPubKey), ISMINE_SPENDABLE);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
