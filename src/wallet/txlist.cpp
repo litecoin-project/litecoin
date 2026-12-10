@@ -66,6 +66,12 @@ void TxList::List(std::vector<WalletTxRecord>& tx_records, const CWalletTx& wtx,
         return;
     }
 
+    // A transaction whose MWEB receives are all credited to another wallet
+    // transaction carrying the same output has nothing to list.
+    if (nCredit == 0 && nDebit == 0 && !wtx.IsCoinBase() && !wtx.IsHogEx() && m_wallet.HasContestedMWEBOutput(wtx)) {
+        return;
+    }
+
     if (nNet > 0 || wtx.IsCoinBase() || wtx.IsHogEx()) {
         // Credit
         List_Credit(tx_records, wtx, filter_ismine);
@@ -92,6 +98,10 @@ void TxList::List_Credit(std::vector<WalletTxRecord>& tx_records, const CWalletT
     for (size_t i = 0; i < outputs.size(); i++) {
         const CTxOutput& output = outputs[i];
         if (!output.IsMWEB() && output.GetScriptPubKey().IsMWEBPegin()) {
+            continue;
+        }
+
+        if (output.IsMWEB() && !m_wallet.IsMWEBOutputCreditOwner(wtx, output.ToMWEB())) {
             continue;
         }
 

@@ -1116,10 +1116,16 @@ static UniValue ListReceived(const CWallet* const pwallet, const UniValue& param
         if (nDepth < nMinDepth)
             continue;
 
-        std::vector<CTxOutput> outputs = wtx.tx->GetOutputs();
+        // Includes the coin of a block-derived MWEB receive, which may be the
+        // credit owner of an output that a stored transaction also carries.
+        std::vector<CTxOutput> outputs = wtx.GetOutputs();
         for (size_t i = 0; i < outputs.size(); i++)
         {
             const CTxOutput& txout = outputs[i];
+            if (txout.IsMWEB() && !pwallet->IsMWEBOutputCreditOwner(wtx, txout.ToMWEB())) {
+                continue;
+            }
+
             CTxDestination address;
             if (!pwallet->ExtractOutputDestination(txout, address))
                 continue;
