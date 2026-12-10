@@ -75,6 +75,10 @@ public:
     //
     bool HasValidKernelMMR() const;
     void Validate() const;
+    /** The cheap, hash-only checks: body structure, lock height and kernel MMR. */
+    void ValidateStructure() const;
+    /** The curve operations: the stealth sum and every signature and range proof. */
+    void ValidateCrypto() const;
 
 private:
     mw::Header::CPtr m_pHeader;

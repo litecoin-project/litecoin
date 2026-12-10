@@ -8,13 +8,35 @@ bool BlockValidator::ValidateBlock(
     const std::vector<PegInCoin>& pegInCoins,
     const std::vector<PegOutCoin>& pegOutCoins) noexcept
 {
+    return ValidateBlockStructure(pBlock, pegInCoins, pegOutCoins) && ValidateBlockCrypto(pBlock);
+}
+
+bool BlockValidator::ValidateBlockStructure(
+    const mw::Block::CPtr& pBlock,
+    const std::vector<PegInCoin>& pegInCoins,
+    const std::vector<PegOutCoin>& pegOutCoins) noexcept
+{
     assert(pBlock != nullptr);
 
     try {
-        pBlock->Validate();
+        pBlock->ValidateStructure();
 
         ValidatePegInCoins(pBlock, pegInCoins);
         ValidatePegOutCoins(pBlock, pegOutCoins);
+        return true;
+    } catch (const std::exception& e) {
+        LOG_ERROR_F("Failed to validate {}. Error: {}", *pBlock, e);
+    }
+
+    return false;
+}
+
+bool BlockValidator::ValidateBlockCrypto(const mw::Block::CPtr& pBlock) noexcept
+{
+    assert(pBlock != nullptr);
+
+    try {
+        pBlock->ValidateCrypto();
         return true;
     } catch (const std::exception& e) {
         LOG_ERROR_F("Failed to validate {}. Error: {}", *pBlock, e);

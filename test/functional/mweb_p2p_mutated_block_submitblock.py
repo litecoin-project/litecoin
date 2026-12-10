@@ -144,11 +144,28 @@ class MWEBP2PMutatedBlockSubmitBlockTest(BitcoinTestFramework):
         def spend_frozen_output_id(mutated_inputs):
             assert mutated_inputs[0].output_id != Hash.from_rev_hex(FROZEN_MWEB_OUTPUT_ID)
             mutated_inputs[0].output_id = Hash.from_rev_hex(FROZEN_MWEB_OUTPUT_ID)
+            # Keep the inputs in consensus order, so the body passes the
+            # structural checks and is rejected when it is connected.
+            mutated_inputs.sort(key=lambda mweb_input: mweb_input.output_id.serialize())
+
+        def swap_signatures(mutated_inputs):
+            assert mutated_inputs[0].signature != mutated_inputs[1].signature
+            mutated_inputs[0].signature, mutated_inputs[1].signature = (
+                mutated_inputs[1].signature,
+                mutated_inputs[0].signature,
+            )
 
         self.log.info("Send mutated parents and their child to node0 over P2P")
-        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "commitment rebinding", swap_commitments, "mweb-connect-failed")
-        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "output pubkey rebinding", swap_output_pubkeys, "bad-blk-mweb")
-        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "frozen output id", spend_frozen_output_id, "bad-blk-mweb")
+        # The body's signatures are verified only after it has been reconciled
+        # with the MWEB UTXO set, so each of these mutations is caught while
+        # connecting the body, before any signature is checked. None of them
+        # may mark the block hash invalid.
+        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "commitment rebinding", swap_commitments, "mweb-connect-failed-utxo-mismatch")
+        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "output pubkey rebinding", swap_output_pubkeys, "mweb-connect-failed-utxo-mismatch")
+        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "frozen output id", spend_frozen_output_id, "mweb-connect-failed-utxo-missing")
+        # A body that matches the committed header and the UTXO set but carries
+        # bad signatures is caught by the deferred signature verification.
+        self.send_mutated_parent_and_child(node0, peer, valid_parent, valid_child, "input signature swap", swap_signatures, "bad-blk-mweb, BlockValidator::ValidateBlockCrypto failed")
 
         self.log.info("Restart with the discarded parent and downloaded child in the block index")
         self.restart_node(0)

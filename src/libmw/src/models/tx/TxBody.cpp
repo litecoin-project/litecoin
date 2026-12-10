@@ -98,6 +98,12 @@ int32_t TxBody::GetLockHeight() const noexcept
 
 void TxBody::Validate() const
 {
+    ValidateStructure();
+    ValidateCrypto();
+}
+
+void TxBody::ValidateStructure() const
+{
     // Verify weight
     if (Weight::ExceedsMaximum(*this)) {
         ThrowValidation(EConsensusError::BLOCK_WEIGHT);
@@ -131,7 +137,10 @@ void TxBody::Validate() const
     if (contains_duplicates(GetKernelIDs())) {
         ThrowValidation(EConsensusError::DUPLICATES);
     }
+}
 
+void TxBody::ValidateCrypto() const
+{
     //
     // Verify all signatures
     //

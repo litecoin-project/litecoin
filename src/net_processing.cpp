@@ -1136,10 +1136,16 @@ bool PeerManager::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationSt
         // header, however, so accepting bad MWEB bodies from compact-block
         // peers without penalty permits their expensive validation to be
         // replayed indefinitely.
+        // The MWEB body travels verbatim in the cmpctblock message, so MWEB
+        // failures found while connecting the body are the relayer's data too
+        // ("mweb-connect-failed-<consensus error>"). The bare
+        // "mweb-connect-failed" reason is a local (system) error, not peer
+        // misbehavior.
         if (!via_compact_block ||
             state.GetRejectReason() == "bad-blk-mweb" ||
             state.GetRejectReason() == "bad-mweb-empty-pegout" ||
-            state.GetRejectReason() == "bad-mweb-empty-extradata") {
+            state.GetRejectReason() == "bad-mweb-empty-extradata" ||
+            state.GetRejectReason().rfind("mweb-connect-failed-", 0) == 0) {
             Misbehaving(nodeid, 100, message);
             return true;
         }

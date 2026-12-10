@@ -103,6 +103,10 @@ public:
     }
 
     void Validate() const;
+    /** The cheap structural checks: weight, sorting and duplicates. */
+    void ValidateStructure() const;
+    /** The expensive checks: every signature and range proof. */
+    void ValidateCrypto() const;
 
 private:
     // List of inputs spent by the transaction.

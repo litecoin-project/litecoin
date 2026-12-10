@@ -20,19 +20,33 @@ bool mw::Block::HasValidKernelMMR() const
 
 void mw::Block::Validate() const
 {
+    ValidateStructure();
+    ValidateCrypto();
+}
+
+void mw::Block::ValidateStructure() const
+{
     if (m_pHeader->GetNumKernels() != m_body.GetKernels().size()) {
         ThrowValidation(EConsensusError::MMR_MISMATCH);
     }
 
-    m_body.Validate();
+    m_body.ValidateStructure();
 
     if (GetHeight() > mw::KERNEL_LOCK_HEIGHT_GRANDFATHER_HEIGHT && m_body.GetLockHeight() > GetHeight()) {
         ThrowValidation(EConsensusError::LOCK_HEIGHT);
     }
 
-    StealthSumValidator::Validate(m_pHeader->GetStealthOffset(), m_body);
-
     if (!HasValidKernelMMR()) {
         ThrowValidation(EConsensusError::MMR_MISMATCH);
     }
+}
+
+void mw::Block::ValidateCrypto() const
+{
+    // The stealth sum parses and adds a curve point for every input, output
+    // and stealth kernel, none of which are committed by the block hash, so
+    // it belongs with the deferred checks rather than the hash-only ones.
+    StealthSumValidator::Validate(m_pHeader->GetStealthOffset(), m_body);
+
+    m_body.ValidateCrypto();
 }
