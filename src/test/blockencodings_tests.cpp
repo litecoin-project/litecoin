@@ -9,6 +9,7 @@
 #include <streams.h>
 
 #include <test/util/setup_common.h>
+#include <test_framework/TxBuilder.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -263,6 +264,40 @@ BOOST_AUTO_TEST_CASE(SufficientPreforwardRTTest)
         BOOST_CHECK_EQUAL(pool.mapTx.find(txhash)->GetSharedTx().use_count(), SHARED_TX_OFFSET + 1 - 1); // + 1 because of partialBlock; -1 because of block.
     }
     BOOST_CHECK_EQUAL(pool.mapTx.find(txhash)->GetSharedTx().use_count(), SHARED_TX_OFFSET - 1); // -1 because of block
+}
+
+// A block transaction never carries an MWEB payload, but the mempool's copy of
+// it does. Reconstruction must strip it, or the block looks mutated.
+BOOST_AUTO_TEST_CASE(MempoolMWEBPayloadIsStrippedOnReconstruction)
+{
+    CTxMemPool pool;
+    TestMemPoolEntryHelper entry;
+    CBlock block(BuildBlockTestCase());
+
+    CMutableTransaction with_payload(*block.vtx[2]);
+    with_payload.mweb_tx = MWEB::Tx{test::TxBuilder().AddPeginKernel(10 * COIN).AddOutput(10 * COIN).Build().GetTransaction()};
+    const CTransactionRef mempool_tx = MakeTransactionRef(with_payload);
+    BOOST_CHECK(mempool_tx->HasMWEBTx());
+    BOOST_CHECK_EQUAL(mempool_tx->GetHash(), block.vtx[2]->GetHash());
+
+    LOCK2(cs_main, pool.cs);
+    pool.addUnchecked(entry.FromTx(mempool_tx));
+
+    CBlockHeaderAndShortTxIDs shortIDs(block, true);
+    PartiallyDownloadedBlock partialBlock(&pool, MWEB::Block());
+    BOOST_CHECK(partialBlock.InitData(shortIDs, extra_txn) == READ_STATUS_OK);
+    BOOST_CHECK( partialBlock.IsTxAvailable(0));
+    BOOST_CHECK(!partialBlock.IsTxAvailable(1));
+    BOOST_CHECK( partialBlock.IsTxAvailable(2));
+
+    CBlock block2;
+    BOOST_CHECK(partialBlock.FillBlock(block2, {block.vtx[1]}) == READ_STATUS_OK);
+    BOOST_REQUIRE_EQUAL(block2.vtx.size(), 3U);
+    BOOST_CHECK(!block2.vtx[2]->HasMWEBTx());
+    BOOST_CHECK_EQUAL(block2.vtx[2]->GetWitnessHash(), block.vtx[2]->GetWitnessHash());
+    bool mutated;
+    BOOST_CHECK_EQUAL(block.hashMerkleRoot.ToString(), BlockMerkleRoot(block2, &mutated).ToString());
+    BOOST_CHECK(!mutated);
 }
 
 BOOST_AUTO_TEST_CASE(EmptyBlockRoundTripTest)
