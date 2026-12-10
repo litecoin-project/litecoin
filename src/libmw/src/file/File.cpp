@@ -160,10 +160,14 @@ void File::Write(const std::vector<uint8_t>& bytes)
 
     std::ofstream file(m_path.m_path, std::ios::out | std::ios::binary | std::ios::app);
     if (!file.is_open()) {
-        ThrowFile_F("Failed to write to file: {}", m_path);
+        ThrowFile_F("Failed to open {} for writing", m_path);
     }
 
     file.write((const char*)bytes.data(), bytes.size());
+    file.flush();
+    if (!file.good()) {
+        ThrowFile_F("Failed to write {} bytes to {}", bytes.size(), m_path);
+    }
     file.close();
 }
 
@@ -176,11 +180,15 @@ void File::Write(const size_t startIndex, const std::vector<uint8_t>& bytes, con
     if (!bytes.empty()) {
         std::fstream file(m_path.m_path, std::ios::in | std::ios::out | std::ios::binary);
         if (!file.is_open()) {
-            ThrowFile_F("Failed to write to file: {}", m_path);
+            ThrowFile_F("Failed to open {} for writing", m_path);
         }
 
         file.seekp(startIndex, std::ios::beg);
         file.write((const char*)bytes.data(), bytes.size());
+        file.flush();
+        if (!file.good()) {
+            ThrowFile_F("Failed to write {} bytes to {}", bytes.size(), m_path);
+        }
         file.close();
     }
 
@@ -192,12 +200,19 @@ void File::Write(const size_t startIndex, const std::vector<uint8_t>& bytes, con
 void File::WriteBytes(const std::unordered_map<uint64_t, uint8_t>& bytes)
 {
     std::fstream file(m_path.m_path, std::ios_base::binary | std::ios_base::out | std::ios_base::in);
+    if (!file.is_open()) {
+        ThrowFile_F("Failed to open {} for writing", m_path);
+    }
 
     for (auto iter : bytes) {
         file.seekp(iter.first);
         file.write((const char*)&iter.second, 1);
     }
 
+    file.flush();
+    if (!file.good()) {
+        ThrowFile_F("Failed to write {} bytes to {}", bytes.size(), m_path);
+    }
     file.close();
 }
 
