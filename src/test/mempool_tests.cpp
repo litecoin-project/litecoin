@@ -7,6 +7,7 @@
 #include <txmempool.h>
 #include <util/system.h>
 #include <util/time.h>
+#include <validation.h>
 
 #include <mw/consensus/Aggregation.h>
 #include <test/util/setup_common.h>
@@ -830,6 +831,142 @@ BOOST_AUTO_TEST_CASE(MempoolAncestorIndexingTest)
     pool.addUnchecked(entry.Fee(5000LL).FromTx(tx8));
     sortedOrder.insert(sortedOrder.end()-1, tx8.GetHash().ToString());
     CheckSort<ancestor_score>(pool, sortedOrder);
+}
+
+static CTransactionRef CanonicalTestTx(const CAmount value)
+{
+    CMutableTransaction tx;
+    tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    tx.vout[0].nValue = value;
+    return MakeTransactionRef(std::move(tx));
+}
+
+static CTransactionRef MWEBTransferTestTx()
+{
+    return WrapMWEBTx(test::TxBuilder().AddInput(10 * COIN).AddOutput(9 * COIN).AddPlainKernel(COIN).Build().GetTransaction());
+}
+
+// The miner only selects a package whose fees cover its MWEB charge plus the
+// canonical fee floor, and stops at the first package that does not. The
+// ancestor score must therefore rank by the fee left after the MWEB charge.
+BOOST_AUTO_TEST_CASE(MempoolAncestorScoreMWEBFeeTest)
+{
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    const CompareTxMemPoolEntryByAncestorFee compare;
+    const CFeeRate min_fee{20000};
+
+    // A canonical transaction paying exactly the mining floor.
+    const CTransactionRef canonical = CanonicalTestTx(1 * COIN);
+    const CAmount canonical_fee = min_fee.GetFee(GetVirtualTransactionSize(*canonical));
+    pool.addUnchecked(entry.Fee(canonical_fee).FromTx(canonical));
+
+    // A canonical transaction paying nothing.
+    const CTransactionRef low_fee = CanonicalTestTx(2 * COIN);
+    pool.addUnchecked(entry.Fee(0).FromTx(low_fee));
+
+    // A hybrid with a higher gross fee rate than the canonical transaction,
+    // but one litoshi short of the floor once its MWEB charge is deducted.
+    CMutableTransaction hybrid_mtx;
+    hybrid_mtx.vout.resize(1);
+    hybrid_mtx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    hybrid_mtx.vout[0].nValue = 3 * COIN;
+    hybrid_mtx.mweb_tx = MWEB::Tx{test::TxBuilder().AddPeginKernel(10 * COIN).AddOutput(10 * COIN).Build().GetTransaction()};
+    const CTransactionRef hybrid = MakeTransactionRef(hybrid_mtx);
+    const uint64_t hybrid_weight = hybrid->mweb_tx.GetMWEBWeight();
+    BOOST_REQUIRE(!hybrid->IsMWEBOnly());
+    BOOST_REQUIRE_GT(hybrid_weight, 0U);
+    const CAmount hybrid_fee = min_fee.GetTotalFee(GetVirtualTransactionSize(*hybrid), hybrid_weight) - 1;
+    pool.addUnchecked(entry.Fee(hybrid_fee).FromTx(hybrid));
+
+    // Zero-size MWEB transfers paying their MWEB charge exactly, with a
+    // surplus, and with a one litoshi deficit.
+    std::vector<CTransactionRef> transfers{MWEBTransferTestTx(), MWEBTransferTestTx(), MWEBTransferTestTx()};
+    std::sort(transfers.begin(), transfers.end(), [](const CTransactionRef& a, const CTransactionRef& b) { return a->GetHash() < b->GetHash(); });
+    const CTransactionRef exact = transfers[0];
+    const CTransactionRef surplus = transfers[1];
+    const CTransactionRef deficit = transfers[2];
+    const CAmount transfer_charge = CFeeRate{0}.GetTotalFee(0, exact->mweb_tx.GetMWEBWeight());
+    BOOST_REQUIRE_GT(transfer_charge, 1);
+    // Without canonical inputs or outputs they have no sigops and no size.
+    pool.addUnchecked(entry.Fee(transfer_charge).SigOpsCost(0).FromTx(exact));
+    pool.addUnchecked(entry.Fee(transfer_charge + 1).SigOpsCost(0).FromTx(surplus));
+    pool.addUnchecked(entry.Fee(transfer_charge - 1).SigOpsCost(0).FromTx(deficit));
+
+    const auto hybrid_it = pool.mapTx.find(hybrid->GetHash());
+    const auto canonical_it = pool.mapTx.find(canonical->GetHash());
+    BOOST_REQUIRE(hybrid_it != pool.mapTx.end() && canonical_it != pool.mapTx.end());
+    BOOST_CHECK_EQUAL(pool.mapTx.find(exact->GetHash())->GetTxSize(), 0U);
+
+    // The hybrid really does have the higher gross fee rate, and really is
+    // below the miner's floor while the canonical transaction is not.
+    BOOST_CHECK_GT(double(hybrid_it->GetModifiedFee()) * canonical_it->GetTxSize(), double(canonical_it->GetModifiedFee()) * hybrid_it->GetTxSize());
+    BOOST_CHECK_LT(hybrid_it->GetModFeesWithAncestors(), min_fee.GetTotalFee(hybrid_it->GetSizeWithAncestors(), hybrid_it->GetMWEBWeightWithAncestors()));
+    BOOST_CHECK_GE(canonical_it->GetModFeesWithAncestors(), min_fee.GetTotalFee(canonical_it->GetSizeWithAncestors(), canonical_it->GetMWEBWeightWithAncestors()));
+
+    // Zero-size entries that cover their charge precede every finite rate (the
+    // two tie, so the txid orders them), and the deficit sorts last.
+    const std::vector<CTransactionRef> expected{exact, surplus, canonical, hybrid, low_fee, deficit};
+    const auto& order = pool.mapTx.get<ancestor_score>();
+    BOOST_REQUIRE_EQUAL(order.size(), expected.size());
+    size_t index = 0;
+    for (const CTxMemPoolEntry& e : order) {
+        BOOST_CHECK(e.GetTx().GetHash() == expected[index++]->GetHash());
+    }
+
+    // The comparator is a strict weak ordering over all pairs.
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const auto a = pool.mapTx.find(expected[i]->GetHash());
+        BOOST_CHECK(!compare(*a, *a));
+        for (size_t j = 0; j < expected.size(); ++j) {
+            const auto b = pool.mapTx.find(expected[j]->GetHash());
+            BOOST_CHECK_EQUAL(compare(*a, *b), i < j);
+        }
+    }
+
+    // Every entry at or above the floor precedes every entry below it, so the
+    // miner can stop at the first entry below the floor.
+    bool below_floor = false;
+    for (const CTxMemPoolEntry& e : order) {
+        const bool meets_floor = e.GetModFeesWithAncestors() >= min_fee.GetTotalFee(e.GetSizeWithAncestors(), e.GetMWEBWeightWithAncestors());
+        BOOST_CHECK(!(below_floor && meets_floor));
+        below_floor = below_floor || !meets_floor;
+    }
+}
+
+// Extreme negative prioritisation stays below ordinary candidates even after
+// subtracting MWEB charges.
+BOOST_AUTO_TEST_CASE(MempoolAncestorScoreExtremeNegativePriority)
+{
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    const CompareTxMemPoolEntryByAncestorFee compare;
+
+    const CTransactionRef canonical = CanonicalTestTx(1 * COIN);
+    CMutableTransaction hybrid_mtx;
+    hybrid_mtx.vout.resize(1);
+    hybrid_mtx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+    hybrid_mtx.vout[0].nValue = 3 * COIN;
+    hybrid_mtx.mweb_tx = MWEB::Tx{test::TxBuilder().AddPeginKernel(10 * COIN).AddOutput(10 * COIN).Build().GetTransaction()};
+    const CTransactionRef hybrid = MakeTransactionRef(hybrid_mtx);
+    const CTransactionRef pure = MWEBTransferTestTx();
+
+    pool.addUnchecked(entry.Fee(0).FromTx(canonical));
+    pool.addUnchecked(entry.Fee(0).FromTx(hybrid));
+    pool.addUnchecked(entry.Fee(0).SigOpsCost(0).FromTx(pure));
+    pool.PrioritiseTransaction(hybrid->GetHash(), std::numeric_limits<CAmount>::min());
+    pool.PrioritiseTransaction(pure->GetHash(), std::numeric_limits<CAmount>::min());
+
+    const auto canonical_it = pool.mapTx.find(canonical->GetHash());
+    const auto hybrid_it = pool.mapTx.find(hybrid->GetHash());
+    const auto pure_it = pool.mapTx.find(pure->GetHash());
+    BOOST_CHECK(compare(*canonical_it, *hybrid_it));
+    BOOST_CHECK(compare(*hybrid_it, *pure_it));
+    BOOST_CHECK(compare(*canonical_it, *pure_it));
+    BOOST_CHECK(pool.mapTx.get<ancestor_score>().begin()->GetTx().GetHash() == canonical->GetHash());
 }
 
 

@@ -7,6 +7,7 @@
 #define BITCOIN_TXMEMPOOL_H
 
 #include <atomic>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -329,7 +330,8 @@ public:
 
 /** \class CompareTxMemPoolEntryByAncestorScore
  *
- *  Sort an entry by min(score/size of entry's tx, score/size with all ancestors).
+ * Sort by the minimum of the transaction's and its ancestor package's fee
+ * rates after subtracting their required MWEB fees.
  */
 class CompareTxMemPoolEntryByAncestorFee
 {
@@ -356,18 +358,43 @@ public:
     template <typename T>
     void GetModFeeAndSize(const T &a, double &mod_fee, double &size) const
     {
+        double tx_fee, tx_size, ancestor_fee, ancestor_size;
+        GetFeeAndSize(a.GetModifiedFee(), a.GetTxSize(), a.GetMWEBWeight(), tx_fee, tx_size);
+        GetFeeAndSize(a.GetModFeesWithAncestors(), a.GetSizeWithAncestors(), a.GetMWEBWeightWithAncestors(), ancestor_fee, ancestor_size);
+
         // Compare feerate with ancestors to feerate of the transaction, and
         // return the fee/size for the min.
-        double f1 = (double)a.GetModifiedFee() * a.GetSizeWithAncestors();
-        double f2 = (double)a.GetModFeesWithAncestors() * a.GetTxSize();
+        const double f1 = tx_fee * ancestor_size;
+        const double f2 = ancestor_fee * tx_size;
 
         if (f1 > f2) {
-            mod_fee = a.GetModFeesWithAncestors();
-            size = a.GetSizeWithAncestors();
+            mod_fee = ancestor_fee;
+            size = ancestor_size;
         } else {
-            mod_fee = a.GetModifiedFee();
-            size = a.GetTxSize();
+            mod_fee = tx_fee;
+            size = tx_size;
         }
+    }
+
+private:
+    // The miner only includes a package whose fees cover its MWEB charge plus
+    // the canonical fee floor for its size, so rank by the fee left over after
+    // the MWEB charge. Ranking by gross fee would let a package that cannot be
+    // mined sort ahead of ones that can, and the miner stops at the first
+    // package below its floor.
+    static void GetFeeAndSize(CAmount fee, uint64_t size, uint64_t mweb_weight, double& effective_fee, double& effective_size)
+    {
+        // Convert before subtracting so even extreme negative priority deltas cannot overflow.
+        effective_fee = static_cast<double>(fee) - static_cast<double>(BASE_MWEB_FEE) * static_cast<double>(mweb_weight);
+        if (size == 0) {
+            // With no canonical bytes, covering the MWEB charge (including exactly)
+            // satisfies any canonical fee floor. Use a nonzero denominator so the
+            // cross-products above never multiply zero by infinity.
+            effective_fee = effective_fee >= 0 ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
+            effective_size = 1;
+            return;
+        }
+        effective_size = static_cast<double>(size);
     }
 };
 

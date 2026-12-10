@@ -23,6 +23,9 @@ enum class FeeEstimateMode {
     SAT_VB,       //!< Use sat/vB fee rate unit
 };
 
+/** Fee in litoshis required per unit of MWEB weight. */
+static constexpr CAmount BASE_MWEB_FEE = 100;
+
 /**
  * Fee rate in satoshis per kilobyte: CAmount / kB
  */

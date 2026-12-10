@@ -10,8 +10,6 @@
 #include <limits>
 
 namespace {
-static constexpr CAmount BASE_MWEB_FEE = 100;
-
 CAmount GetMWEBFeeForWeight(uint64_t mweb_weight)
 {
     assert(mweb_weight <= uint64_t(std::numeric_limits<int64_t>::max()));

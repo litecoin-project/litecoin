@@ -446,7 +446,7 @@ void BlockAssembler::addPackageTxs(int &nPackagesSelected, int &nDescendantsUpda
         }
 
         if (packageFees < blockMinFeeRate.GetTotalFee(packageSize, packageMWEBWeight)) {
-            // Everything else we might consider has a lower fee rate
+            // No remaining candidate has a higher MWEB-adjusted fee rate.
             return;
         }
 
