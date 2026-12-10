@@ -134,9 +134,19 @@ void Transact::AddMWEBTx(InProcessTx& new_tx)
         [](CAmount amt, const CInputCoin& input) { return amt + (input.IsMWEB() ? 0 : input.GetAmount()); }
     );
     if (ltc_input_amount > 0) {
+        // The canonical inputs have to pay the canonical share of the fee and any
+        // canonical change themselves, because only what is left of them is pegged
+        // in. Coin selection compares totals across both kinds of coin, so it can
+        // pick canonical inputs that are too small for that.
         const CAmount ltc_fee = new_tx.total_fee - new_tx.mweb_fee;
-        assert(ltc_fee <= ltc_input_amount);
-        pegin_amount = (ltc_input_amount - (ltc_fee + ltc_change));
+        const CAmount amount = ltc_input_amount - (ltc_fee + ltc_change);
+        if (amount < 0) {
+            throw CreateTxError(_("The transaction amount is too small to pay the fee"));
+        }
+        if (IsDust(CTxOut(amount, GetScriptForPegin(mw::Hash())), m_wallet.chain().relayDustFee())) {
+            throw CreateTxError(_("The transaction amount is too small to send after the fee has been deducted"));
+        }
+        pegin_amount = amount;
     }
 
     // Add Change
