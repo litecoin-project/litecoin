@@ -21,7 +21,9 @@ synthetic P2WSH coinbase and spends it into five native v3 outputs. The test
 checks default policy before spending, then exercises the experimental rule
 with standard relay policy enforced. It also checks signature and key changes,
 modified payments, rejected blocks, a one-block rollback and reconnection,
-and two base-chain spends after MWEB activation. It does not sign MWEB inputs.
+and two more base-chain spends. Wallet builds fund the first MWEB block
+with a peg-in before those last two spends. Walletless builds exercise the
+same spends before MWEB activation. The fixtures do not sign MWEB inputs.
 
 Each transaction pays 20,000 litoshi. The fixed spends have these serialized
 sizes, including all witness data. Each output has a 34-byte script.

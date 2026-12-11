@@ -16,6 +16,7 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
 )
+from test_framework.ltc_util import FIRST_MWEB_HEIGHT
 from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut
 from test_framework.script import CScript, OP_TRUE, SIGHASH_DEFAULT, TaggedHash, TaprootSignatureHash
 from test_framework.script_util import program_to_witness_script, script_to_p2wsh_script
@@ -176,9 +177,15 @@ class ShrincsTest(BitcoinTestFramework):
         node.reconsiderblock(tip)
         assert_equal(node.getbestblockhash(), tip)
 
-        self.log.info("Exercise multi-input and batched payments after MWEB activation")
-        self.generatetoaddress(node, 432 - node.getblockcount(), ADDRESS_BCRT1_P2WSH_OP_TRUE)
-        assert softfork_active(node, "mweb")
+        if self.is_wallet_compiled():
+            self.log.info("Fund the first HogEx transaction with a wallet peg-in")
+            self.init_wallet(node=0)
+            self.generate(node, FIRST_MWEB_HEIGHT - 1 - node.getblockcount())
+            node.sendtoaddress(node.getnewaddress(address_type="mweb"), 1)
+            self.generate(node, 1)
+            assert softfork_active(node, "mweb")
+
+        self.log.info("Exercise multi-input and batched payments")
         swapped = CTransaction(spends["two_inputs"])
         swapped.wit.vtxinwit.reverse()
         self.check_rejected(swapped)
