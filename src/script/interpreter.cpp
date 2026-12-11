@@ -8,6 +8,7 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/shrincs.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <uint256.h>
@@ -1460,6 +1461,8 @@ template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTr
 const HashWriter HASHER_TAPSIGHASH{TaggedHash("TapSighash")};
 const HashWriter HASHER_TAPLEAF{TaggedHash("TapLeaf")};
 const HashWriter HASHER_TAPBRANCH{TaggedHash("TapBranch")};
+static const HashWriter HASHER_SHRINCS_KEY{TaggedHash("Litecoin/Regtest/SHRINCS/Key")};
+static const HashWriter HASHER_SHRINCS_SPEND{TaggedHash("Litecoin/Regtest/SHRINCS/Spend")};
 
 static bool HandleMissingData(MissingDataBehavior mdb)
 {
@@ -1703,6 +1706,20 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
     return true;
 }
 
+/** Bind the regtest signature to every input and output using the BIP341 default digest. */
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey) const
+{
+    if (!txdata || !txdata->m_spent_outputs_ready || !txdata->m_bip341_taproot_ready) return false;
+    ScriptExecutionData execdata;
+    execdata.m_annex_present = false;
+    execdata.m_annex_init = true;
+    uint256 sighash;
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::TAPROOT, *txdata, m_mdb)) return false;
+    const uint256 message{(HashWriter{HASHER_SHRINCS_SPEND} << sighash).GetSHA256()};
+    return shrincs::Verify(pubkey, sig, message);
+}
+
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
@@ -1944,6 +1961,21 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if ((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && !is_p2sh &&
+               witversion == SHRINCS_WITNESS_VERSION && program.size() == SHRINCS_PROGRAM_SIZE) {
+        // Native v3 only. Both witness elements are raw bytes, with no annex or sighash byte.
+        if (stack.size() != 2 || stack[1].size() != shrincs::PUBLIC_KEY_SIZE ||
+            stack[0].size() < shrincs::MIN_SIGNATURE_SIZE || stack[0].size() > shrincs::MAX_SIGNATURE_SIZE) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        HashWriter hasher{HASHER_SHRINCS_KEY};
+        hasher.write(MakeByteSpan(stack[1]));
+        const uint256 commitment{hasher.GetSHA256()};
+        if (!std::equal(commitment.begin(), commitment.end(), program.begin())) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        if (!checker.CheckShrincsSignature(stack[0], stack[1])) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+        return set_success(serror);
     } else {
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
@@ -2103,6 +2135,8 @@ size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey,
     int witnessversion;
     std::vector<unsigned char> witnessprogram;
     if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+        if ((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && witnessversion == SHRINCS_WITNESS_VERSION &&
+            witnessprogram.size() == SHRINCS_PROGRAM_SIZE) return SHRINCS_SIGOP_COST;
         return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty);
     }
 

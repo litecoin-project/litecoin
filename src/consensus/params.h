@@ -72,6 +72,8 @@ struct BIP9Deployment {
  * Parameters that influence chain consensus.
  */
 struct Params {
+    /** Opt-in witness experiment, enabled only by CRegTestParams. */
+    bool regtest_shrincs{false};
     uint256 hashGenesisBlock;
     int nSubsidyHalvingInterval;
     /**
