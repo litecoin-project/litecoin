@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="554" viewBox="0 0 1120 554" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">One commitment, two ways to sign</title>
+<desc id="description">An existing key authorizes a transfer to a witness v3 output. The next spend supplies a SHRINCS signature and public key. An upgraded node checks both the key commitment and signature.</desc>
+<rect x="0" y="0" width="1120" height="554" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">One commitment, two ways to sign</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Regtest  /  Both paths authorize the same 32-byte transaction digest.</text>
+<text x="44" y="164" font-size="22" fill="#415a74" text-anchor="start" font-weight="700">01   Fund</text>
+<text x="398" y="164" font-size="22" fill="#415a74" text-anchor="start" font-weight="700">02   Sign a later spend</text>
+<text x="796" y="164" font-size="22" fill="#415a74" text-anchor="start" font-weight="700">03   Verify</text>
+<rect x="44" y="201" width="278" height="94" rx="10" fill="#f1f6fc"/>
+<text x="63" y="238" font-size="23" fill="#122d4e" text-anchor="start" font-weight="700">Existing coin</text>
+<text x="63" y="270" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Sign with its current key.</text>
+<path d="M183 295 V352" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M183 363 l-8 -13 h16 Z" fill="#415a74"/>
+<rect x="44" y="367" width="278" height="128" rx="10" fill="#122d4e"/>
+<text x="63" y="402" font-size="23" fill="#ffffff" text-anchor="start" font-weight="700">Native SegWit v3</text>
+<text x="63" y="436" font-size="20" fill="#ffffff" text-anchor="start" font-weight="400">OP_3  0x20</text>
+<text x="63" y="465" font-size="19" fill="#ffffff" text-anchor="start" font-weight="400">32-byte tagged key hash</text>
+<path d="M322 431 H360 V265 H384 M360 431 H384" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M394 265 l-13 -8 v16 Z" fill="#415a74"/>
+<rect x="398" y="201" width="316" height="128" rx="10" fill="#f1f6fc"/>
+<text x="418" y="236" font-size="23" fill="#245db7" text-anchor="start" font-weight="700">Stateful signature</text>
+<text x="418" y="270" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Counter safely advanced</text>
+<text x="418" y="299" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">548 to 4,619 bytes</text>
+<path d="M394 431 l-13 -8 v16 Z" fill="#415a74"/>
+<rect x="398" y="367" width="316" height="128" rx="10" fill="#f1f6fc"/>
+<text x="418" y="402" font-size="23" fill="#007467" text-anchor="start" font-weight="700">Stateless signature</text>
+<text x="418" y="436" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Counter lost or exhausted</text>
+<text x="418" y="465" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">5,777 bytes</text>
+<path d="M714 265 H754 V431 H714 M754 348 H782" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M792 348 l-13 -8 v16 Z" fill="#415a74"/>
+<rect x="796" y="201" width="280" height="294" rx="10" fill="#f1f6fc"/>
+<text x="816" y="238" font-size="23" fill="#122d4e" text-anchor="start" font-weight="700">Witness</text>
+<text x="816" y="274" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">Signature and raw</text>
+<text x="816" y="301" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">48-byte public key</text>
+<path d="M816 331 H1056" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="816" y="372" font-size="23" fill="#122d4e" text-anchor="start" font-weight="700">Upgraded node</text>
+<text x="816" y="409" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">Check the key hash.</text>
+<text x="816" y="439" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">Verify the signature</text>
+<text x="816" y="466" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">over the digest.</text>
+</svg>
