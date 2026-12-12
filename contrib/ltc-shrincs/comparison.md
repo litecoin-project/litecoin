@@ -1,0 +1,64 @@
+# Comparing stateless signatures with SHRINCS
+
+Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. The wallet does not implement custody, seed recovery or hardware signing for these programs. A node without the matching rules can treat the program as spendable without signature verification.
+
+## Two independent switches
+
+| Build | Runtime | Enforced native witness programs |
+|---|---|---|
+| Default | `-regtest` | Neither experiment |
+| Default | `-regtest -regtestshrincs=1` | v3 SHRINCS |
+| `--enable-regtest-pq` | `-regtest -regtestpq=1` | v4 standalone and hybrid |
+| `--enable-regtest-pq` | `-regtest -regtestpq=1 -regtestshrincs=1` | v3 and v4 |
+
+The two flags select rules from genesis. Use a fresh data directory for each experiment. Switching rules does not revalidate history. The tests temporarily disable v4 after funding to check standard relay policy, before any v4 input has been spent.
+
+## Prepare a research build
+
+Start with the [Unix build dependencies](../../doc/build-unix.md), Python 3.10 or later in a virtual environment, pkg-config, CMake and Ninja. From the repository root, build a separate copy of [liboqs 0.17.0](https://github.com/open-quantum-safe/liboqs/tree/53cad902c0e2b9104de2497c0cf2c86d1f6a2b83). All three signing algorithms must be enabled. ML-DSA-44 uses the pure, empty-context API. Falcon is the padded 512 submission variant. SQIsign uses p324-3 from the round-three specification.
+
+```sh
+pqdir="$(mktemp -d)"
+git clone --branch 0.17.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git "$pqdir/liboqs"
+test "$(git -C "$pqdir/liboqs" rev-parse HEAD)" = 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83 || exit 1
+cmake -G Ninja -S "$pqdir/liboqs" -B "$pqdir/build" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$pqdir/install" \
+  -DCMAKE_INSTALL_LIBDIR=lib -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON \
+  -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=ON \
+  -DOQS_MINIMAL_BUILD='SIG_ml_dsa_44;SIG_falcon_padded_512;SIG_sqisign_p324_3'
+cmake --build "$pqdir/build" --target install
+export PKG_CONFIG_PATH="$pqdir/install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export LD_LIBRARY_PATH="$pqdir/install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LTC_REGTEST_OQS_LIB="$pqdir/install/lib/liboqs.so"
+python3 -m pip install blake3 ./test/functional/litecoin_scrypt
+./autogen.sh
+./configure --without-gui --disable-wallet --without-bdb --enable-bench \
+  --disable-fuzz-binary --enable-regtest-pq
+make -j4 -C src litecoind litecoin-cli test/test_litecoin bench/bench_pq
+```
+
+The commands above are for Linux. The recorded comparison used MSYS2 UCRT64 on Windows 11 with GCC 16.2.0. Use the same liboqs configuration and a DLL on the process search path. Set `LTC_REGTEST_OQS_LIB` to the absolute path of that same trusted library for the Python signer. Keep its runtime DLL dependencies available. The tested host used CPython 3.12.16 with the project scrypt extension built against libcrypto.
+
+For the local Windows build we passed `--host=x86_64-w64-mingw32 --build=x86_64-w64-mingw32`, disabled the GUI, wallet, BDB, ZMQ, UPnP, NAT-PMP, external signer, shared Core libraries, fuzz binary, dependency tracking and the default test target. We used `CFLAGS="-O2 -g0"`, `CXXFLAGS="-O1 -g0 -Wa,-mbig-obj"`, the UCRT64 Boost prefix and `LIBTOOL_APP_LDFLAGS=''` for dynamic dependencies. The make-time C++ flags also preincluded `cstdint`, `stdexcept`, `limits`, `algorithm` and `cstring` to build the older upstream tree with GCC 16, and suppressed unused-result warnings. The local test executable linked only the selected test objects listed below. Native Windows Python needs drive-letter paths in the generated `test/config.ini`.
+
+## Run the checks
+
+```sh
+src/test/test_litecoin --run_test=shrincs_tests
+python3 test/functional/feature_shrincs.py
+python3 test/functional/feature_pq.py --pq-results="$pqdir/spends.csv"
+src/bench/bench_pq > "$pqdir/batches.csv"
+python3 doc/shrincs/generate_figures.py
+```
+
+The v4 test requires the environment variable above or an explicit `--oqs-lib` path. Without it the test reports a skip. The two-node test generates fresh keys on every invocation, so transaction IDs vary. It deliberately spends five separate test outputs under each fresh signing key. It checks all four lengths and the mode binding, changes individual signatures, alters amounts, swaps input witnesses, tests disabled policy and submits blocks separately from mempool checks. A peer with only the v4 rule and an empty mempool validates the mined block. The test then invalidates and reconsiders it. It records sizes only after checking confirmations.
+
+Run the remaining functional regressions with `feature_cltv.py`, `feature_nulldummy.py`, `feature_csv_activation.py` and `p2p_segwit.py`. The 60 selected native cases came from `shrincs_tests`, `script_p2sh_tests`, `script_parse_tests`, `script_segwit_tests`, `script_standard_tests`, `script_tests`, `sighash_tests`, `sigopcount_tests`, `transaction_tests`, `txvalidation_tests` and `txvalidationcache_tests`. The [SHRINCS guide](README.md) covers the separate v3 vector regeneration and wallet demonstration.
+
+## Read the results
+
+[Confirmed sizes](../../doc/shrincs/figures/pq-spends.csv) use the default 20 bytes per sigop and the provisional costs chosen here. Weight-based size equals the ceiling of weight divided by four. Relay size also applies the sigop floor. Both columns matter when comparing SQIsign with the others.
+
+[Raw timing data](../../doc/shrincs/figures/pq-batches.csv) records 21 batches after one discarded warmup batch per series. The [summary](../../doc/shrincs/figures/pq-summary.csv) reports minimum, median and maximum of batch means in microseconds. Each mean is `elapsed_ns / iterations / 1000`. Key generation includes the x-only public key in hybrid mode. Hybrid signing includes Core's Schnorr self-check. Verification reuses a valid signature and public key over a precomputed 32-byte message. SHRINCS uses the same fixed C++ verification vectors as the original benchmark. There is no native SHRINCS signer in this build.
+
+Copy the two new CSVs to `doc/shrincs/figures/pq-spends.csv` and `pq-batches.csv` only when deliberately replacing the recorded dataset. The figure generator otherwise reads and validates the checked-in data. For stable timings run the benchmark on an idle host separately from compilation and functional tests. Record compiler, CPU, enabled providers and optimization paths with every comparison.

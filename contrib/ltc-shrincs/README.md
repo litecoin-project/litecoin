@@ -4,6 +4,8 @@ These are public test vectors. Anyone can derive the test keys. Use only a
 fresh, isolated regtest chain. Ordinary nodes treat this witness program as
 an unknown version and do not enforce its signature.
 
+See the [stateless and hybrid comparison](comparison.md) for ML-DSA-44, Falcon-512, SQIsign and the common benchmark.
+
 ## Run the offline functional test
 
 Build the modified `litecoind` and configure the test framework as in the

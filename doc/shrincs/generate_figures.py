@@ -1,9 +1,10 @@
 # Copyright (c) 2026 The Litecoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Regenerate the SHRINCS diagrams, projected sizes and verification timing chart."""
+"""Regenerate the regtest figures, size models and timing summaries."""
 
 import csv
+from math import log10
 from pathlib import Path
 from statistics import median
 from typing import NamedTuple
@@ -228,6 +229,148 @@ def verification():
     fig.save('verification')
 
 
+# Regtest v4 comparisons and verification baselines from the same executable.
+NAMES = {
+    'SQIsign-p324-3': 'SQIsign I',
+    'SQIsign-p324-3+Schnorr': 'SQIsign I + Schnorr',
+    'SHRINCS-depth1': 'SHRINCS depth 1',
+    'SHRINCS-depth9': 'SHRINCS depth 9',
+    'Falcon-padded-512': 'Falcon-512',
+    'Falcon-padded-512+Schnorr': 'Falcon-512 + Schnorr',
+    'ML-DSA-44': 'ML-DSA-44',
+    'ML-DSA-44+Schnorr': 'ML-DSA-44 + Schnorr',
+    'SHRINCS-stateless': 'SHRINCS stateless',
+}
+
+
+def series_color(name):
+    if name.startswith('SHRINCS'):
+        return MUTED
+    return TEAL if name.endswith('+Schnorr') else BLUE
+
+
+def read_spends():
+    """Check all transaction shapes and policy sizes before rendering."""
+    singles = {'SHRINCS-depth1': (245, 245), 'SHRINCS-stateless': (1552, 1552)}
+    with (OUT / 'pq-spends.csv').open(encoding='ascii') as stream:
+        samples = list(csv.DictReader(stream))
+    assert len(samples) == 19
+    seen = set()
+    for row in samples:
+        name = row['scheme']
+        inputs, outputs, raw, weight, size, cost, policy = map(int, list(row.values())[1:])
+        assert weight == 3 * (10 + 41 * inputs + 43 * outputs) + raw
+        assert size == (weight + 3) // 4 and policy == max(size, 5 * cost)
+        seen.add((name, inputs, outputs))
+        if (inputs, outputs) == (1, 1):
+            singles[name] = (size, policy)
+    expected = {(name, i, o) for name in NAMES if not name.startswith('SHRINCS')
+                for i, o in ((1, 1), (2, 1), (1, 11))}
+    assert seen == expected | {('Mixed', 6, 1)}
+    return singles
+
+
+def summarize_batches():
+    """Keep the original elapsed times, with exactly one observation per numbered batch."""
+    batches = {}
+    with (OUT / 'pq-batches.csv').open(encoding='ascii') as stream:
+        for name, operation, batch, count, elapsed in list(csv.reader(stream))[1:]:
+            group = batches.setdefault((name, operation), [])
+            assert int(batch) == len(group) + 1 and int(count) > 0 and int(elapsed) > 0
+            group.append((int(count), int(elapsed) / int(count) / 1000))
+    assert len(batches) == 21
+    results = {}
+    with (OUT / 'pq-summary.csv').open('w', encoding='ascii', newline='') as stream:
+        writer = csv.writer(stream, lineterminator='\n')
+        writer.writerow(['scheme', 'operation', 'batches', 'iterations', 'min_us', 'median_us', 'max_us'])
+        for name in NAMES:
+            for op in ('keygen', 'sign', 'verify'):
+                if name.startswith('SHRINCS') and op != 'verify':
+                    continue
+                group = batches[name, op]
+                assert len(group) == 21 and len({n for n, _ in group}) == 1
+                values = [time for _, time in group]
+                stats = min(values), median(values), max(values)
+                results[name, op] = stats
+                writer.writerow([name, op, len(group), group[0][0], *(f'{x:.3f}' for x in stats)])
+    return results
+
+
+def pq_space(singles):
+    """Show the provisional relay floor separately from actual block weight."""
+    fig = Figure(665, 'How the fee estimate differs from weight',
+                 'Regtest  /  One input, one output. The pale extension shows the extra size charged by policy.',
+                 'SQIsign is the smallest by weight. Falcon is the smallest counter-free option under this fee policy.')
+    fig.label(44, 155, 'Signing mode', 19, MUTED, bold=True)
+    fig.label(318, 155, 'Weight-based size and policy extension', 19, MUTED, bold=True)
+    fig.label(932, 155, 'Size (vB)', 19, MUTED, 'end', True)
+    fig.label(1074, 155, 'Policy (vB)', 19, MUTED, 'end', True)
+    for i, name in enumerate(n for n in NAMES if n in singles):
+        y = 201 + 51 * i
+        size, policy = singles[name]
+        fig.label(44, y + 7, NAMES[name], 20, bold=True)
+        fig.box(318, y - 11, policy * .32, 22, '#c2d7ec')
+        fig.box(318, y - 11, size * .32, 22, series_color(name))
+        fig.label(932, y + 7, f'{size:,}', 21, INK, 'end', True)
+        fig.label(1074, y + 7, f'{policy:,}', 21, INK, 'end', True)
+    fig.path('M44 596 H1074')
+    fig.label(44, 636, 'For SQIsign the experimental CPU allowance determines the fee estimate. This choice is adjustable.', 19)
+    fig.save('pq-space')
+
+
+def pq_times(stats):
+    """Use a log axis to keep the slowest and fastest verifiers visible together."""
+    def position(value):
+        return round(310 + 175 * (log10(value) - 1), 2)
+
+    fig = Figure(723, 'Verification time across nine cases',
+                 'One thread  /  The dot marks the median of 21 batch means. The line spans the full range.',
+                 'SQIsign takes several milliseconds. The other measured verifiers take less than one millisecond.')
+    fig.label(44, 151, 'Signing mode', 19, MUTED, bold=True)
+    fig.label(310, 151, 'Time per check in microseconds, log scale', 19, MUTED, bold=True)
+    fig.label(1074, 151, 'Median (µs)', 19, MUTED, 'end', True)
+    for us in (10, 100, 1000, 10000):
+        x = position(us)
+        fig.path(f'M{x} 174 V634')
+        fig.label(x, 666, f'{us:,}', 20, MUTED, 'middle')
+    for i, name in enumerate(NAMES):
+        y = 198 + i * 51
+        low, center, high = stats[name, 'verify']
+        left, x, right = map(position, (low, center, high))
+        color = series_color(name)
+        fig.label(44, y + 7, NAMES[name], 20, bold=True)
+        fig.path(f'M{left} {y} H{right} M{left} {y-8} v16 M{right} {y-8} v16', color, 3)
+        fig.svg.append(f'<circle cx="{x}" cy="{y}" r="8" fill="{color}" stroke="white" stroke-width="1.5"/>')
+        fig.label(1074, y + 7, f'{center:,.3f}', 21, INK, 'end', True)
+    fig.label(44, 702, 'Each major step represents a tenfold increase in time. Measurements exclude script and transaction hashing.', 18)
+    fig.save('pq-times')
+
+
+def pq_hybrid():
+    """Explain how the output commits to both checks before signing."""
+    fig = Figure(478, 'Two signatures, one spending condition',
+                 'Native witness v4  /  Hybrid mode commits to the suite and both public keys.',
+                 'The node checks the output commitment and requires both signatures on the same spend digest.')
+    for x, y, w, h, color in [(44, 163, 300, 204, INK), (415, 128, 300, 116, PAPER),
+                              (415, 286, 300, 116, PAPER), (790, 163, 286, 204, INK)]:
+        fig.box(x, y, w, h, color, 11)
+    for y, line in [(207, 'Committed output'), (247, 'Suite + PQ public key'), (278, '+ x-only Schnorr key'), (330, '32-byte tagged hash')]:
+        fig.label(194, y, line, 22 if y == 207 else 20, '#ffffff', 'middle', y == 207)
+    for y, label, caption, color in [(186, 'Post-quantum', 'Verify selected scheme', BLUE),
+                                     (344, 'Schnorr', 'Verify BIP340 signature', TEAL)]:
+        fig.label(565, y - 7, label, 23, color, 'middle', True)
+        fig.label(565, y + 26, caption, 19, INK, 'middle')
+        fig.path(f'M344 265 H378 V{y} H401', MUTED, 2)
+        fig.arrow(413, y)
+        fig.path(f'M715 {y} H750 V265 H775', MUTED, 2)
+    fig.arrow(788, 265)
+    fig.label(933, 232, 'Both must pass', 24, '#ffffff', 'middle', True)
+    fig.label(933, 278, 'No fallback to a', 21, '#ffffff', 'middle')
+    fig.label(933, 307, 'single signature', 21, '#ffffff', 'middle')
+    fig.label(44, 451, 'Both signatures cover the same digest. Changing the mode changes the committed output.', 20, MUTED)
+    fig.save('pq-hybrid')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -238,3 +381,6 @@ if __name__ == '__main__':
         batching(writer)
     migration()
     verification()
+    pq_hybrid()
+    pq_space(read_spends())
+    pq_times(summarize_batches())

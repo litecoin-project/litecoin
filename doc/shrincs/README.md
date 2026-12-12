@@ -1,29 +1,27 @@
 # Post-quantum payments on Litecoin
 
-Research whitepaper • 11 December 2026 • Independent regtest implementation on Litecoin Core 24.x
+Research whitepaper • 12 December 2026 • Independent regtest implementation on Litecoin Core 24.x
 
 > **Use only disposable regtest coins.** The rules in this paper are inactive on public networks. A node without these rules can accept a spend of this witness version without checking a signature. Never transfer real LTC to the experimental scripts.
 
-## What does a smaller signature buy?
+## Which signatures work without a counter?
 
-**Abstract.** Can a Litecoin wallet keep the cost of a post-quantum payment near the cost of a Taproot payment, even if a user restores an old backup? This paper tests a hash-based signature with two ways to spend the same coin. The shorter path needs a trustworthy record of previous signing attempts. The longer path works after loss of that record, provided the owner still has the key material and parameters.
+**Abstract.** A Litecoin user may restore a seed on a second device while the first device still works. That makes a counter shared by both signers a difficult safety requirement. We tested three signature schemes that avoid one-time signing state and compared each with a version requiring an additional Schnorr signature.
 
-A one-input, one-output transaction takes **245 virtual bytes** with the shortest SHRINCS signature. That is 2.21 times a 111 vB Taproot payment. The same transaction takes **1,552 vB** in recovery mode. Compared with a modeled 1,030 vB ML-DSA-44 spend, the short path saves 76% of fee-paying size and the recovery path costs 51% more.
+On a private Litecoin regtest chain we confirmed 19 transactions covering ML-DSA-44, padded Falcon-512 and SQIsign Level I. We also repeated four SHRINCS spends. A second node checked the new block without first seeing the transactions in its mempool.
 
-### Findings at a glance
+### Main findings
 
-| Question | Result | Interpretation |
+| One input and one output | Weight-based size | Interpretation |
 |---|---|---|
-| Can an output stay small? | 34-byte script | A hash commits to a 48-byte key. |
-| Can ten payments share signing cost? | 675 vB total | One short signature and eleven outputs. |
-| What if a backup is stale? | 5,777-byte signature | Spend statelessly and rotate keys. |
-| Does MWEB inherit protection? | No | The experiment covers the base chain. |
+| ML-DSA-44 | 1,030 vB | Standardized reference with the fastest key generation of the new schemes. |
+| Falcon-512 | 488 vB | Smallest counter-free payment under the tested fee policy. |
+| SQIsign Level I | 167 vB | Smallest by weight and the slowest to verify on this host. |
+| SHRINCS | 245 or 1,552 vB | The minimum needs state. The larger path works without a counter. |
 
-### Scope of the experiment
+Adding Schnorr increased each single-input payment by 98 weight units, or 24 virtual bytes after rounding in these examples. The hybrid spending rule requires both signatures. The additional key introduces its own recovery requirements.
 
-The fork adds a verifier, an opt-in validation rule, transaction fixtures and an external signing demonstration. It asks what a specific witness design costs. It leaves network activation, production key custody and migration of unclaimed coins to separate proposals. None of the measurements establish cryptographic security.
-
-**Recommendation.** Continue testing short hash-based spends alongside a standardized stateless alternative. A wallet should offer the short path only when it can keep state across crashes and restores. The decision should depend on backup reliability as much as speed.
+**Recommendation.** Continue testing Falcon with Schnorr alongside ML-DSA-44. Prioritize cross-wallet restoration, hardware signing and full-block measurements before considering activation. These experiments establish interoperability within one test implementation. They cannot establish cryptographic security.
 
 ## The threat and the migration window
 
@@ -46,11 +44,11 @@ Changing Litecoin's Scrypt proof of work would leave every existing spending key
 
 ### Boundaries of the claim
 
-The proposed output requires a valid SHRINCS signature on an enforcing node. Its security depends on the draft construction, its parameters, correct software and safe signing. A stolen seed remains sufficient to spend. A recovery signature cannot repair an earlier misuse of a one-time signing key.
+A v3 output requires a SHRINCS signature. A v4 output requires the selected post-quantum signature and, in hybrid mode, Schnorr. A stolen backup containing all the signing material remains sufficient to spend. Recovery cannot repair earlier misuse of a one-time signing key.
 
 See [BIP 360 on key exposure](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki), [Litecoin's MWEB analysis](../mweb/quantum_resistance.md) and [NIST's post-quantum program](https://csrc.nist.gov/projects/post-quantum-cryptography).
 
-## One output with two signing modes
+## SHRINCS and its two signing modes
 
 ![A transfer into a 32-byte key commitment and its two spending paths](figures/migration.svg)
 
@@ -66,7 +64,7 @@ The stateless path uses a forest of small hash trees and a five-layer hypertree.
 
 > **Critical assumption.** Nodes cannot tell whether a signer used a one-time key for a different, unpublished transaction. The wallet must keep this promise even when nothing appears on the blockchain.
 
-## The exact regtest spending rule
+## The SHRINCS v3 spending rule
 
 **Network boundary.** Only a node started with both `-regtest` and `-regtestshrincs=1` applies this rule. Use a fresh data directory and matching peers. The option selects a consensus rule for that chain from the start. Changing the option does not revalidate a previously accepted history.
 
@@ -88,11 +86,107 @@ The experiment uses the existing [Bech32m encoding](https://github.com/bitcoin/b
 
 Policy accepts the recognized input only under the experiment and charges 32 signature-operation units. Block validation separately enforces the witness rule. The [interpreter](../../src/script/interpreter.cpp) and [verifier](../../src/crypto/shrincs.cpp) are the executable definitions.
 
-## Comparing transaction sizes
+## Six stateless spending conditions
+
+The new rule applies only to native witness v4 with a 32-byte program, encoded as `54 20` followed by the commitment. It requires a build with `--enable-regtest-pq` and a node started with `-regtest -regtestpq=1`. Versions 3 and 4 are independent private test choices.
+
+![Two signatures on the same spend](figures/pq-hybrid.svg)
+
+**Figure 2.** A hybrid output commits to both public keys. Its owner must supply both signatures. Removing the Schnorr items or changing the mode cannot turn it into a standalone spend.
+
+| Suite byte, hex | Algorithm | Public key | Signature |
+|---|---|---|---|
+| 01 or 81 | ML-DSA-44 | 1,312 B | 2,420 B |
+| 02 or 82 | Falcon-padded-512 | 897 B | 666 B |
+| 03 or 83 | SQIsign-p324-3 | 83 B | 200 B |
+
+The high bit selects hybrid mode. The witness contains the PQ signature and a suite byte prefixed to the PQ key. Hybrids append a 64-byte [BIP 340](https://bips.dev/340/) signature and a 32-byte x-only public key. The [verifier](../../src/script/regtest_pq.cpp) rejects other suites, lengths and item counts.
+
+The key tag `Litecoin/Regtest/PQ/Key` hashes the suite byte, PQ key and optional x-only key in order. The spend tag `Litecoin/Regtest/PQ/Spend` hashes that commitment followed by the default BIP 341 digest. Both algorithms sign the same 32 bytes. No annex, wrapping or alternative hash type is defined.
+
+## What a single payment costs
+
+![Weight and relay sizes for eight signature choices](figures/pq-space.svg)
+
+**Figure 3.** All outputs have a 34-byte script. The dark bars show the size calculated from weight. The extra pale blue segments show how the chosen validation budget raises the mempool fee estimate for SQIsign.
+
+### Where the extra bytes go
+
+A standalone witness contains two items. Adding a Schnorr signature and key adds 64 and 32 bytes, plus one length byte each. The item count still takes one byte. A 98 WU increase adds 24.5 vB before rounding. For these six transactions, the rounded difference was 24 vB.
+
+### Why the smallest payment can cost more
+
+This experiment assigns 32 signature-operation units per ML-DSA or Falcon input and 256 per SQIsign input, plus one for Schnorr. The node takes the larger of transaction weight and 20 times the operation count, divides by four and rounds up. A 665 WU SQIsign spend therefore occupies 167 vB by weight and has a 1,280 vB relay estimate.
+
+> These charges are research choices. They are adjustable and do not predict mainnet fees. The experiment paid a fixed 20,000 litoshi per transaction. With a charge of 32 units, the same SQIsign spend would be priced at 167 vB.
+
+## Multiple inputs and batched payouts
+
+Each row shows confirmed transaction sizes in weight-based virtual bytes. The two-input case spends two distinct coins. The last column sends ten payments plus change from a single input. All destinations use 34-byte scripts.
+
+| Mode | One input | Two inputs | Batch of ten |
+|---|---|---|---|
+| ML-DSA-44 | 1,030 | 2,006 | 1,460 |
+| ML-DSA-44 + Schnorr | 1,054 | 2,055 | 1,484 |
+| Falcon-512 | 488 | 921 | 918 |
+| Falcon-512 + Schnorr | 512 | 970 | 942 |
+| SQIsign I | 167 | 279 | 597 |
+| SQIsign I + Schnorr | 191 | 328 | 621 |
+| SHRINCS depth 1 | 245 | 436 | 675 |
+| SHRINCS stateless | 1,552 | — | — |
+
+### What batching changes
+
+One Falcon hybrid payment occupied 512 vB. Sharing the same input across ten payments and a change output brought that to 94.2 vB per recipient. For the ML-DSA hybrid the corresponding figure was 148.4 vB. Each additional input must provide its own authorization.
+
+For SQIsign with Schnorr the batch occupied 621 vB, or 62.1 vB per recipient. With the experimental charge the node priced it at 1,285 vB, or 128.5 per recipient. Batching may link recipients publicly.
+
+### Combining all six modes
+
+A six-input transaction spent one coin from every new mode and paid one output. It used 11,791 raw bytes and 12,688 WU. Its 643 signature-operation units produced a relay estimate of 3,215 vB against 3,172 vB by weight. The [19 measured spends](figures/pq-spends.csv) include both sizes and every input and output count.
+
+## Key generation and signing
+
+**What a wallet has to do.** A standalone signer generates one key pair. A hybrid signer also creates a fresh secp256k1 key and derives its x-only public key. Both sign the same transaction digest. Core's Schnorr signing routine also checks its own signature.
+
+| Mode | Keygen, µs | Sign, µs | Verify, µs |
+|---|---|---|---|
+| ML-DSA-44 | 215.000 | 422.966 | 81.971 |
+| ML-DSA-44 + Schnorr | 374.100 | 497.734 | 121.693 |
+| Falcon-512 | 7,574.250 | 482.219 | 41.731 |
+| Falcon-512 + Schnorr | 8,036.350 | 667.281 | 82.668 |
+| SQIsign I | 17,292.400 | 48,392.500 | 6,763.200 |
+| SQIsign I + Schnorr | 17,248.050 | 49,348.600 | 6,520.000 |
+
+### How to read the table
+
+Values are medians of 21 batch means, with one warmup batch omitted. Each batch measured key generation, signing or verification separately. For those three operations the counts per batch were 32, 32 and 256 for ML-DSA, 2, 16 and 256 for Falcon, and 2, 1 and 4 for SQIsign. The [raw observations](figures/pq-batches.csv) and [full ranges](figures/pq-summary.csv) accompany the paper.
+
+The benchmark used a single thread on a Xeon E3-1245 v5 under Windows 11. Core used GCC 16.2.0 at `-O1`, automatic SHA-256 dispatch and libsecp256k1. [liboqs 0.17.0](https://github.com/open-quantum-safe/liboqs/releases/tag/0.17.0) used a Release build with its own hash routines. The build enabled Falcon AVX2 and used the portable ML-DSA and SQIsign implementations.
+
+### A cost that the transaction size misses
+
+Falcon verified quickly, while key generation took about 35 times as long as ML-DSA in this build. A wallet that precomputes many fresh addresses should measure that cost separately. These timings exclude wallet storage, backup, network I/O and hardware devices.
+
+## Verifying the same kind of message
+
+![Verification medians and observed ranges on the same machine](figures/pq-times.svg)
+
+**Figure 4.** All nine verification cases ran in the same executable. A check uses a fixed valid signature on a 32-byte message. A hybrid check verifies both signatures. The benchmark excludes witness parsing, commitment construction and transaction hashing.
+
+### Comparing the results with SHRINCS
+
+The SHRINCS medians were 55.832 µs at depth one, 59.619 µs at depth nine and 351.936 µs for stateless verification. The first two cases used 256 checks per batch and the last used 64. SHRINCS signing still uses an external Python reference, so only native verification is compared across all four schemes.
+
+Standalone Falcon verified in 41.731 µs. Its hybrid took 82.668 µs, close to the 81.971 µs observed for ML-DSA alone. SQIsign took about 6.5 to 6.8 milliseconds. The two SQIsign ranges overlap. The lower median for the hybrid provides no evidence that adding work makes verification faster.
+
+> The data describes one host, compiler and provider configuration. Warm-cache signature checks cannot predict propagation time, full-block validation or initial synchronization on lower-power nodes.
+
+## Checking the weight model
 
 ![Modeled weight and virtual size by signature algorithm](figures/spend-size.svg)
 
-**Figure 2.** All rows use one input and one output. The P2WPKH output has a 22-byte script, all others have 34. Taproot carries its key in the previous output. SQIsign, Falcon and ML-DSA include a one-byte key type. The dedicated SHRINCS version omits it. The comparison measures cost across distinct security assumptions.
+**Figure 5.** All rows use one input and one output. The P2WPKH output has a 22-byte script, all others have 34. Taproot carries its key in the previous output. SQIsign, Falcon and ML-DSA include a one-byte key type. The dedicated SHRINCS version omits it. This model covers standalone signatures. All six v4 weights in the new measurements match it after adding 98 WU for each hybrid input.
 
 ### Where the ninefold estimate comes from
 
@@ -100,11 +194,11 @@ The [Litecoin v0.21.5.8 experiment by AMA-CSharp-Code](https://github.com/liteco
 
 For the compact example, the stripped transaction is 94 bytes. Add two marker and flag bytes, a witness count, three signature-length bytes, 548 signature bytes, one key-length byte and 48 key bytes. The result is **697 raw bytes**. Under [SegWit accounting](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki), weight is 4 × 94 + 603 = 979 WU. Divide by four and round up to get 245 vB. Nodes still transmit and initially validate the full witness.
 
-## When batching helps
+## Batching with compact SHRINCS
 
 ![Virtual bytes per payment for a shared input and one input per payment](figures/batching.svg)
 
-**Figure 3.** A payment service paying ten recipients from one input plus change needs 67.5 vB per recipient. Funding the same payments from ten inputs needs 239.6 vB per recipient. All signatures in this model take the shortest path.
+**Figure 6.** A payment service paying ten recipients from one input plus change needs 67.5 vB per recipient. Funding the same payments from ten inputs needs 239.6 vB per recipient. All signatures in this model take the shortest path.
 
 ### A cost model for wallet authors
 
@@ -119,17 +213,17 @@ For fewer than 253 inputs and outputs, let I count inputs and O count all output
 
 Batching shares a payment's overhead. Each input still needs its own signature. Combining unrelated payments also links recipients publicly. Wallets should make that privacy cost visible and avoid automatic consolidation across accounts. A deeper witness discount would reduce the fee size while leaving the bytes on the network unchanged.
 
-## What verification costs
+## Earlier SHRINCS benchmark
 
 ![Timing observations for three signature sizes, including medians and ranges](figures/verification.svg)
 
-**Figure 4.** Each bar shows the median of 21 batch means, with whiskers spanning their range. The three medians are 108.537, 112.582 and 676.762 microseconds. The recovery path took about 6.2 times as long as the shortest path on this host.
+**Figure 7.** Each bar shows the median of 21 batch means, with whiskers spanning their range. The three medians are 108.537, 112.582 and 676.762 microseconds. The recovery path took about 6.2 times as long as the shortest path on this host.
 
 ### Measurement protocol
 
-The run used Windows 11, an Intel Xeon E3-1245 v5 at 3.50 GHz, MSVC 19.52.37032, C++17 and `/O2`. Litecoin selected its standard SHA-256 implementation. Each case used a fixed valid vector with a 32-byte message. After 100 warmups, a steady clock measured 21 consecutive batches. [All 63 observations](figures/verification.csv) are preserved.
+An earlier run used Windows 11, an Intel Xeon E3-1245 v5 at 3.50 GHz, MSVC 19.52.37032, C++17 and `/O2`. Litecoin selected its standard SHA-256 implementation. Each case used a fixed valid vector with a 32-byte message. After 100 warmups, a steady clock measured 21 consecutive batches. [All 63 observations](figures/verification.csv) are preserved.
 
-Timing covers the C++ verifier only. Warm caches, repeated inputs, this compiler and this processor limit generalization. The experiment excludes signing, disk access, transaction digest construction, script dispatch, networking and block propagation. It does not estimate whole-node throughput.
+Keep these historical values separate from the GCC comparison. Timing covers the C++ verifier only. Warm caches, repeated inputs, this compiler and this processor limit generalization. The experiment excludes signing, disk access, transaction digest construction, script dispatch, networking and block propagation. It does not estimate whole-node throughput.
 
 ### A provisional limit
 
@@ -137,7 +231,7 @@ At 32 units per input, the existing 80,000-unit block budget allows at most 2,50
 
 ## Keeping the wallet recoverable
 
-**The counter belongs to the signer.** A chain rescan cannot discover a canceled payment, an abandoned fee replacement or a partially signed transaction that never left a device. All of these can consume one-time keys. The following design requirements apply to a future production wallet. The demonstration uses fresh disposable keys and implements no persistent counter store.
+**For compact SHRINCS the counter belongs to the signer.** A chain rescan cannot discover a canceled payment, an abandoned fee replacement or a partially signed transaction that never left a device. All of these can consume one-time keys. The following design requirements apply to a future production wallet. The demonstration uses fresh disposable keys and implements no persistent counter store.
 
 ### A wallet state machine
 
@@ -148,6 +242,10 @@ At 32 units per input, the existing 80,000-unit block budget allows at most 2,50
 | Crash after reservation | Leave the reserved leaf consumed. Losing capacity is preferable to signing twice with one leaf. |
 | Restore, rollback or conflicting devices | Disable stateful signing for that key. Use the stateless path with the original parameters and rotate into a fresh output. |
 | Lost seed or missing parameters | Stop. Stateless signing cannot reconstruct missing secrets or guess an unknown tree configuration. |
+
+### Restoring two copies of a wallet
+
+The stateless v4 signatures need no one-time state. A portable wallet still needs common seed derivation rules, address discovery and backup of the selected suite. Hybrid recovery must reconstruct both keys. Test restores in two independent wallets before relying on this property.
 
 ### What the user should see
 
@@ -163,7 +261,9 @@ The [reference specification](https://github.com/SHRINCS/shrincs-bip/blob/dca921
 
 Litecoin's optional MimbleWimble Extension Block (MWEB) adds a separate migration problem. A peg-out turns a withdrawal from MWEB into a transparent base-chain output. That destination can carry the experimental commitment. A payment that stays inside MWEB continues to use its existing cryptography.
 
-### A two-node experiment
+### Earlier SHRINCS wallet demonstration
+
+The earlier wallet-enabled v3 demonstration did not exercise v4 inputs.
 
 **Change.** An ordinary descriptor wallet pays a standard recipient and sets a fresh experimental address as the change destination. An external signer creates a compact signature for the change. A second node mines the payment. The wallet can route funds to this script without understanding how to manage the new secret key.
 
@@ -182,18 +282,18 @@ Litecoin's optional MimbleWimble Extension Block (MWEB) adds a separate migratio
 
 Litecoin's [MWEB design note](../mweb/quantum_resistance.md) describes switch commitments and a possible stricter proof for old coins. That is a starting point for the binding problem. It cannot by itself authorize a post-quantum payment or establish the safety of a migration. A transparent withdrawal also changes privacy. Users should opt in explicitly. See [LIP 4](https://github.com/litecoin-project/lips/blob/master/lip-0004.mediawiki).
 
-## Alternatives and Bitcoin research
+## Cryptographic maturity and Bitcoin research
 
-**Signature size is only one decision criterion.** The cost model holds the payment shape constant while changing the witness. It assumes public keys are revealed on spend. It does not claim that each candidate offers the same security level, wallet ergonomics or implementation maturity.
+**How mature are the candidates?** A smaller witness can demand more verification work. The schemes also have different security assumptions and parameter sets.
 
 | Candidate | Public key + signature | Decision for this experiment |
 |---|---|---|
 | SHRINCS | 48 + 548 to 5,777 B | Test both paths. Compact mode requires durable state. |
 | ML-DSA-44 | 1,312 + 2,420 B | Strong comparison point. Standardized, stateless, category 2. |
 | Falcon-512 padded | 897 + 666 B | Attractive size. Evaluate signing complexity and device support separately. |
-| SQIsign level I | 83 + 200 B | Very small proofs. Benchmark verification and review maturity first. |
+| SQIsign level I | 83 + 200 B | Smallest witness. Highest measured verification time. |
 
-Parameters come from the [SHRINCS draft](https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/SHRINCS.md), [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), [liboqs Falcon data](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html) and the [SQIsign project](https://sqisign.org/). Only SHRINCS is implemented in this branch.
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) specifies ML-DSA. The tested [padded Falcon](https://github.com/open-quantum-safe/liboqs/blob/0.17.0/docs/algorithms/sig/falcon.md) precedes final FN-DSA standardization. The [NIST team](https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/7z-y5qp-W2Y/m/a11CmUsuBQAJ) is still working on its signing procedure. [SQIsign](https://sqisign.org/) entered [NIST's third round](https://csrc.nist.gov/news/2026/nist-advances-9-candidates-to-the-3rd-round-of-pqc). The SHRINCS draft is experimental.
 
 ### Three decisions in the Bitcoin discussion
 
@@ -205,56 +305,54 @@ Parameters come from the [SHRINCS draft](https://github.com/SHRINCS/shrincs-bip/
 
 ## Evidence and limits
 
-The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com/litecoin-project/litecoin/commit/8ea37272881ecb70ea788fe1997f9620fb40c473). The verifier is a C++17 implementation using Core's SHA-256. An independently maintained [Python reference](https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/impl/shrincs.py) supplies signatures. The offline test reads public fixtures and requires no network download once built.
+The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com/litecoin-project/litecoin/commit/8ea37272881ecb70ea788fe1997f9620fb40c473). The new test uses ephemeral liboqs keys for signing and the Python test framework for independent Schnorr signatures. The C++ node verifies them with the same liboqs release and Core's secp256k1 library. Independent cryptographic review remains necessary.
 
-### What reviewers can check
+### What the checks establish
 
-| Layer | Evidence and limits |
+| Check | Result and boundary |
 |---|---|
-| Primitive | Compare the three compiled vectors and regenerated signatures. Alter a root, message, index or encoded length. The sample covers selected encodings. |
-| Policy | Check disabled and enabled behavior, fees, weight and the per-input charge reported in a block template. |
-| Consensus | Submit a block containing a changed signature. Confirm rejection separately from relay. Disconnect and reconsider a valid block. |
-| Wallet | Exercise change and a matured MWEB withdrawal with new keys. The external demo holds secrets in memory. |
-| Cost | Recompute serialized sizes and benchmark verification. The results omit signing latency and wallet storage cost. |
+| Native tests | 60 selected cases passed, covering scripts, transaction checks, caches, signature operation counts, network gating and SHRINCS vectors. |
+| Build and network | A separate build without liboqs rejected the v4 flag and passed the v3 test. The enabled build refused the v4 flag on mainnet, testnet and signet. |
+| Stateless spends | Both nodes confirmed 19 cases. One received the completed block with an empty mempool. The mining node disconnected and reconsidered the block. |
+| Negative cases | Changed signatures, lengths, keys, mode, amount and input ordering failed. Invalid blocks were rejected independently of mempool policy. |
+| Regression | The v3 test confirmed all four original payments. Reference vectors regenerated exactly. CLTV, NULLDUMMY, CSV activation and SegWit P2P tests also passed. |
+| Scope | The current run used a walletless Windows build. The prior v3 wallet and MWEB demo remains separate. These checks cover a subset of Core's suite. |
 
-### What would justify another stage?
+### What should happen next?
 
-Obtain independent cryptographic review of the draft and at least one more interoperable implementation. Test crash recovery with hardware-backed state, competing devices, fee replacement and restores. Study resource limits on low-power nodes and validate full blocks. Price recovery and dust under realistic fee conditions. Specify descriptor backups, hardware signing, multisignature workflows and migration of MWEB value before any deployment decision.
+Measure mixed full blocks on slower CPUs and compare optimized implementations. Review the suite binding, randomness requirements and hardware signing behavior. Specify interoperable key derivation and descriptor backups. Test a restore into independent wallet software while the original device is still active.
 
-### How often can wallets afford recovery?
-
-Suppose a fraction f of single-input payments uses recovery and every other payment uses the shortest possible signature. The mean is 245 + 1,307f vB. At 10% recovery the mean is 375.7 vB. At about 60% it reaches the 1,030 vB ML-DSA-44 comparison. Deeper stateful paths lower that threshold. These scenarios illustrate sensitivity to wallet behavior, with no assumption about actual recovery rates.
-
-### Conclusion
-
-The minimum case reduces the original ninefold estimate to about 2.2 times Taproot for a single payment. Its value depends on how often wallets can safely use that path. The most useful next experiment would measure the distribution of signing depths, retries and restorations across realistic wallet workloads. A single best-case payment cannot predict network capacity.
+**Decision.** Falcon with Schnorr warrants further testing for its balance of weight and verification time. ML-DSA remains a standardized reference. SQIsign's verification cost deserves attention before its small witness can translate into a practical capacity estimate. No algorithm is selected for activation.
 
 ## Reproducing the study
 
-Use a disposable checkout of [the research branch](https://github.com/BerkanYildiz/litecoin/tree/pq/regtest-shrincs) and a separate regtest data directory. Start with the [Unix build guide](../build-unix.md). The following commands assume installed build dependencies, SQLite wallet support, Python 3.10 or later and an active virtual environment.
+Use an isolated checkout of this revision. The [comparison guide](../../contrib/ltc-shrincs/comparison.md) gives the build recipe and the exact liboqs revision. Start with the [Unix build dependencies](../build-unix.md). The commands below assume the shared research library is installed, its pkg-config path is set and `LTC_REGTEST_OQS_LIB` points to that library. Keep an unmodified copy of the original results.
 
 ### Build and test
 
 ```sh
-./autogen.sh
-./configure --without-gui --without-bdb --enable-bench
-make -j4
 python3 -m pip install blake3 ./test/functional/litecoin_scrypt
-src/test/test_litecoin --run_test='*shrincs*'
+./autogen.sh
+./configure --without-gui --disable-wallet --without-bdb \
+  --disable-fuzz-binary --enable-bench --enable-regtest-pq
+make -j4 -C src litecoind litecoin-cli test/test_litecoin bench/bench_pq
+src/test/test_litecoin --run_test=shrincs_tests
 python3 test/functional/feature_shrincs.py
-src/bench/bench_litecoin -filter='SHRINCS.*'
+python3 test/functional/feature_pq.py --pq-results=spends.csv
+src/bench/bench_pq > batches.csv
 python3 doc/shrincs/generate_figures.py
 ```
 
-The native benchmark uses its own sampling protocol. It will produce new timings. The figure generator instead reads the original measurement CSV and recomputes the transaction model. The [signing guide](../../contrib/ltc-shrincs/README.md) includes the pinned source download, digest check, full fixture regeneration and the separate two-node demo.
+Run the benchmark separately on an idle host. Fresh keys change transaction identifiers. The fixed-size encodings should reproduce the same weights. The generator validates the checked-in measurements and renders the figures. New runs stay separate until the source CSVs are explicitly replaced.
 
 ### Data and source index
 
-| Artifact | How to use it |
+| Artifact | Where to look |
 |---|---|
-| [Model CSV](figures/model.csv) and [generator](generate_figures.py) | Inspect transaction shapes, lengths, weights and rounding in Figures 2 and 3. |
-| [Timing CSV](figures/verification.csv) and [benchmark](../../src/bench/shrincs.cpp) | Inspect raw batch means and run a separate benchmark on your host. |
-| [Functional test](../../test/functional/feature_shrincs.py) and [vectors](../../contrib/ltc-shrincs/vectors.json) | Recreate the funding transaction and four signed cases. |
-| [Native tests](../../src/test/shrincs_tests.cpp) and [wallet demo](../../contrib/ltc-shrincs/demo.py) | Inspect network gating, witness handling and restoration. |
+| [Native benchmark](../../src/bench/pq.cpp) | Key generation, signing and verification loops. |
+| [Functional test](../../test/functional/feature_pq.py) | Funding, signing, mutation checks and 19 payments. |
+| [Native verifier](../../src/script/regtest_pq.cpp) | Suite selection, key commitment and both signatures. |
+| [SHRINCS signing guide](../../contrib/ltc-shrincs/README.md) | Pinned reference vectors, wallet migration and peg-out. |
+| [Figure generator](generate_figures.py) | Raw sizes, summary statistics and charts. |
 
-> **Research status.** Independent work for public review. No Litecoin network upgrade is scheduled by this document. The test vectors are public and have no value as secrets.
+> Research only. The test data has no monetary value. Neither experimental witness version is allocated on Litecoin mainnet.
