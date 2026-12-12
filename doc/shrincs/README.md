@@ -21,7 +21,9 @@ On a private Litecoin regtest chain we confirmed 19 transactions covering ML-DSA
 
 Adding Schnorr increased each single-input payment by 98 weight units, or 24 virtual bytes after rounding in these examples. The hybrid spending rule requires both signatures. The additional key introduces its own recovery requirements.
 
-**Recommendation.** Continue testing Falcon with Schnorr alongside ML-DSA-44. Prioritize cross-wallet restoration, hardware signing and full-block measurements before considering activation. These experiments establish interoperability within one test implementation. They cannot establish cryptographic security.
+**Follow-up.** A second signer restored all 12 hybrid scripts from one disposable backup. In separate block trials, Falcon with Schnorr fit 1,953 payments and ML-DSA with Schnorr fit 948. Both used almost the entire weight allowance. SQIsign reached the experimental verification budget first.
+
+**Recommendation.** Continue testing Falcon with Schnorr alongside ML-DSA-44. The next steps are independent wallet implementations, hardware signing and repeat measurements on lower-power nodes. The experiments cannot establish cryptographic security.
 
 ## The threat and the migration window
 
@@ -303,6 +305,45 @@ Litecoin's [MWEB design note](../mweb/quantum_resistance.md) describes switch co
 
 **Decide what happens to old coins.** [BIP 361](https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki) explores a migration and retirement policy. Restricting the spending of dormant balances is a separate governance choice. These discussions and the [researchers' prioritization statement](https://delvingbitcoin.org/t/joint-statement-on-post-quantum-signature-prioritization/3166) confer no deployment authority on either network.
 
+## Which limit fills a block first?
+
+![Payments per block, utilization of both limits and connection times on two nodes](figures/pq-blocks.svg)
+
+**Figure 8.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
+
+### Space and verification work
+
+The [benchmark](../../contrib/ltc-shrincs/bench_blocks.py) stops before the next payment in the pattern would exceed 4,000,000 weight units or 80,000 sigop units. A Falcon hybrid block fit 1,953 payments, just over twice the 948 ML-DSA hybrids. The Taproot control fit 9,007. SQIsign filled 79,872 sigop units with 312 payments using only 208,292 weight units. Other types of payment could still use the remaining space.
+
+The mixed pattern alternates Taproot with each of the six v4 modes in turn. It fit 749 Taproot and 748 v4 payments. The next SQIsign input would have exceeded the verification budget. The result depends on the order, transaction shape and provisional charges.
+
+The provisional charges do little to equalize validation time. With one thread, the median SQIsign block took 2.13 seconds to connect, about 21 times the 0.10 seconds for standalone ML-DSA. A deployment proposal would need to justify a CPU budget on slower nodes.
+
+### What the clock measures
+
+Core logged the time to connect each block on the same Xeon host with one or four script verification threads. This includes input processing and script checks. It excludes signing, RPC transfer, propagation and the later cache flush. The [first run](figures/pq-blocks-initial.csv) overlapped other tests. The [repeat](figures/pq-blocks.csv) ran separately. These small samples cannot predict network throughput or initial synchronization.
+
+## Can a second signer recover the funds?
+
+The [recovery test](../../contrib/ltc-shrincs/restore.py) gives a new process the same disposable 32-byte backup as the first. It receives no signing history or address index. Both run the same test software with a fixed set of derivation rules. One uses a distribution build of liboqs 0.17.0, the other a generic build without the Falcon AVX2 implementation.
+
+### Restore while the first device still works
+
+For ML-DSA-44 and Falcon-512, both with Schnorr, the first process derives three receive and three change scripts per scheme. The test funds receive indexes 0 and 2, leaving a gap. It signs and discards a payment for each scheme before relaying a different payment. A scan could never recover the discarded signatures.
+
+| Test | Observed result |
+|---|---|
+| Unrelated backup | The scan found no outputs. The signer refused a mismatched input. |
+| Original signer still running | A fresh process reconstructed all 12 scripts and found the four funded outputs. |
+| Fee replacement | The opt-in node accepted both replacements. The default node rejected them in its mempool, then accepted the block containing them. |
+| Both signers closed | A third process recovered the change and the unused funds beyond the gap. It spent both inputs together for each scheme. The two nodes agreed on the remaining balances. |
+
+### What a backup must preserve
+
+No signing counter was needed. A fixed scan window, version, suite, key generation method and branch convention were built into the test. Independent wallets would have to agree on these details or record them with the backup. The test covers two builds of the same library on one computer. It does not demonstrate recovery in another wallet product.
+
+> The fixture uses a process-wide randomness callback only for test key generation. It restores system randomness before signing. This experiment supplies no production seed format, persistent key store or hardware wallet integration.
+
 ## Evidence and limits
 
 The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com/litecoin-project/litecoin/commit/8ea37272881ecb70ea788fe1997f9620fb40c473). The new test uses ephemeral liboqs keys for signing and the Python test framework for independent Schnorr signatures. The C++ node verifies them with the same liboqs release and Core's secp256k1 library. Independent cryptographic review remains necessary.
@@ -320,7 +361,7 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 
 ### What should happen next?
 
-Measure mixed full blocks on slower CPUs and compare optimized implementations. Review the suite binding, randomness requirements and hardware signing behavior. Specify interoperable key derivation and descriptor backups. Test a restore into independent wallet software while the original device is still active.
+Repeat the block measurements on slower CPUs with more varied keys, transaction shapes and MWEB activity. Review the suite binding, randomness requirements and hardware signing behavior. Specify interoperable key derivation and descriptor backups, then test a restore in independent wallet software.
 
 **Decision.** Falcon with Schnorr warrants further testing for its balance of weight and verification time. ML-DSA remains a standardized reference. SQIsign's verification cost deserves attention before its small witness can translate into a practical capacity estimate. No algorithm is selected for activation.
 
@@ -340,10 +381,12 @@ src/test/test_litecoin --run_test=shrincs_tests
 python3 test/functional/feature_shrincs.py
 python3 test/functional/feature_pq.py --pq-results=spends.csv
 src/bench/bench_pq > batches.csv
+python3 contrib/ltc-shrincs/restore.py
+python3 contrib/ltc-shrincs/bench_blocks.py --results=blocks.csv
 python3 doc/shrincs/generate_figures.py
 ```
 
-Run the benchmark separately on an idle host. Fresh keys change transaction identifiers. The fixed-size encodings should reproduce the same weights. The generator validates the checked-in measurements and renders the figures. New runs stay separate until the source CSVs are explicitly replaced.
+Use `--restore-lib` for the second build as described in the guide. Run benchmarks separately on an idle host. Use a new CSV path for each run. Fresh keys change transaction IDs. The figure generator checks the recorded data and leaves new trials separate.
 
 ### Data and source index
 

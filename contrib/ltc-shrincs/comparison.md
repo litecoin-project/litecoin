@@ -62,3 +62,38 @@ Run the remaining functional regressions with `feature_cltv.py`, `feature_nulldu
 [Raw timing data](../../doc/shrincs/figures/pq-batches.csv) records 21 batches after one discarded warmup batch per series. The [summary](../../doc/shrincs/figures/pq-summary.csv) reports minimum, median and maximum of batch means in microseconds. Each mean is `elapsed_ns / iterations / 1000`. Key generation includes the x-only public key in hybrid mode. Hybrid signing includes Core's Schnorr self-check. Verification reuses a valid signature and public key over a precomputed 32-byte message. SHRINCS uses the same fixed C++ verification vectors as the original benchmark. There is no native SHRINCS signer in this build.
 
 Copy the two new CSVs to `doc/shrincs/figures/pq-spends.csv` and `pq-batches.csv` only when deliberately replacing the recorded dataset. The figure generator otherwise reads and validates the checked-in data. For stable timings run the benchmark on an idle host separately from compilation and functional tests. Record compiler, CPU, enabled providers and optimization paths with every comparison.
+
+## Restore both hybrid keys on regtest
+
+The [restore demo](restore.py) creates its own random 32-byte test backup in memory. It accepts no user seed. It needs the v4 build above, including the shared library path. A single build suffices for a smoke test. To repeat the two-build experiment on Linux, also compile the pinned liboqs checkout for a generic target.
+
+```sh
+cmake -G Ninja -S "$pqdir/liboqs" -B "$pqdir/generic" \
+  -DCMAKE_BUILD_TYPE=Release -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON \
+  -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=OFF -DOQS_OPT_TARGET=generic \
+  -DOQS_MINIMAL_BUILD='SIG_ml_dsa_44;SIG_falcon_padded_512'
+cmake --build "$pqdir/generic"
+python3 contrib/ltc-shrincs/restore.py --restore-lib="$pqdir/generic/lib/liboqs.so"
+```
+
+For an out-of-tree Core build pass `--configfile=/path/to/build/test/config.ini` to each script. The recorded Windows run used `bin/liboqs.dll` in the generic build. Its Falcon signer used the portable code. The distribution build enabled Falcon AVX2. Both used the portable ML-DSA code.
+
+Each child process regenerates the same six paths per hybrid suite. It checks a public fixture before deriving the fresh test keys. The fixture labels the path with the ASCII string `Litecoin/Regtest/PQ/Restore/v1`, one hybrid suite byte, one branch byte (0 for receive and 1 for change) and a big-endian four-byte address index. The test uses separate HMAC-SHA512 outputs keyed by the backup for the suffixes `/pq` and `/schnorr`. It takes the first 32 bytes for ML-DSA or 48 for Falcon, and the first 32 bytes of the separate Schnorr result. An invalid test scalar stops the run.
+
+This convention exists solely to compare two builds. The liboqs callback affects the entire process. Each isolated signer checks the exact key-generation request and switches back to system randomness before signing. Keep this callback out of nodes and wallets. The demo has no persistent storage, user key imports or open-ended address discovery.
+
+The original signer discards one signed payment per scheme before broadcasting another. The restored signer finds the funds via `scantxoutset` without receiving a transaction log. One node runs with default replacement policy. The other sets `-mempoolreplacement=1` for the opt-in fee bump. Both must accept the mined replacements. After the signers exit, a fresh process spends change and an output beyond a gap in receive indexes. An unrelated backup must find nothing and refuse the mismatched coin.
+
+## Measure block connection time
+
+Run the [paired benchmark](bench_blocks.py) on an idle host. Both nodes use the v4 build. They stay disconnected and accept the same serialized blocks in alternating order. The default run takes several minutes. Use a new destination each time.
+
+```sh
+python3 contrib/ltc-shrincs/bench_blocks.py --results="$pqdir/blocks.csv"
+```
+
+Each round covers Taproot, the six v4 modes and a mixture alternating Taproot with ML-DSA, Falcon and SQIsign, standalone then hybrid for each. The order of the eight blocks rotates each round. Each payment spends a distinct mature coinbase output and pays one 34-byte destination. The script reuses a key per mode. It stops before the next payment in the pattern exceeds the weight or sigop limit. The limit column describes that pattern only. The sigop column is calculated from the suite charges. Both nodes verify the block and the script checks that the new tip matches.
+
+The CSV uses the [Connect total timer](../../src/validation.cpp) from each node's bench log. The timer includes connecting the block and waiting for input checks. It excludes constructing signatures, RPC submission and the later cache flush. `-par=1` and `-par=4` set the script verification thread count on one physical machine. They do not model two CPU architectures.
+
+The [initial run](../../doc/shrincs/figures/pq-blocks-initial.csv) and [separate repeat](../../doc/shrincs/figures/pq-blocks.csv) contain three rounds each. The first overlapped the recovery harness. Figure 8 reports medians across both runs. The generator checks the eight workloads, the coinbase height encoding, the weight and sigop arithmetic and distinct block hashes across both files. Use the default three rounds when reproducing those files.

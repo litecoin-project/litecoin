@@ -371,6 +371,80 @@ def pq_hybrid():
     fig.save('pq-hybrid')
 
 
+def block_measurements():
+    """Check both block runs against the measured input sizes and sigop charges."""
+    costs = {'Taproot': (162, 444, 0)}
+    with (OUT / 'pq-spends.csv').open(encoding='ascii') as stream:
+        for row in csv.DictReader(stream):
+            if row['inputs'] == row['outputs'] == '1':
+                costs[row['scheme']] = tuple(int(row[k]) for k in ('raw_B', 'weight_WU', 'sigops'))
+    patterns = {name: [name] for name in costs}
+    patterns['Mixed'] = [item for name in costs if name != 'Taproot' for item in ('Taproot', name)]
+    groups = {name: [] for name in patterns}
+    hashes = set()
+    for file in ('pq-blocks-initial.csv', 'pq-blocks.csv'):
+        with (OUT / file).open(encoding='ascii') as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 24
+        assert {(r['scheme'], int(r['round'])) for r in rows} == {(n, i) for n in patterns for i in range(1, 4)}
+        for height, row in enumerate(rows, start=125):
+            name = row['scheme']
+            count = int(row['payments'])
+            pattern = patterns[name]
+            assert 0 < count <= 4000000 // 444
+            order = (pattern * (1 + count // len(pattern)))[:count]
+            assert order.count('Taproot') == int(row['taproot'])
+            size, weight, cost = (sum(costs[n][i] for n in order) for i in range(3))
+            # The height in the coinbase script grows by one byte at height 128.
+            extra = int(height >= 128)
+            assert int(row['bytes']) == size + 229 + extra
+            assert int(row['weight_WU']) == weight + 808 + 4 * extra
+            assert cost == int(row['sigops']) <= 80000
+            weight = int(row['weight_WU'])
+            assert weight <= 4000000
+            _, next_weight, next_cost = costs[pattern[count % len(pattern)]]
+            if row['limit'] == 'weight':
+                assert weight + next_weight > 4000000
+            else:
+                assert row['limit'] == 'sigops' and cost + next_cost > 80000
+            assert row['block_hash'] not in hashes
+            hashes.add(row['block_hash'])
+            assert float(row['par1_ms']) > 0 and float(row['par4_ms']) > 0
+            groups[name].append(row)
+    return groups
+
+
+def block_costs():
+    """Show how the two block limits affect payment counts and measured connection time."""
+    groups = block_measurements()
+    fig = Figure(608, 'What limits each block?',
+                 'Six blocks per row  /  Bars show the share of each budget used. Times are medians in milliseconds.',
+                 'SQIsign reaches the provisional sigop limit at about 5% of the weight budget. '
+                 'Falcon and ML-DSA fill the weight budget first.')
+    fig.label(42, 149, 'Spending mode', 19, MUTED, bold=True)
+    for x, label in ((404, 'Payments'), (935, '1 thread'), (1076, '4 threads')):
+        fig.label(x, 149, label, 19, MUTED, 'end', True)
+    fig.label(437, 149, 'Weight', 19, BLUE, bold=True)
+    fig.label(636, 149, 'Sigops', 19, TEAL, bold=True)
+    for i, (name, rows) in enumerate(groups.items()):
+        y = 188 + 47 * i
+        assert len({row['payments'] for row in rows}) == 1
+        fig.label(42, y + 7, NAMES.get(name, name), 20, bold=True)
+        fig.label(404, y + 7, f"{int(rows[0]['payments']):,}", 20, INK, 'end', True)
+        for x, key, limit, color in [(437, 'weight_WU', 4000000, BLUE), (636, 'sigops', 80000, TEAL)]:
+            share = median(int(r[key]) for r in rows) / limit
+            fig.box(x, y - 9, 110, 18, '#e3ecf4')
+            if share:
+                fig.box(x, y - 9, share * 110, 18, color)
+            fig.label(x + 169, y + 6, f'{share:.0%}', 18, MUTED, 'end')
+        for x, field in [(935, 'par1_ms'), (1076, 'par4_ms')]:
+            elapsed = median(float(r[field]) for r in rows)
+            fig.label(x, y + 7, f'{elapsed:,.1f}', 20, INK, 'end', True)
+    fig.path('M42 547 H1076')
+    fig.label(42, 581, 'Shares rounded. A zero sigop charge for Taproot still requires a signature check.', 19)
+    fig.save('pq-blocks')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -384,3 +458,4 @@ if __name__ == '__main__':
     pq_hybrid()
     pq_space(read_spends())
     pq_times(summarize_batches())
+    block_costs()
