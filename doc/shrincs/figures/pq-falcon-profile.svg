@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="480" viewBox="0 0 1120 480" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Which Go changes reproduced the funded keys?</title>
+<desc id="description">Stock Go and the input length change alone matched zero keys. The sampler matched 7,673. The solver matched 8,189. Correcting arithmetic order brought the total to 8,192.</desc>
+<rect x="0" y="0" width="1120" height="480" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Which Go changes reproduced the funded keys?</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">128 public backups  /  32 indices per branch  /  4,096 receive and 4,096 change paths</text>
+<text x="42" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Key generation procedure</text>
+<text x="448" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Share of programs recovered</text>
+<text x="926" y="149" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Matched</text>
+<text x="1076" y="149" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Missed</text>
+<text x="42" y="195" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Stock Go</text>
+<rect x="448" y="178" width="335" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="448" y="178" width="0" height="20" rx="0" fill="#245db7"/>
+<text x="926" y="196" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">0</text>
+<text x="1076" y="196" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">8,192</text>
+<text x="42" y="247" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">48-byte input only</text>
+<rect x="448" y="230" width="335" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="448" y="230" width="0" height="20" rx="0" fill="#245db7"/>
+<text x="926" y="248" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">0</text>
+<text x="1076" y="248" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">8,192</text>
+<text x="42" y="299" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Add the original sampler</text>
+<rect x="448" y="282" width="335" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="448" y="282" width="313.776" height="20" rx="0" fill="#245db7"/>
+<text x="926" y="300" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">7,673</text>
+<text x="1076" y="300" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">519</text>
+<text x="42" y="351" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Match the solver schedule</text>
+<rect x="448" y="334" width="335" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="448" y="334" width="334.877" height="20" rx="0" fill="#245db7"/>
+<text x="926" y="352" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">8,189</text>
+<text x="1076" y="352" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">3</text>
+<text x="42" y="403" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Preserve arithmetic order</text>
+<rect x="448" y="386" width="335" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="448" y="386" width="335" height="20" rx="0" fill="#007467"/>
+<text x="926" y="404" font-size="23" fill="#007467" text-anchor="end" font-weight="700">8,192</text>
+<text x="1076" y="404" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">0</text>
+<path d="M42 429 H1076" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="42" y="459" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Each row adds one change. The three remaining misses are too small to see at chart scale.</text>
+</svg>

@@ -579,6 +579,8 @@ crypto_libbitcoin_crypto_base_la_SOURCES = \
   crypto/sha3.h \
   crypto/sha512.cpp \
   crypto/sha512.h \
+  crypto/shrincs.cpp \
+  crypto/shrincs.h \
   crypto/siphash.cpp \
   crypto/siphash.h \
   libmw/src/crypto/Hasher.cpp
@@ -647,6 +649,8 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
   script/bitcoinconsensus.cpp \
   script/interpreter.cpp \
   script/interpreter.h \
+  script/regtest_pq.cpp \
+  script/regtest_pq.h \
   script/script.cpp \
   script/script.h \
   script/script_error.cpp \

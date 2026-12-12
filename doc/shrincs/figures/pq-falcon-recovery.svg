@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="460" viewBox="0 0 1120 460" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">One backup, two ways to obtain the verifying key</title>
+<desc id="description">Bouncy Castle reproduced all six funded keys. Go verified all six signatures with the supplied keys and rejected all six with the Falcon keys it regenerated from the backup.</desc>
+<rect x="0" y="0" width="1120" height="460" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">One backup, two ways to obtain the verifying key</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Falcon-512 + Schnorr  /  Three receive paths and three change paths  /  One public backup</text>
+<text x="42" y="153" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Check</text>
+<text x="510" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">R0</text>
+<text x="591" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">R1</text>
+<text x="672" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">R2</text>
+<text x="753" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">C0</text>
+<text x="834" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">C1</text>
+<text x="915" y="153" font-size="19" fill="#415a74" text-anchor="middle" font-weight="700">C2</text>
+<text x="1076" y="153" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Pass</text>
+<text x="42" y="206" font-size="21" fill="#122d4e" text-anchor="start" font-weight="700">Bouncy Castle restores the funded key</text>
+<rect x="476" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="510" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="557" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="591" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="638" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="672" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="719" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="753" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="800" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="834" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="881" y="177" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="915" y="206" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<text x="1076" y="207" font-size="24" fill="#007467" text-anchor="end" font-weight="700">6 / 6</text>
+<text x="42" y="268" font-size="21" fill="#122d4e" text-anchor="start" font-weight="700">Go verifies with the supplied key</text>
+<rect x="476" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="510" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="557" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="591" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="638" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="672" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="719" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="753" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="800" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="834" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<rect x="881" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
+<text x="915" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
+<text x="1076" y="269" font-size="24" fill="#007467" text-anchor="end" font-weight="700">6 / 6</text>
+<text x="42" y="330" font-size="21" fill="#122d4e" text-anchor="start" font-weight="700">Go verifies with its stock-derived key</text>
+<rect x="476" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="510" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<rect x="557" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="591" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<rect x="638" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="672" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<rect x="719" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="753" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<rect x="800" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="834" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<rect x="881" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
+<text x="915" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
+<text x="1076" y="331" font-size="24" fill="#883b08" text-anchor="end" font-weight="700">0 / 6</text>
+<path d="M42 367 H1076" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="42" y="400" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">The same digest and Falcon signature were used in both Go checks. Only the public key changed.</text>
+<text x="42" y="432" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">R = receive. C = change. All six Schnorr keys matched across all three implementations.</text>
+</svg>

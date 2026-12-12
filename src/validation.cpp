@@ -808,6 +808,15 @@ private:
     bool m_rbf{false};
 };
 
+/** Apply the same opt-in witness rules to policy, accounting and block validation. */
+static unsigned int RegtestScriptFlags(const Consensus::Params& params)
+{
+    unsigned int flags{0};
+    if (params.regtest_shrincs) flags |= SCRIPT_VERIFY_REGTEST_SHRINCS;
+    if (params.regtest_pq) flags |= SCRIPT_VERIFY_REGTEST_PQ;
+    return flags;
+}
+
 bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 {
     AssertLockHeld(cs_main);
@@ -1008,7 +1017,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return false; // state filled in by CheckTxInputs
     }
 
-    if (m_pool.m_require_standard && !AreInputsStandard(tx, m_view)) {
+    const unsigned int flags{STANDARD_SCRIPT_VERIFY_FLAGS | RegtestScriptFlags(m_active_chainstate.m_chainman.GetConsensus())};
+    if (m_pool.m_require_standard && !AreInputsStandard(tx, m_view, flags)) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs");
     }
 
@@ -1017,7 +1027,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_WITNESS_MUTATED, "bad-witness-nonstandard");
     }
 
-    int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, STANDARD_SCRIPT_VERIFY_FLAGS);
+    int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, flags);
 
     // ws.m_modified_fees includes any fee deltas from PrioritiseTransaction
     ws.m_modified_fees = ws.m_base_fees;
@@ -1214,7 +1224,7 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    constexpr unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    const unsigned int scriptVerifyFlags{STANDARD_SCRIPT_VERIFY_FLAGS | RegtestScriptFlags(m_active_chainstate.m_chainman.GetConsensus())};
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2038,14 +2048,23 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
     if (!txdata.m_spent_outputs_ready) {
         std::vector<CTxOut> spent_outputs;
         spent_outputs.reserve(tx.vin.size());
+        bool needs_regtest_hashes{false};
 
         for (const auto& txin : tx.vin) {
             const COutPoint& prevout = txin.prevout;
             const Coin& coin = inputs.AccessCoin(prevout);
             assert(!coin.IsSpent());
             spent_outputs.emplace_back(coin.out);
+            const auto& script = coin.out.scriptPubKey;
+            if (((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && script.size() == 2 + SHRINCS_PROGRAM_SIZE &&
+                 script[0] == OP_3 && script[1] == SHRINCS_PROGRAM_SIZE) ||
+                ((flags & SCRIPT_VERIFY_REGTEST_PQ) && script.size() == 2 + REGTEST_PQ_PROGRAM_SIZE &&
+                 script[0] == OP_4 && script[1] == REGTEST_PQ_PROGRAM_SIZE)) {
+                needs_regtest_hashes = true;
+            }
         }
-        txdata.Init(tx, std::move(spent_outputs));
+        // Regtest v3 and v4 signatures also need the BIP341 input amount and script hashes.
+        txdata.Init(tx, std::move(spent_outputs), /*force=*/needs_regtest_hashes);
     }
     assert(txdata.m_spent_outputs.size() == tx.vin.size());
 
@@ -2280,6 +2299,7 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // For simplicity, always leave P2SH+WITNESS+TAPROOT on except for the two
     // violating blocks.
     uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT};
+    flags |= RegtestScriptFlags(consensusparams);
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
         flags = it->second;

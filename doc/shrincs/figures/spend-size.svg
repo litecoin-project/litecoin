@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="688" viewBox="0 0 1120 688" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Block space for a single spend</title>
+<desc id="description">The minimum SHRINCS spend costs 245 virtual bytes. Stateless signing raises that to 1,552.</desc>
+<rect x="0" y="0" width="1120" height="688" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Block space for a single spend</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Model  /  One input, one output, no change. Each witness contains one signature.</text>
+<rect x="44" y="135" width="18" height="18" rx="0" fill="#122d4e"/>
+<text x="73" y="151" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Base transaction</text>
+<rect x="292" y="135" width="18" height="18" rx="0" fill="#245db7"/>
+<text x="321" y="151" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Witness, marker and flag</text>
+<text x="972" y="151" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Weight (WU)</text>
+<text x="1074" y="151" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Size (vB)</text>
+<path d="M292 180 V596" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="292" y="625" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">0</text>
+<path d="M432 180 V596" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="432" y="625" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">1,600</text>
+<path d="M572 180 V596" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="572" y="625" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">3,200</text>
+<path d="M712 180 V596" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="712" y="625" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">4,800</text>
+<path d="M852 180 V596" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="852" y="625" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">6,400</text>
+<text x="44" y="213" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">SegWit v0 P2WPKH</text>
+<rect x="292" y="195" width="28.7" height="22" rx="0" fill="#122d4e"/>
+<rect x="320.7" y="195" width="9.5375" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="213" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">437</text>
+<text x="1074" y="213" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">110</text>
+<text x="44" y="265" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">Taproot key path</text>
+<rect x="292" y="247" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="247" width="5.95" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="265" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">444</text>
+<text x="1074" y="265" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">111</text>
+<text x="44" y="317" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">SQIsign level I</text>
+<rect x="292" y="299" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="299" width="25.2875" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="317" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">665</text>
+<text x="1074" y="317" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">167</text>
+<text x="44" y="369" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS minimum</text>
+<rect x="292" y="351" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="351" width="52.7625" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="369" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">979</text>
+<text x="1074" y="369" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">245</text>
+<text x="44" y="421" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">Falcon-512 padded</text>
+<rect x="292" y="403" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="403" width="137.637" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="421" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">1,949</text>
+<text x="1074" y="421" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">488</text>
+<text x="44" y="473" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">ML-DSA-44</text>
+<rect x="292" y="455" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="455" width="327.425" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="473" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">4,118</text>
+<text x="1074" y="473" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,030</text>
+<text x="44" y="525" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">SHRINCS stateful max.</text>
+<rect x="292" y="507" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="507" width="408.975" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="525" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">5,050</text>
+<text x="1074" y="525" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,263</text>
+<text x="44" y="577" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS stateless</text>
+<rect x="292" y="559" width="32.9" height="22" rx="0" fill="#122d4e"/>
+<rect x="324.9" y="559" width="510.3" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="577" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">6,208</text>
+<text x="1074" y="577" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,552</text>
+<text x="572" y="662" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">Transaction weight (WU)</text>
+</svg>

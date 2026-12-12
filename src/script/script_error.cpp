@@ -103,6 +103,10 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid Schnorr signature hash type";
         case SCRIPT_ERR_SCHNORR_SIG:
             return "Invalid Schnorr signature";
+        case SCRIPT_ERR_REGTEST_PQ_SIG:
+            return "Invalid regtest PQ signature";
+        case SCRIPT_ERR_SHRINCS_SIG:
+            return "Invalid SHRINCS signature";
         case SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE:
             return "Invalid Taproot control block size";
         case SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT:

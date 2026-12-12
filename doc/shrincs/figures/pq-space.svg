@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="665" viewBox="0 0 1120 665" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">How the fee estimate differs from weight</title>
+<desc id="description">SQIsign is the smallest by weight. Falcon is the smallest counter-free option under this fee policy.</desc>
+<rect x="0" y="0" width="1120" height="665" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">How the fee estimate differs from weight</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Regtest  /  One input, one output. The pale extension shows the extra size charged by policy.</text>
+<text x="44" y="155" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Signing mode</text>
+<text x="318" y="155" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Weight-based size and policy extension</text>
+<text x="932" y="155" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Size (vB)</text>
+<text x="1074" y="155" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Policy (vB)</text>
+<text x="44" y="208" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I</text>
+<rect x="318" y="190" width="409.6" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="190" width="53.44" height="22" rx="0" fill="#245db7"/>
+<text x="932" y="208" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">167</text>
+<text x="1074" y="208" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,280</text>
+<text x="44" y="259" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I + Schnorr</text>
+<rect x="318" y="241" width="411.2" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="241" width="61.12" height="22" rx="0" fill="#007467"/>
+<text x="932" y="259" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">191</text>
+<text x="1074" y="259" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,285</text>
+<text x="44" y="310" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS depth 1</text>
+<rect x="318" y="292" width="78.4" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="292" width="78.4" height="22" rx="0" fill="#415a74"/>
+<text x="932" y="310" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">245</text>
+<text x="1074" y="310" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">245</text>
+<text x="44" y="361" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512</text>
+<rect x="318" y="343" width="156.16" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="343" width="156.16" height="22" rx="0" fill="#245db7"/>
+<text x="932" y="361" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">488</text>
+<text x="1074" y="361" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">488</text>
+<text x="44" y="412" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512 + Schnorr</text>
+<rect x="318" y="394" width="163.84" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="394" width="163.84" height="22" rx="0" fill="#007467"/>
+<text x="932" y="412" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">512</text>
+<text x="1074" y="412" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">512</text>
+<text x="44" y="463" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44</text>
+<rect x="318" y="445" width="329.6" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="445" width="329.6" height="22" rx="0" fill="#245db7"/>
+<text x="932" y="463" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,030</text>
+<text x="1074" y="463" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,030</text>
+<text x="44" y="514" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44 + Schnorr</text>
+<rect x="318" y="496" width="337.28" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="496" width="337.28" height="22" rx="0" fill="#007467"/>
+<text x="932" y="514" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,054</text>
+<text x="1074" y="514" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,054</text>
+<text x="44" y="565" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS stateless</text>
+<rect x="318" y="547" width="496.64" height="22" rx="0" fill="#c2d7ec"/>
+<rect x="318" y="547" width="496.64" height="22" rx="0" fill="#415a74"/>
+<text x="932" y="565" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,552</text>
+<text x="1074" y="565" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,552</text>
+<path d="M44 596 H1074" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="44" y="636" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">For SQIsign the experimental CPU allowance determines the fee estimate. This choice is adjustable.</text>
+</svg>
