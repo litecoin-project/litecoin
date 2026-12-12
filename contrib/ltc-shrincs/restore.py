@@ -36,12 +36,19 @@ KEYS = {}
 
 
 def derive(library, backup, scheme, branch, index):
-    """Supply one pinned keygen seed, then restore system randomness before signing."""
+    """Derive the original v1 hybrid fixture without changing its path encoding."""
     suite = scheme[0]
     path = b"Litecoin/Regtest/PQ/Restore/v1" + bytes([suite | HYBRID, branch]) + index.to_bytes(4, "big")
     pq_seed = hmac.digest(backup, path + b"/pq", "sha512")[:KEY_BYTES[suite]]
     schnorr = hmac.digest(backup, path + b"/schnorr", "sha512")[:32]
-    if compute_xonly_pubkey(schnorr)[0] is None:
+    return seeded_signer(library, scheme, pq_seed, schnorr)
+
+
+def seeded_signer(library, scheme, pq_seed, schnorr=None):
+    """Supply one keygen seed in an isolated process, then restore system randomness."""
+    if len(pq_seed) != KEY_BYTES[scheme[0]]:
+        raise ValueError("Invalid fixture seed length")
+    if schnorr is not None and compute_xonly_pubkey(schnorr)[0] is None:
         raise ValueError("Invalid fixture scalar")
     supplied = False
 
@@ -56,7 +63,7 @@ def derive(library, backup, scheme, branch, index):
 
     library.OQS_randombytes_custom_algorithm(supply_seed)
     try:
-        signer = Signer(library, scheme, True, schnorr_secret=schnorr)
+        signer = Signer(library, scheme, schnorr is not None, schnorr_secret=schnorr)
     finally:
         assert_equal(library.OQS_randombytes_switch_algorithm(b"system"), 0)
     assert supplied
