@@ -83,6 +83,7 @@ typedef enum ScriptError_t
     SCRIPT_ERR_SIG_FINDANDDELETE,
 
     SCRIPT_ERR_SHRINCS_SIG,
+    SCRIPT_ERR_REGTEST_PQ_SIG,
 
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;

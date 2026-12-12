@@ -1667,6 +1667,17 @@ fi
 
 PKG_CHECK_MODULES([LIBFMT], [fmt],, [AC_MSG_ERROR(libfmt not found.)])
 
+AC_ARG_ENABLE([regtest-pq],
+  [AS_HELP_STRING([--enable-regtest-pq], [build experimental regtest-only liboqs signature checks (default=no)])],
+  [], [enable_regtest_pq=no])
+AS_IF([test "x$enable_regtest_pq" = xyes], [
+  PKG_CHECK_MODULES([OQS], [liboqs = 0.17.0])
+  AC_DEFINE([ENABLE_REGTEST_PQ], [1], [Define to enable regtest-only liboqs experiments])
+  CORE_CPPFLAGS="$CORE_CPPFLAGS $OQS_CFLAGS"
+  LIBS="$OQS_LIBS $LIBS"
+])
+AM_CONDITIONAL([ENABLE_REGTEST_PQ], [test "x$enable_regtest_pq" = xyes])
+
 dnl libmultiprocess library check
 
 libmultiprocess_found=no

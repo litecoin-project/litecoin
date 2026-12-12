@@ -10,6 +10,7 @@
 #include <crypto/sha256.h>
 #include <crypto/shrincs.h>
 #include <pubkey.h>
+#include <script/regtest_pq.h>
 #include <script/script.h>
 #include <uint256.h>
 
@@ -1708,16 +1709,13 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
 
 /** Bind the regtest signature to every input and output using the BIP341 default digest. */
 template <class T>
-bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey) const
+bool GenericTransactionSignatureChecker<T>::GetRegtestSignatureHash(uint256& sighash) const
 {
     if (!txdata || !txdata->m_spent_outputs_ready || !txdata->m_bip341_taproot_ready) return false;
     ScriptExecutionData execdata;
     execdata.m_annex_present = false;
     execdata.m_annex_init = true;
-    uint256 sighash;
-    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::TAPROOT, *txdata, m_mdb)) return false;
-    const uint256 message{(HashWriter{HASHER_SHRINCS_SPEND} << sighash).GetSHA256()};
-    return shrincs::Verify(pubkey, sig, message);
+    return SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::TAPROOT, *txdata, m_mdb);
 }
 
 template <class T>
@@ -1974,7 +1972,17 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         if (!std::equal(commitment.begin(), commitment.end(), program.begin())) {
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
-        if (!checker.CheckShrincsSignature(stack[0], stack[1])) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+        uint256 sighash;
+        if (!checker.GetRegtestSignatureHash(sighash)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+        const uint256 message{(HashWriter{HASHER_SHRINCS_SPEND} << sighash).GetSHA256()};
+        if (!shrincs::Verify(stack[1], stack[0], message)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+        return set_success(serror);
+    } else if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && !is_p2sh &&
+               witversion == REGTEST_PQ_WITNESS_VERSION && program.size() == REGTEST_PQ_PROGRAM_SIZE) {
+        uint256 sighash;
+        if (!checker.GetRegtestSignatureHash(sighash) || !regtest_pq::Verify(witness, program, sighash)) {
+            return set_error(serror, SCRIPT_ERR_REGTEST_PQ_SIG);
+        }
         return set_success(serror);
     } else {
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
@@ -2137,6 +2145,10 @@ size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey,
     if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
         if ((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && witnessversion == SHRINCS_WITNESS_VERSION &&
             witnessprogram.size() == SHRINCS_PROGRAM_SIZE) return SHRINCS_SIGOP_COST;
+        if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && witnessversion == REGTEST_PQ_WITNESS_VERSION &&
+            witnessprogram.size() == REGTEST_PQ_PROGRAM_SIZE) {
+            return regtest_pq::SigOpCost(witness ? *witness : witnessEmpty);
+        }
         return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty);
     }
 

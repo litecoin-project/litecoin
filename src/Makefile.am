@@ -649,6 +649,8 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
   script/bitcoinconsensus.cpp \
   script/interpreter.cpp \
   script/interpreter.h \
+  script/regtest_pq.cpp \
+  script/regtest_pq.h \
   script/script.cpp \
   script/script.h \
   script/script_error.cpp \

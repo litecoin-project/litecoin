@@ -145,6 +145,7 @@ enum : uint32_t {
 
     // Experimental native witness program on opt-in regtest chains only.
     SCRIPT_VERIFY_REGTEST_SHRINCS = (1U << 21),
+    SCRIPT_VERIFY_REGTEST_PQ = (1U << 22),
 
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
@@ -230,6 +231,8 @@ struct ScriptExecutionData
 static constexpr size_t WITNESS_V0_SCRIPTHASH_SIZE = 32;
 static constexpr size_t WITNESS_V0_KEYHASH_SIZE = 20;
 static constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
+static constexpr int REGTEST_PQ_WITNESS_VERSION{4};
+static constexpr size_t REGTEST_PQ_PROGRAM_SIZE{32};
 static constexpr int SHRINCS_WITNESS_VERSION{3};
 static constexpr size_t SHRINCS_PROGRAM_SIZE{32};
 /** Provisional budget of at most 2,500 SHRINCS verifications per block. */
@@ -262,7 +265,7 @@ public:
         return false;
     }
 
-    virtual bool CheckShrincsSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey) const
+    virtual bool GetRegtestSignatureHash(uint256& sighash) const
     {
         return false;
     }
@@ -311,7 +314,7 @@ public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
-    bool CheckShrincsSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey) const override;
+    bool GetRegtestSignatureHash(uint256& sighash) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -337,9 +340,9 @@ public:
         return m_checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror);
     }
 
-    bool CheckShrincsSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey) const override
+    bool GetRegtestSignatureHash(uint256& sighash) const override
     {
-        return m_checker.CheckShrincsSignature(sig, pubkey);
+        return m_checker.GetRegtestSignatureHash(sighash);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

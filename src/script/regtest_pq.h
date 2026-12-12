@@ -1,0 +1,32 @@
+// Copyright (c) 2026 The Litecoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_SCRIPT_REGTEST_PQ_H
+#define BITCOIN_SCRIPT_REGTEST_PQ_H
+
+#include <span.h>
+#include <uint256.h>
+
+#include <cstddef>
+#include <cstdint>
+
+struct CScriptWitness;
+
+namespace regtest_pq {
+constexpr uint8_t ML_DSA_44{1};
+constexpr uint8_t FALCON_512{2};
+constexpr uint8_t SQISIGN_I{3};
+constexpr uint8_t HYBRID{0x80};
+
+/** Initialize the pinned provider before starting script-check threads. */
+void Initialize();
+
+/** Provisional validation budget for one native v4 input. */
+unsigned int SigOpCost(const CScriptWitness& witness);
+
+/** Verify the committed suite and every signature required by its mode. */
+bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash);
+} // namespace regtest_pq
+
+#endif // BITCOIN_SCRIPT_REGTEST_PQ_H

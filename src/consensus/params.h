@@ -74,6 +74,7 @@ struct BIP9Deployment {
 struct Params {
     /** Opt-in witness experiment, enabled only by CRegTestParams. */
     bool regtest_shrincs{false};
+    bool regtest_pq{false};
     uint256 hashGenesisBlock;
     int nSubsidyHalvingInterval;
     /**
