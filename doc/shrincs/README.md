@@ -353,6 +353,54 @@ Litecoin's [MWEB design note](../mweb/quantum_resistance.md) describes switch co
 
 **Decide what happens to old coins.** [BIP 361](https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki) explores a migration and retirement policy. Restricting the spending of dormant balances is a separate governance choice. These discussions and the [researchers' prioritization statement](https://delvingbitcoin.org/t/joint-statement-on-post-quantum-signature-prioritization/3166) confer no deployment authority on either network.
 
+## How five projects handle migration
+
+**Where does the spending rule live?** Algorand, TRON and Sui can change the keys authorized for an account. In our Litecoin experiment each unspent output already commits to its spending rule. A wallet must spend the old output and create a new one to change that rule.
+
+| Project and scope | What changes for the owner | What Litecoin can learn |
+|---|---|---|
+| [Tidecoin](https://tidecoin.org/wallet) · Mainnet | Native Falcon-512 signatures protect ordinary payments. Its [wallet design](https://github.com/tidecoin/tidecoin/blob/aa8248c386e4bbc82fc7012d60d6f7b0927cffbf/doc/design/pqhd.md) specifies how to regenerate keys. | Check that a restore also finds old payments and change. |
+| [Algorand](https://github.com/algorand/go-algorand/releases/tag/v5.0.0-stable) · Mainnet, opt-in | A holder can [rekey an account](https://dev.algorand.co/concepts/accounts/post-quantum/) to deterministic Falcon-1024 and keep the public address and assets. | Show the current signing rule even when the displayed address stays the same. |
+| [TRON](https://github.com/tron-nile-testnet/nile-testnet/pull/59) · Nile testnet | [TIP-899](https://github.com/tronprotocol/tips/issues/899) describes changing permissions so that a payment requires a post-quantum signer. [Nile proposal 20628](https://nile.tronscan.org/#/proposal/20628) enabled FN-DSA-512. | Check every permitted set of signatures. A classical signer alone must never suffice for a hybrid payment. |
+| [Sui](https://www.sui.io/blog/post-quantum-signatures-mainnet) · Mainnet, opt-in | [Address aliases](https://www.docs.sui.io/develop/transactions/transaction-auth/post-quantum-signatures) let an ML-DSA-65 key sign for an existing address. An owner can also require a two-of-two hybrid. | Confirm that the new signer works and that no old key can still authorize a payment by itself. |
+| [Quip](https://github.com/QuipNetwork/ethereum-sdk/blob/e33e2b1b002a5a24ca1ebb14d21b15db6591cd1e/DEPLOYMENTS.md) · Smart accounts | On Ethereum and Base, a [Quip wallet](https://github.com/QuipNetwork/ethereum-sdk/blob/e33e2b1b002a5a24ca1ebb14d21b15db6591cd1e/INVARIANTS.md) checks owner ECDSA and stateful SHRINCS signatures for normal user operations. | Explain which balance the wallet protects and how backup recovery works. |
+
+The [CertiK tracker](https://www.certik.com/post-quantum) helped identify these examples. The links above point to the projects' own records. Algorand uses a deterministic Falcon variant. Our Litecoin profile fixes key generation and retains randomized signing. Neither the name Falcon nor the parameter size establishes compatibility.
+
+### When is migration complete?
+
+**Algorand.** Under [consensus v42](https://github.com/algorand/go-algorand/blob/v5.0.0-stable/protocol/consensus.go), rekeying changes the account's spending authority. Closing the account clears that choice. Funding the old address again restores the original authority. A wallet should recheck the account before displaying it as protected.
+
+**Sui and TRON.** Adding a new key can leave the old key authorized. Sui's guide tests the new signer before removing the old alias. TRON's example changes the signing threshold so no combination of classical keys is sufficient. A wallet should check what the network will accept after the change.
+
+> This review covers published designs and deployment records as of 12 December 2026. We did not run these networks or benchmark them against Litecoin. Quip's checks apply to its smart account. The underlying chains keep their own transaction rules.
+
+## What a wallet must remember
+
+Two wallets can agree on the signature algorithm and still disagree on which coins a backup controls. The distinction matters when a quantum advance or AI-assisted cryptanalysis leaves little time to change wallets.
+
+### Tidecoin separates key generation from discovery
+
+[Tidecoin's PQHD v1](https://github.com/tidecoin/tidecoin/blob/aa8248c386e4bbc82fc7012d60d6f7b0927cffbf/doc/design/pqhd.md) specifies a hardened derivation path, a 48-byte input for Falcon and how to retry key generation. Its [tests](https://github.com/tidecoin/tidecoin/blob/aa8248c386e4bbc82fc7012d60d6f7b0927cffbf/src/test/pqhd_keygen_tests.cpp) cover fixed vectors, receive and change branches, and retry behavior. The retry index starts over for each key. Users have no signing counter to preserve for Falcon.
+
+A seed import restores key material. Section 12.4 of the design also calls for the historical wallet descriptors, the ranges of addresses to search and a scan of the relevant blocks. A descriptor records how the wallet constructed those addresses. The wallet can miss funds if it searches only the latest set.
+
+**Implication for Litecoin.** Each of our three Falcon implementations reproduced all 8,192 keys at known paths. We supplied the paths. A full recovery test would give a replacement wallet only the proposed backup and ask it to find every payment. Matching Tidecoin's seed length alone gives no basis for assuming compatible keys.
+
+### Quip separates signing from settlement
+
+Quip's [signing library](https://github.com/QuipNetwork/ethereum-sdk/blob/e33e2b1b002a5a24ca1ebb14d21b15db6591cd1e/src/v1/shrincs/leafReservation.ts) reserves a one-time signing key, called a leaf, within a running client. The [wallet contract rules](https://github.com/QuipNetwork/ethereum-sdk/blob/e33e2b1b002a5a24ca1ebb14d21b15db6591cd1e/INVARIANTS.md) record leaves used or revoked on-chain. Quip also provides a stateless recovery path that installs fresh keys. The owner still needs the recovery material.
+
+A signature can exist even if no transaction confirms. A blockchain scan cannot reconstruct every reservation made before a device failed. In our Litecoin test the replacement signer explicitly selected the larger stateless payment. A production wallet would need to make that decision automatically and remember it after a restart.
+
+### Proposed tests for a Litecoin wallet
+
+| Scenario | What the test should demonstrate |
+|---|---|
+| Restore on a second device | Find old payments and change across gaps and prior wallet settings, then spend them. Report an incomplete scan explicitly. |
+| Replace a signing scheme | Confirm the transfer, verify the new payment rule and report any funds left behind under the old rule. |
+| Restart after interrupted signing | Preserve the decision to stop compact signing and show the recovery fee before the owner confirms. |
+
 ## Which limit fills a block first?
 
 ![Payments per block, utilization of both limits and connection times on two nodes](figures/pq-blocks.svg)
