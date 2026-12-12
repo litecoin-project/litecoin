@@ -1,0 +1,88 @@
+// Copyright (c) 2026 The Litecoin Core developers
+// Based on the Falcon Project (c) 2017-2019, MIT license. See COPYING.
+// Research only. This floating-point implementation has no side-channel review.
+
+//go:build go1.22 && (amd64 || arm64)
+
+package fndsa
+
+import "math"
+
+// Read the leading ten signed base-2^31 limbs in the Go solver's transposed layout.
+func falconFFT(logn uint, poly []uint32, size int, dst []f64) int {
+	n := 1 << logn
+	skip := max(0, size-10)
+	for i := range n {
+		// Preserve the reference's low-to-high accumulation and sign handling.
+		neg := poly[(size-1)*n+i] >> 30
+		mask, carry := (0-neg)>>1, neg
+		x, weight := 0.0, 1.0
+		for j := skip; j < size; j++ {
+			w := (poly[j*n+i] ^ mask) + carry
+			carry = w >> 31
+			x = f64_add(x, f64_mul(float64(w&0x7fffffff), weight))
+			weight *= 2147483648
+		}
+		dst[i] = x * (1 - 2*float64(neg))
+	}
+	fpoly_FFT(logn, dst)
+	return 31 * skip
+}
+
+// Follow the submission's Babai reduction schedule at depths 2 through 8.
+func falconReduce(logn, depth uint, f, g, F, G []uint32, small, large int) bool {
+	n := 1 << logn
+	a, b, u, v := make([]f64, n), make([]f64, n), make([]f64, n), make([]f64, n)
+	scale := falconFFT(logn, f, small, a)
+	falconFFT(logn, g, small, b)
+	inv := make([]f64, n/2)
+	for i := range n / 2 {
+		j := i + n/2
+		fnorm := f64_add(f64_mul(a[i], a[i]), f64_mul(a[j], a[j]))
+		gnorm := f64_add(f64_mul(b[i], b[i]), f64_mul(b[j], b[j]))
+		inv[i] = 1 / f64_add(fnorm, gnorm)
+		a[j], b[j] = -a[j], -b[j]
+	}
+	mean := [...]int{4, 11, 24, 50, 102, 202, 401, 794, 1577}
+	sigma := [...]int{0, 1, 1, 1, 1, 2, 4, 5, 8}
+	length, bound := large, 31*large
+	shift := bound - mean[depth] + 6*sigma[depth]
+	k := make([]uint32, n)
+	for {
+		offset := falconFFT(logn, F, length, u)
+		falconFFT(logn, G, length, v)
+		fpoly_mul_fft(logn, u, a)
+		fpoly_mul_fft(logn, v, b)
+		fpoly_add(logn, u, v)
+		for i := range n / 2 {
+			u[i] *= inv[i]
+			u[i+n/2] *= inv[i]
+		}
+		fpoly_iFFT(logn, u)
+		for i, x := range u {
+			z := math.Ldexp(x, offset-scale-shift)
+			if !(z > -2147483647 && z < 2147483647) {
+				return false
+			}
+			k[i] = uint32(int32(math.RoundToEven(z)))
+		}
+		poly_sub_scaled(logn, F, length, f, small, k, uint32(shift))
+		poly_sub_scaled(logn, G, length, g, small, k, uint32(shift))
+		bound = min(bound, shift+mean[depth]+6*sigma[depth]+10)
+		if length*31 >= bound+31 {
+			length--
+		}
+		if shift == 0 {
+			break
+		}
+		shift = max(0, shift-25)
+	}
+	for _, p := range [][]uint32{F, G} {
+		for j := length; j < small; j++ {
+			for i := range n {
+				p[j*n+i] = (uint32(0) - (p[(length-1)*n+i] >> 30)) & 0x7fffffff
+			}
+		}
+	}
+	return true
+}

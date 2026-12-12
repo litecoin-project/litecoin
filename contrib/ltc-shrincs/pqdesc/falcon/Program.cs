@@ -3,10 +3,12 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Math;
@@ -27,12 +29,21 @@ sealed class FixtureRandom(byte[] input) : SecureRandom
     }
 }
 
-/// <summary>Recreate restore.py's six public Falcon hybrid keys without importing a private key.</summary>
+/// <summary>Recreate the public Falcon hybrid fixtures without importing a private key.</summary>
 static class Program
 {
-    static byte[] Derive(byte branch, uint index, string purpose)
+    /// <summary>Keep backup zero compatible with the original six addresses.</summary>
+    static byte[] Backup(uint number)
     {
-        byte[] backup = Enumerable.Range(0, 32).Select(n => (byte)n).ToArray();
+        if (number == 0)
+            return Enumerable.Range(0, 32).Select(n => (byte)n).ToArray();
+        byte[] data = [.. Encoding.ASCII.GetBytes("Litecoin/Regtest/Falcon/Corpus/v1"), 0, 0, 0, 0];
+        BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(data.Length - 4), number);
+        return SHA256.HashData(data);
+    }
+
+    static byte[] Derive(byte[] backup, byte branch, uint index, string purpose)
+    {
         byte[] path = [.. Encoding.ASCII.GetBytes("Litecoin/Regtest/PQ/Restore/v1"), 0x82, branch, 0, 0, 0, 0];
         BinaryPrimitives.WriteUInt32BigEndian(path.AsSpan(path.Length - 4), index);
         byte[] data = [.. path, .. Encoding.ASCII.GetBytes(purpose)];
@@ -61,19 +72,29 @@ static class Program
         throw new InvalidOperationException("No signature fit the padded encoding");
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
-        string[] messages = JsonSerializer.Deserialize<string[]>(Console.In.ReadToEnd());
-        if (messages == null || (messages.Length != 0 && messages.Length != 6))
-            throw new ArgumentException("Expected zero or six hex digests");
+        bool holdout = args.SequenceEqual(new[] { "--holdout" });
+        bool corpus = holdout || args.SequenceEqual(new[] { "--corpus" });
+        if (!corpus && args.Length != 0)
+            throw new ArgumentException("Expected --corpus, --holdout or no arguments");
+        string input = Console.In.ReadToEnd();
+        string[] messages = corpus ? JsonSerializer.Deserialize<Dictionary<string, string[]>>(input)["bc"]
+                                   : JsonSerializer.Deserialize<string[]>(input);
+        int count = corpus ? 4096 : 6;
+        if (messages == null || (messages.Length != count && (corpus || messages.Length != 0)))
+            throw new ArgumentException("Wrong number of fixture digests");
 
-        var results = new object[6];
+        var results = new object[count];
         var curve = SecNamedCurves.GetByName("secp256k1");
-        for (int i = 0; i < results.Length; ++i)
+        uint[] edges = [0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff];
+        Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = 3 }, i =>
         {
-            byte branch = (byte)(i / 3);
-            uint index = (uint)(i % 3);
-            var source = new FixtureRandom(Derive(branch, index, "/pq")[..48]);
+            byte[] backup = Backup((uint)i / 64 + (holdout ? 64u : 0u));
+            byte branch = (byte)(corpus ? i / 32 % 2 : i / 3);
+            uint slot = (uint)(i % (corpus ? 32 : 3));
+            uint index = slot < 28 ? slot : edges[slot - 28];
+            var source = new FixtureRandom(Derive(backup, branch, index, "/pq")[..48]);
             var generator = new FalconKeyPairGenerator();
             generator.Init(new FalconKeyGenerationParameters(source, FalconParameters.falcon_512));
             var pair = generator.GenerateKeyPair();
@@ -82,14 +103,18 @@ static class Program
             if (!source.Consumed || pk.Length != 897)
                 throw new InvalidOperationException("Unexpected Falcon key format");
 
-            var scalar = new BigInteger(1, Derive(branch, index, "/schnorr")[..32]);
+            var scalar = new BigInteger(1, Derive(backup, branch, index, "/schnorr")[..32]);
+            if (scalar.SignValue == 0 || scalar.CompareTo(curve.N) >= 0)
+                throw new InvalidOperationException("Invalid Schnorr scalar");
             byte[] xonly = curve.G.Multiply(scalar).Normalize().AffineXCoord.GetEncoded();
             byte[] tag = SHA256.HashData(Encoding.ASCII.GetBytes("Litecoin/Regtest/PQ/Key"));
             byte[] script = SHA256.HashData([.. tag, .. tag, 0x82, .. pk, .. xonly]);
             byte[] sig = messages.Length == 0 ? [] :
                 Sign((FalconPrivateKeyParameters)pair.Private, pub, Convert.FromHexString(messages[i]));
-            results[i] = new { branch, index, pk, xonly, program = Convert.ToHexStringLower(script), sig };
-        }
+            string program = Convert.ToHexStringLower(script);
+            results[i] = corpus ? new { pk, xonly = Convert.ToHexStringLower(xonly), program, sig }
+                                : new { branch, index, pk, xonly, program, sig };
+        });
         Console.WriteLine(JsonSerializer.Serialize(results));
     }
 }

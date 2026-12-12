@@ -25,6 +25,8 @@ The external signer compares each packet against a separately supplied payment p
 
 ## Falcon recovery from the original hybrid backup
 
+The [deterministic Falcon profile](profile/README.md) extends this six-path check across liboqs, Bouncy Castle and a pure Go compatibility implementation. It also reproduces the stock Go mismatch.
+
 This separate test needs the .NET 10 SDK and the same v4 build. It uses the original [restore.py](../restore.py) profile, independent of PQDESC.
 
 ```sh
