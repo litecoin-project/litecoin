@@ -39,7 +39,7 @@ SCHEMES = (
 class Signer:
     """Hold only fresh, in-memory regtest keys. No production key or seed format."""
 
-    def __init__(self, library, scheme, hybrid):
+    def __init__(self, library, scheme, hybrid, *, schnorr_secret=None):
         tag, name, symbol, pk_size, sk_size, self.sig_size, weight, cost = scheme
         self.name = name + ("+Schnorr" if hybrid else "")
         self.weight = weight + (98 if hybrid else 0)
@@ -54,7 +54,9 @@ class Signer:
         public = ctypes.create_string_buffer(pk_size)
         assert_equal(keypair(public, self.sk), 0)
         self.key = bytes([tag | (HYBRID if hybrid else 0)]) + public.raw
-        self.secret = os.urandom(32) if hybrid else None
+        self.secret = None
+        if hybrid:
+            self.secret = os.urandom(32) if schnorr_secret is None else schnorr_secret
         self.xonly = compute_xonly_pubkey(self.secret)[0] if hybrid else b""
         self.program = TaggedHash("Litecoin/Regtest/PQ/Key", self.key + self.xonly)
 
