@@ -21,9 +21,9 @@ On a private Litecoin regtest chain we confirmed 19 transactions covering ML-DSA
 
 Adding Schnorr increased each single-input payment by 98 weight units, or 24 virtual bytes after rounding in these examples. The hybrid spending rule requires both signatures. The additional key introduces its own recovery requirements.
 
-**Recovery.** Bouncy Castle regenerated all six Falcon hybrid addresses. The restored signer spent each output at 512 vB. Go verified all six signatures with the supplied keys. It recovered zero of the six addresses using its own generator. A backup must identify how to recreate the keys.
+**Recovery.** Three signers reproduced 8,192 Falcon hybrid keys across 128 public backups. Two nodes confirmed 24,576 distinct payments. Stock Go recovered none of the keys. A separate pure Go implementation matched all of them after reproducing the reference sampling, solver and rounding behavior.
 
-**Next step.** Specify the full Falcon key generation procedure and test it across wallets. Compare the 512 vB hybrid with standardized ML-DSA-44 plus Schnorr at 1,054 vB. Both avoid signing counters. Neither is proposed for activation.
+**Next step.** Test the profile on other platforms and in independent wallets. The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. The trial uses public test keys and provides no production security assurance.
 
 ## The threat and the migration window
 
@@ -344,7 +344,7 @@ No signing counter was needed. A fixed scan window, version, suite, key generati
 
 > The fixture uses a process-wide randomness callback only for test key generation. It restores system randomness before signing. This experiment supplies no production seed format, persistent key store or hardware wallet integration.
 
-## Why could Go verify but not restore Falcon keys?
+## Why did the original Go restore fail?
 
 **Verification starts with a public key. Recovery starts with a backup.** A verifier can check a signature with the key in the witness without knowing how the wallet made that key. To spend an existing output, a replacement wallet must reconstruct the exact key pair that the original wallet committed to.
 
@@ -354,11 +354,55 @@ No signing counter was needed. A fixed scan window, version, suite, key generati
 
 ### Where the keys diverged
 
-Each Falcon generator was offered the first 48 bytes of the same HMAC-SHA512 output for a given path. [go-fn-dsa v0.2.0](https://github.com/pornin/go-fn-dsa/blob/v0.2.0/fndsa/kgen.go) read the first 32 bytes. [liboqs 0.17.0](https://github.com/open-quantum-safe/liboqs/blob/0.17.0/src/sig/falcon/pqclean_falcon-padded-512_clean/pqclean.c) consumed all 48. On receive index 0 the original hybrid commitment begins `07e15b0c`. Go derived `7725609a`. The two wallets would look for different outputs.
+Each Falcon generator was offered the first 48 bytes of the same HMAC-SHA512 output for a given path. [go-fn-dsa v0.2.0](https://github.com/pornin/go-fn-dsa/blob/v0.2.0/fndsa/kgen.go) read the first 32 bytes. [liboqs 0.17.0](https://github.com/open-quantum-safe/liboqs/blob/0.17.0/src/sig/falcon/pqclean_falcon-padded-512_clean/pqclean.c) consumed all 48. On receive index 0 the original hybrid commitment begins `07e15b0c`. Stock Go derived `7725609a`. The two wallets would look for different outputs.
 
 After the original signer exited, [Bouncy Castle 2.7.0](../../contrib/ltc-shrincs/pqdesc/falcon/Program.cs) consumed all 48 bytes and reproduced both public keys byte for byte on all six paths. It signed the Falcon component. Python signed the Schnorr component. Two nodes confirmed all six payments at **512 vB each**, 542 vB (51.4%) below the 1,054 vB ML-DSA hybrid for the same transaction shape.
 
 > Matching the input length alone cannot establish compatibility. A portable backup profile must identify the exact key generation algorithm, input expansion, path encoding, key serialization and spending rule. Test the resulting addresses and spends before relying on recovery.
+
+## A deterministic Falcon recovery profile
+
+We kept the original six addresses as compatibility targets. The [regtest specification](../../contrib/ltc-shrincs/pqdesc/profile/README.md) fixes the bytes a wallet derives and the decisions it makes while turning those bytes into a Falcon-512 key. It uses the padded submission scheme and the existing v4 hybrid commitment. No node rule changed.
+
+### What two wallets must reproduce
+
+Each path uses a 32-byte backup, a one-byte branch and an unsigned four-byte index. Branch 0 means receive and 1 means change. Both keys use the same path with separate suffixes. The suite byte is hexadecimal 82. The specification fixes byte order and rejects an invalid Schnorr scalar.
+
+```text
+path = "Litecoin/Regtest/PQ/Restore/v1" || 0x82 || branch || BE32(index)
+seed = HMAC-SHA512(backup, path || "/pq")[0:48]
+d    = HMAC-SHA512(backup, path || "/schnorr")[0:32]
+```
+
+[liboqs 0.17.0](https://github.com/open-quantum-safe/liboqs/tree/53cad902c0e2b9104de2497c0cf2c86d1f6a2b83/src/sig/falcon/pqclean_falcon-padded-512_clean) defines the reference mapping. [Bouncy Castle 2.7.0](../../contrib/ltc-shrincs/pqdesc/falcon/Program.cs) already accepted the original seed. We added a [pure Go compatibility path](../../contrib/ltc-shrincs/pqdesc/profile/go/main.go) to a temporary copy of go-fn-dsa v0.2.0. It uses Go arithmetic throughout and leaves the standard generator available as a control.
+
+### Why the solver affects the address
+
+Falcon samples candidate polynomials from a SHAKE256 stream. A solver must find the remaining components of the private key. When a candidate fails, generation moves to the next candidate. Two signers can therefore start with identical bytes and finish with different valid public keys. Agreement requires selecting the same candidate.
+
+The profile fixes the sampler, parity rule, solver parameters, reduction schedule and rounding order. It also specifies the 897-byte Falcon key encoding and the 32-byte x-only Schnorr companion. Both feed the v4 commitment. The tests compare both public keys byte for byte and require a fresh signature from each Falcon implementation.
+
+> Key generation is deterministic. Signing still uses the normal signing randomness. Never use the public backup fixtures for funds. Wallets should reject an unsupported recovery profile instead of silently substituting another generator.
+
+## Recovery across 8,192 keys
+
+[Two sets of 64 public backups](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/README.md) covered 32 indices on each receive and change branch. The indices include both sides of the signed 32-bit boundary and the largest unsigned value. The original signer and each recovery process ran separately.
+
+![Go compatibility results from zero original matches to 8,192 matches](figures/pq-falcon-profile.svg)
+
+**Figure 10.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
+
+### Three differences in the second set
+
+Backups 67, 76 and 117 differed at change indices 16, 24 and 5 respectively. The conversion of large integers to binary64 used a different order of accumulation. Preserving the reference order, from the least to the most significant retained limb, resolved those cases. Both sets now act as regression tests because the second set informed the correction.
+
+### What confirmed on Litecoin
+
+The portable liboqs restore, Bouncy Castle and the modified Go generator each matched **8,192 of 8,192** public key pairs and spent a different coin for every path. A common btcec signer provided Schnorr co-signatures. Each payment had one input, one output and a size of **512 vB**.
+
+Two isolated nodes accepted the same 24 payment blocks, each containing 1,024 payments. This gives **24,576 distinct spends** by direct block submission across the [first chain](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/development.json) and [second chain](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/validation.json). The count excludes duplicate trials and second-node validation.
+
+> The experiment covers Windows x64, pinned builds and known paths. Further work includes fresh independent vectors, cross-platform arithmetic checks, wallet discovery, hardware signing and side-channel review.
 
 ## From backup to a signed payment
 
@@ -424,7 +468,7 @@ Each cell summarizes 21 batch means on a four-vCPU runner. The [first run](https
 
 The second Linux run replayed Windows vectors and generated fresh spends on both architectures. Windows nodes then replayed the Linux results. Those tests used the Go and liboqs signers. Each block workload ran once per job. The separate Windows block study used 48 blocks containing 102,300 payments.
 
-The [new Windows runs](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/results.txt) cover the Falcon restore, Go key substitution check, SHRINCS fallback and ML-DSA PSBT tests. The walletless build passed **117 selected native cases** and the existing v3, v4 and hybrid recovery tests. The 19-spend table matched the previous measurements.
+The [earlier Windows runs](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/results.txt) cover the Falcon restore, Go key substitution check, SHRINCS fallback and ML-DSA PSBT tests. The walletless build passed **117 selected native cases** and the existing v3, v4 and hybrid recovery tests. The 19-spend table matched the previous measurements.
 
 > The earlier 1,184-case Linux results cover a different revision. The PSBT changes still need full cross-platform testing. No result here establishes production readiness or cryptographic security.
 
@@ -445,7 +489,7 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 
 ### What should happen next?
 
-Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Specify portable recovery profiles and test independent hardware wallets. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
+Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Review the Falcon profile with independent wallet and hardware implementers. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
 
 **Decision.** Falcon with Schnorr warrants further testing for its balance of weight and verification time. ML-DSA remains a standardized reference. SQIsign's verification cost deserves attention before its small witness can translate into a practical capacity estimate. No algorithm is selected for activation.
 
@@ -482,6 +526,7 @@ Use `--restore-lib` for the second build as described in the guide. Run benchmar
 | [Native verifier](../../src/script/regtest_pq.cpp) | Suite selection, key commitment and both signatures. |
 | [SHRINCS signing guide](../../contrib/ltc-shrincs/README.md) | Pinned reference vectors, wallet migration and peg-out. |
 | [Recovery guide](../../contrib/ltc-shrincs/pqdesc/README.md) | Falcon, PSBT v0/v2 and SHRINCS recovery tests. |
+| [Falcon profile](../../contrib/ltc-shrincs/pqdesc/profile/README.md) | Deterministic mapping, vectors and two test runs. |
 | [Figure generator](generate_figures.py) | Raw sizes, summary statistics and charts. |
 
 > Research only. The test data has no monetary value. Neither experimental witness version is allocated on Litecoin mainnet.

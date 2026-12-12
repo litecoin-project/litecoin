@@ -458,7 +458,7 @@ def falcon_recovery():
     rows = [
         ('Bouncy Castle restores the funded key', True),
         ('Go verifies with the supplied key', True),
-        ('Go verifies with its own restored key', False),
+        ('Go verifies with its stock-derived key', False),
     ]
     for i, (label, passed) in enumerate(rows):
         y = 199 + 62 * i
@@ -473,6 +473,43 @@ def falcon_recovery():
     fig.label(42, 400, 'The same digest and Falcon signature were used in both Go checks. Only the public key changed.', 20)
     fig.label(42, 432, 'R = receive. C = change. All six Schnorr keys matched across all three implementations.', 19, MUTED)
     fig.save('pq-falcon-recovery')
+
+
+def falcon_profile():
+    """Plot all recovery attempts, including the three rounding discrepancies."""
+    with (OUT / 'falcon-profile.csv').open(encoding='ascii') as stream:
+        rows = list(csv.DictReader(stream))
+    assert [r['set'] for r in rows] == ['development', 'validation', 'both']
+    first, second, total = rows
+    for key in total.keys() - {'set', 'size_vB'}:
+        assert int(total[key]) == int(first[key]) + int(second[key])
+    n = int(total['paths'])
+    assert n == 8192 and int(total['confirmed']) == 3 * n
+    assert all(int(total[k]) == n for k in ('liboqs', 'bouncy_castle', 'go'))
+    fig = Figure(480, 'Which Go changes reproduced the funded keys?',
+                 '128 public backups  /  32 indices per branch  /  4,096 receive and 4,096 change paths',
+                 'Stock Go and the input length change alone matched zero keys. The sampler matched 7,673. '
+                 'The solver matched 8,189. Correcting arithmetic order brought the total to 8,192.')
+    fig.label(42, 149, 'Key generation procedure', 19, MUTED, bold=True)
+    fig.label(448, 149, 'Share of programs recovered', 19, MUTED, bold=True)
+    fig.label(926, 149, 'Matched', 19, MUTED, 'end', True)
+    fig.label(1076, 149, 'Missed', 19, MUTED, 'end', True)
+    stages = [('Stock Go', 'stock_go'), ('48-byte input only', 'width_only'),
+              ('Add the original sampler', 'sampler'), ('Match the solver schedule', 'before_rounding_fix'),
+              ('Preserve arithmetic order', 'go')]
+    for i, (label, key) in enumerate(stages):
+        y = 188 + 52 * i
+        matched = int(total[key])
+        assert 0 <= matched <= n
+        color = TEAL if matched == n else BLUE
+        fig.label(42, y + 7, label, 22, INK, bold=True)
+        fig.box(448, y - 10, 335, 20, '#e3ecf4')
+        fig.box(448, y - 10, 335 * matched / n, 20, color)
+        fig.label(926, y + 8, f'{matched:,}', 23, color, 'end', True)
+        fig.label(1076, y + 8, f'{n - matched:,}', 23, INK, 'end', True)
+    fig.path('M42 429 H1076')
+    fig.label(42, 459, 'Each row adds one change. The three remaining misses are too small to see at chart scale.', 19)
+    fig.save('pq-falcon-profile')
 
 
 if __name__ == '__main__':
@@ -490,3 +527,4 @@ if __name__ == '__main__':
     pq_times(summarize_batches())
     block_costs()
     falcon_recovery()
+    falcon_profile()

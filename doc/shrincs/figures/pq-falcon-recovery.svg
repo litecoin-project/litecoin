@@ -41,7 +41,7 @@
 <rect x="881" y="239" width="68" height="44" rx="5" fill="#d8f3ec"/>
 <text x="915" y="268" font-size="20" fill="#007467" text-anchor="middle" font-weight="700">Yes</text>
 <text x="1076" y="269" font-size="24" fill="#007467" text-anchor="end" font-weight="700">6 / 6</text>
-<text x="42" y="330" font-size="21" fill="#122d4e" text-anchor="start" font-weight="700">Go verifies with its own restored key</text>
+<text x="42" y="330" font-size="21" fill="#122d4e" text-anchor="start" font-weight="700">Go verifies with its stock-derived key</text>
 <rect x="476" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
 <text x="510" y="330" font-size="20" fill="#883b08" text-anchor="middle" font-weight="700">No</text>
 <rect x="557" y="301" width="68" height="44" rx="5" fill="#fce9d9"/>
