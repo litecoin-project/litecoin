@@ -445,6 +445,36 @@ def block_costs():
     fig.save('pq-blocks')
 
 
+def falcon_recovery():
+    """Compare the same six signatures with two sources of public keys."""
+    fig = Figure(460, 'One backup, two ways to obtain the verifying key',
+                 'Falcon-512 + Schnorr  /  Three receive paths and three change paths  /  One public backup',
+                 'Bouncy Castle reproduced all six funded keys. Go verified all six signatures with the supplied '
+                 'keys and rejected all six with the Falcon keys it regenerated from the backup.')
+    fig.label(42, 153, 'Check', 19, MUTED, bold=True)
+    for i in range(6):
+        fig.label(510 + 81 * i, 153, ('R' if i < 3 else 'C') + str(i % 3), 19, MUTED, 'middle', True)
+    fig.label(1076, 153, 'Pass', 19, MUTED, 'end', True)
+    rows = [
+        ('Bouncy Castle restores the funded key', True),
+        ('Go verifies with the supplied key', True),
+        ('Go verifies with its own restored key', False),
+    ]
+    for i, (label, passed) in enumerate(rows):
+        y = 199 + 62 * i
+        fig.label(42, y + 7, label, 21, bold=True)
+        color, ink = ('#d8f3ec', TEAL) if passed else ('#fce9d9', '#883b08')
+        for j in range(6):
+            x = 510 + 81 * j
+            fig.box(x - 34, y - 22, 68, 44, color, 5)
+            fig.label(x, y + 7, 'Yes' if passed else 'No', 20, ink, 'middle', True)
+        fig.label(1076, y + 8, '6 / 6' if passed else '0 / 6', 24, ink, 'end', True)
+    fig.path('M42 367 H1076')
+    fig.label(42, 400, 'The same digest and Falcon signature were used in both Go checks. Only the public key changed.', 20)
+    fig.label(42, 432, 'R = receive. C = change. All six Schnorr keys matched across all three implementations.', 19, MUTED)
+    fig.save('pq-falcon-recovery')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -459,3 +489,4 @@ if __name__ == '__main__':
     pq_space(read_spends())
     pq_times(summarize_batches())
     block_costs()
+    falcon_recovery()
