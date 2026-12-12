@@ -2,28 +2,28 @@
 
 Research whitepaper • 12 December 2026 • Independent regtest implementation on Litecoin Core 24.x
 
-> **Use only disposable regtest coins.** These rules are inactive on public networks. A node without them can accept a spend without checking the new signatures. Never send real LTC to these scripts.
+## Goal and design requirements
 
-## How could Litecoin protect a payment?
+**Goal.** Protect owners against forged payments while keeping their LTC easy to spend and recover. A digital signature lets the network check that the owner authorized a payment. If quantum computers or AI-assisted cryptanalysis make one type of signature easy to forge, a second, independent check should still protect the funds.
 
-**Abstract.** A quantum computer could one day recover a Litecoin signing key from a public key. AI-assisted cryptanalysis could expose weaknesses in a signature scheme sooner. We test whether wallets could require two different signatures, recover both keys from backup and still make payments at a practical cost.
+Consider someone who received LTC years ago and has since replaced their phone. Moving those coins to an address with stronger protection is called migration. The wallet should find the coins, explain why they need to move and show the fee before asking for approval. The owner should still be able to restore a backup and spend the change.
 
-We confirmed 19 regtest transactions using ML-DSA-44, padded Falcon-512 and SQIsign Level I, alone and with Schnorr. We repeated four SHRINCS spends to compare the cost of keeping a signing counter with the cost of recovering without it. A second node checked the new block with an empty mempool.
+### What an ideal upgrade should deliver
 
-### Main findings
+| Requirement | What success would look like |
+|---|---|
+| Prevent forged payments | Breaking one signature scheme alone cannot authorize a payment. A weaker spending path cannot bypass the remaining protection. |
+| Make migration voluntary | The wallet identifies affected coins, explains fees and privacy changes, and asks for approval before moving them. |
+| Keep recovery simple | A wallet restores the keys from a backup and finds payments and change. Owners never have to keep a count of the signatures they have made. |
+| Keep payments affordable | Small balances remain practical to move. The wallet can estimate the fee before signing, including after a restore. |
+| Keep nodes accessible | Ordinary nodes can verify full blocks within a predictable time and memory budget, including during heavy migration. |
+| Allow another upgrade | If a replacement scheme loses trust, the owner can still authorize a move to a new one without losing access to funds. |
 
-| One input and one output | Weight-based size | Interpretation |
-|---|---|---|
-| ML-DSA-44 | 1,030 vB | Standardized reference with the fastest key generation of the new schemes. |
-| Falcon-512 | 488 vB | Smallest counter-free payment under the tested fee policy. |
-| SQIsign Level I | 167 vB | Smallest by weight and the slowest to verify on this host. |
-| SHRINCS | 245 or 1,552 vB | The minimum needs state. The larger path works without a counter. |
+### How to judge the evidence
 
-**Hybrid cost.** Requiring both signatures added 98 weight units, or 24 vB after rounding in these single-input examples. A valid signature from either scheme alone cannot authorize a hybrid spend.
+These are design goals. The experiments measure transaction size, verification time and whether restored keys can spend test coins. A deployment would also need independent security review, affordable fees under real demand, tests on lower-powered devices and a migration plan for existing wallets.
 
-**Recovery.** Three signers reproduced 8,192 Falcon hybrid keys across 128 public backups. Two nodes confirmed 24,576 distinct payments. Stock Go recovered none of the keys. A separate pure Go implementation matched all of them after reproducing the reference sampling, solver and rounding behavior.
-
-**Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. These measurements help estimate migration costs. Existing Litecoin outputs retain their original spending rules.
+> **Regtest only.** These rules work only on private test networks. A node without them can accept a payment without checking the new signatures. Never send real LTC to these scripts.
 
 ## What could shorten the migration window?
 
@@ -52,7 +52,7 @@ See [BIP 360 on key exposure](https://github.com/bitcoin/bips/blob/master/bip-03
 
 ## If one signature scheme fails
 
-A wallet receives a payment to a hybrid output. That output commits to the selected post-quantum scheme and both public keys. The [v4 verifier](../../src/script/regtest_pq.cpp) checks both signatures over the same payment. The owner cannot choose a weaker signing method at spend time.
+A hybrid payment requires two signatures. One uses Schnorr, which Litecoin supports today. The other uses a post-quantum scheme. When the sender creates the payment, the output fixes the scheme and both public keys. The [v4 verifier](../../src/script/regtest_pq.cpp) checks both signatures over the same payment. The owner cannot choose a weaker signing method at spend time.
 
 ### What would still protect the coins?
 
@@ -71,9 +71,32 @@ A wallet receives a payment to a hybrid output. That output commits to the selec
 
 **During migration.** After a consensus upgrade, show the user the fee and privacy impact of moving coins. The old spending rule still protects the funds until the transfer confirms. An upgrade alone leaves existing outputs unchanged.
 
-**If a scheme loses trust.** Keep both signers available until the replacement payment settles. Removing support too early could prevent the owner from spending. Test that transition with new backups and independently implemented wallets.
+**If a scheme loses trust.** Keep both signers available until the replacement payment settles. Removing support too early could prevent the owner from spending. Test that transition with new backups and independently implemented wallets. This ability to change algorithms is part of [cryptographic agility](https://csrc.nist.gov/Projects/crypto-agility).
 
 > This study tests signature checks, payment costs and recovery on regtest. It offers no proof of cryptographic security. No mainnet deployment is proposed.
+
+## What the experiments show
+
+We tested a spending rule that requires both a traditional Schnorr signature and a post-quantum signature. To measure the cost of adding Schnorr, we also measured payments using the post-quantum signature alone.
+
+We confirmed 19 regtest transactions using ML-DSA-44, padded Falcon-512 and SQIsign Level I, alone and with Schnorr. We repeated four SHRINCS spends to compare the cost of keeping a signing counter with the cost of recovering without it. A second node checked the new block with an empty mempool.
+
+### Single-payment comparisons
+
+The table shows each scheme on its own. A virtual byte (vB) measures how much block space a payment uses for fee calculations. A signing counter records how many one-time signing keys a wallet has already used.
+
+| One input and one output | Weight-based size | Interpretation |
+|---|---|---|
+| ML-DSA-44 | 1,030 vB | Standardized reference with the fastest key generation of the new schemes. |
+| Falcon-512 | 488 vB | Smallest counter-free payment under the tested fee policy. |
+| SQIsign Level I | 167 vB | Smallest by weight and the slowest to verify on this host. |
+| SHRINCS | 245 or 1,552 vB | The minimum needs state. The larger path works without a counter. |
+
+**Hybrid cost.** Requiring both signatures added 98 weight units, or 24 vB after rounding in these single-input examples. A valid signature from either scheme alone cannot authorize a hybrid spend.
+
+**Recovery.** Requiring two signatures means a restored wallet must recover both keys. Three signers reproduced 8,192 Falcon hybrid keys across 128 public backups. Two nodes confirmed 24,576 distinct payments. Stock Go recovered none of the keys. A separate pure Go implementation matched all of them after reproducing the reference sampling, solver and rounding behavior.
+
+**Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. Actual fees depend on demand for block space. Neither size alone establishes that small balances will remain affordable to move.
 
 ## SHRINCS and its two signing modes
 
