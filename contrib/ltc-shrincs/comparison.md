@@ -1,5 +1,7 @@
 # Comparing stateless signatures with SHRINCS
 
+A quantum computer could weaken Litecoin’s curve signatures. AI-assisted cryptanalysis could expose weaknesses in a proposed replacement. The hybrid tests require both signatures on the same payment and measure what that costs users and validating nodes. See the [Litecoin threat model](../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
+
 Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. The wallet does not implement custody, seed recovery or hardware signing for these programs. A node without the matching rules can treat the program as spendable without signature verification.
 
 ## Two independent switches

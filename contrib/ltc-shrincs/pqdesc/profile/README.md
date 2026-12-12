@@ -1,5 +1,7 @@
 # Deterministic Falcon-512 recovery on Litecoin regtest
 
+If a quantum attack or AI-assisted cryptanalysis weakens one signature scheme, the original hybrid output still requires both signatures. A replacement wallet needs the exact Falcon and Schnorr keys to move those coins. See the [Litecoin threat model](../../../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
+
 **Experimental profile `Litecoin/Regtest/PQ/Restore/v1/82`.** This document specifies the original hybrid fixture for padded Falcon-512 and BIP340 Schnorr. The final `/82` in the profile name identifies the suite. On the wire the suite byte is hexadecimal 82. The fixture accepts no wallet seed supplied by a user. Never send real LTC to these scripts.
 
 The observable recovery target is the exact public key pair, the committed script and the ability to sign a fresh payment. Private key storage formats and randomized signatures may differ. The profile does not select a mainnet rule or claim FN-DSA conformance.

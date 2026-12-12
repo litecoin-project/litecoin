@@ -1,5 +1,11 @@
 # Reproducing the SHRINCS regtest spends
 
+A future quantum attack or AI-assisted cryptanalysis could put Litecoin
+spending keys at risk. These tests compare the cost of compact SHRINCS
+signatures with the cost of recovering funds after a wallet loses its signing
+counter.
+See the [Litecoin threat model](../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
+
 These are public test vectors. Anyone can derive the test keys. Use only a
 fresh, isolated regtest chain. Ordinary nodes treat this witness program as
 an unknown version and do not enforce its signature.

@@ -1,5 +1,7 @@
 # Restoring experimental regtest payments
 
+If quantum attacks or AI-assisted cryptanalysis weaken a signature scheme, a wallet may need to move funds quickly. The hybrid tests check whether a replacement signer can recover both keys, locate change and authorize a fresh payment. See the [Litecoin threat model](../../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
+
 Use a fresh private regtest chain and disposable funds. These tests run an external signer with a fixed discovery window. They do not add key custody to the built-in wallet, support MWEB inputs or change public networks. The example backups are public or ephemeral. Never supply a real seed.
 
 ## ML-DSA-44 and optional Schnorr

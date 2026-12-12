@@ -1,14 +1,14 @@
-# Post-quantum payments on Litecoin
+# Preparing Litecoin for quantum attacks and AI-assisted cryptanalysis
 
 Research whitepaper • 12 December 2026 • Independent regtest implementation on Litecoin Core 24.x
 
-> **Use only disposable regtest coins.** The rules in this paper are inactive on public networks. A node without these rules can accept a spend of this witness version without checking a signature. Never transfer real LTC to the experimental scripts.
+> **Use only disposable regtest coins.** These rules are inactive on public networks. A node without them can accept a spend without checking the new signatures. Never send real LTC to these scripts.
 
-## Which signatures work without a counter?
+## How could Litecoin protect a payment?
 
-**Abstract.** A Litecoin user may restore a seed on a second device while the first device still works. That makes a counter shared by both signers a difficult safety requirement. We tested three signature schemes that avoid one-time signing state and compared each with a version requiring an additional Schnorr signature.
+**Abstract.** A quantum computer could one day recover a Litecoin signing key from a public key. AI-assisted cryptanalysis could expose weaknesses in a signature scheme sooner. We test whether wallets could require two different signatures, recover both keys from backup and still make payments at a practical cost.
 
-On a private Litecoin regtest chain we confirmed 19 transactions covering ML-DSA-44, padded Falcon-512 and SQIsign Level I. We also repeated four SHRINCS spends. A second node checked the new block without first seeing the transactions in its mempool.
+We confirmed 19 regtest transactions using ML-DSA-44, padded Falcon-512 and SQIsign Level I, alone and with Schnorr. We repeated four SHRINCS spends to compare the cost of keeping a signing counter with the cost of recovering without it. A second node checked the new block with an empty mempool.
 
 ### Main findings
 
@@ -19,15 +19,19 @@ On a private Litecoin regtest chain we confirmed 19 transactions covering ML-DSA
 | SQIsign Level I | 167 vB | Smallest by weight and the slowest to verify on this host. |
 | SHRINCS | 245 or 1,552 vB | The minimum needs state. The larger path works without a counter. |
 
-Adding Schnorr increased each single-input payment by 98 weight units, or 24 virtual bytes after rounding in these examples. The hybrid spending rule requires both signatures. The additional key introduces its own recovery requirements.
+**Hybrid cost.** Requiring both signatures added 98 weight units, or 24 vB after rounding in these single-input examples. A valid signature from either scheme alone cannot authorize a hybrid spend.
 
 **Recovery.** Three signers reproduced 8,192 Falcon hybrid keys across 128 public backups. Two nodes confirmed 24,576 distinct payments. Stock Go recovered none of the keys. A separate pure Go implementation matched all of them after reproducing the reference sampling, solver and rounding behavior.
 
-**Next step.** Test the profile on other platforms and in independent wallets. The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. The trial uses public test keys and provides no production security assurance.
+**Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. These measurements help estimate migration costs. Existing Litecoin outputs retain their original spending rules.
 
-## The threat and the migration window
+## What could shorten the migration window?
 
-Litecoin's common payment signatures use elliptic curves. A sufficiently capable quantum computer could use Shor's algorithm to solve the underlying discrete logarithm problem. The migration problem starts when a public key becomes visible. There is no agreed date for such a machine, and this work assumes no particular arrival time.
+**Quantum key recovery.** Litecoin uses `secp256k1` for ECDSA and Schnorr. A sufficiently capable quantum computer running [Shor's algorithm](https://bips.dev/360/#motivation) could recover a signing key from a visible public key. Moving from ECDSA to Schnorr alone leaves that risk in place.
+
+**AI-assisted cryptanalysis.** On December 5, [OpenAI and Anthropic](https://openai.com/index/joint-statement-recent-advances-cryptography/) reported that researchers testing AI models had found mathematical weaknesses in deployed cryptography. They reported no break of `secp256k1` and said the findings did not affect NIST's post-quantum standards. A future discovery could leave wallets less time to migrate even without a quantum computer.
+
+**Implementation risk.** [AI-assisted software review](https://deepmind.google/blog/introducing-codemender-an-ai-agent-for-code-security/) can also reveal coding errors. A flaw in a wallet or verifier could affect both schemes. A shared bug that bypasses both checks or exposes both keys could undermine a hybrid even if the mathematics holds.
 
 ### What changes when a key becomes public?
 
@@ -38,17 +42,38 @@ Litecoin's common payment signatures use elliptic curves. A sufficiently capable
 | Reused key | An earlier spend may reveal it | Checking only the current address type misses exposure. |
 | MWEB coin | Different curve-based construction | Review ownership and value conservation together. |
 
-A hash can delay disclosure. It cannot protect the interval between a public spend and final settlement if an adversary can break the revealed key quickly enough. A voluntary transfer still depends on the security of the old key until the new output settles. A wallet upgrade alone cannot change an existing output's spending conditions.
+A key hash can delay disclosure. It leaves a window between broadcasting a payment and confirming it. A migration must finish while the old signature still protects the transfer. No date for a break is assumed.
 
-### Why leave mining alone?
+### What changes on regtest?
 
-Changing Litecoin's Scrypt proof of work would leave every existing spending key unchanged. Quantum search affects hash-based work differently from the effect of Shor's algorithm on curve signatures. This experiment changes authorization only. It makes no prediction about future mining economics or hash-function lifetimes.
-
-### Boundaries of the claim
-
-A v3 output requires a SHRINCS signature. A v4 output requires the selected post-quantum signature and, in hybrid mode, Schnorr. A stolen backup containing all the signing material remains sufficient to spend. Recovery cannot repair earlier misuse of a one-time signing key.
+A v3 output requires a SHRINCS signature. A v4 output requires the selected post-quantum signature and, in hybrid mode, Schnorr. The experiment leaves Scrypt mining unchanged. Changing proof of work would leave existing signing keys exposed to the same risks.
 
 See [BIP 360 on key exposure](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki), [Litecoin's MWEB analysis](../mweb/quantum_resistance.md) and [NIST's post-quantum program](https://csrc.nist.gov/projects/post-quantum-cryptography).
+
+## If one signature scheme fails
+
+A wallet receives a payment to a hybrid output. That output commits to the selected post-quantum scheme and both public keys. The [v4 verifier](../../src/script/regtest_pq.cpp) checks both signatures over the same payment. The owner cannot choose a weaker signing method at spend time.
+
+### What would still protect the coins?
+
+| Scenario | Remaining requirement | What the owner needs |
+|---|---|---|
+| Quantum key recovery defeats Schnorr | A valid post-quantum signature | Both signers to move into an output that no longer depends on the curve. |
+| New research weakens the post-quantum scheme | A valid Schnorr signature | Both signers to move into a replacement while Schnorr still protects the funds. |
+| A backup exposes both keys | Neither signature distinguishes the owner from a thief | A recovery plan that protects the backup itself. |
+| The owner loses one key | The two-signature rule still applies | A tested backup that recreates both original keys. |
+
+**Limits.** The first two cases assume the other scheme remains secure, the remaining key stays private and every upgraded node enforces both checks. If both schemes fail, the hybrid no longer protects the funds.
+
+### How a wallet could prepare
+
+**Before migration.** Identify exposed keys, test a restore on another device and check whether both signers can authorize a fresh payment. Confirm that the wallet can also find change.
+
+**During migration.** After a consensus upgrade, show the user the fee and privacy impact of moving coins. The old spending rule still protects the funds until the transfer confirms. An upgrade alone leaves existing outputs unchanged.
+
+**If a scheme loses trust.** Keep both signers available until the replacement payment settles. Removing support too early could prevent the owner from spending. Test that transition with new backups and independently implemented wallets.
+
+> This study tests signature checks, payment costs and recovery on regtest. It offers no proof of cryptographic security. No mainnet deployment is proposed.
 
 ## SHRINCS and its two signing modes
 
@@ -286,7 +311,7 @@ Litecoin's [MWEB design note](../mweb/quantum_resistance.md) describes switch co
 
 ## Cryptographic maturity and Bitcoin research
 
-**How mature are the candidates?** A smaller witness can demand more verification work. The schemes also have different security assumptions and parameter sets.
+**How mature are the candidates?** AI-assisted cryptanalysis could change confidence in a scheme. The benchmark measures the cost of checking signatures. Cryptographers must assess each scheme and parameter set separately.
 
 | Candidate | Public key + signature | Decision for this experiment |
 |---|---|---|
@@ -386,7 +411,7 @@ The profile fixes the sampler, parity rule, solver parameters, reduction schedul
 
 ## Recovery across 8,192 keys
 
-[Two sets of 64 public backups](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/README.md) covered 32 indices on each receive and change branch. The indices include both sides of the signed 32-bit boundary and the largest unsigned value. The original signer and each recovery process ran separately.
+[Two sets of 64 public backups](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/summary.csv) covered 32 indices on each receive and change branch. The indices include both sides of the signed 32-bit boundary and the largest unsigned value. The original signer and each recovery process ran separately.
 
 ![Go compatibility results from zero original matches to 8,192 matches](figures/pq-falcon-profile.svg)
 
@@ -422,7 +447,7 @@ The [tests](../../contrib/ltc-shrincs/pqdesc/regtest.py) also checked a wrong ba
 
 ### What transfers from Bitcoin's PQDESC draft
 
-An [offline check](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/pqdesc/README.md) reproduced the four [published cases](https://github.com/quantova-inc/pq-sign-vectors/blob/47918733a71cb0a56225e7d1bfb235fd9c45314e/bitcoin-pqdesc/vectors.json) at [draft 77f6856](https://github.com/bitcoin/bips/pull/2409/commits/77f685607b256fc78f72171b8c6b4782374deeed). Go and Python matched the keys, descriptor checksums, leaf commitments and unsigned PSBTs. Changing the branch to `360h/1h/0h` produced checksums `#cgv40rzx` for ML-DSA-44 and `#s9me7k5v` for SLH-DSA-SHA2-128s. liboqs also matched the ML-DSA change key.
+An [offline check](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/pqdesc/results.txt) reproduced the four [published cases](https://github.com/quantova-inc/pq-sign-vectors/blob/47918733a71cb0a56225e7d1bfb235fd9c45314e/bitcoin-pqdesc/vectors.json) at [draft 77f6856](https://github.com/bitcoin/bips/pull/2409/commits/77f685607b256fc78f72171b8c6b4782374deeed). Go and Python matched the keys, descriptor checksums, leaf commitments and unsigned PSBTs. Changing the branch to `360h/1h/0h` produced checksums `#cgv40rzx` for ML-DSA-44 and `#s9me7k5v` for SLH-DSA-SHA2-128s. liboqs also matched the ML-DSA change key.
 
 > The six offline signature checks used a stand-in message. SLH-DSA was tested only offline. The Litecoin payments use v4 commitments, the Litecoin spend digest and separate Schnorr fields. This experiment makes no claim of Bitcoin consensus compatibility.
 
@@ -488,6 +513,8 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 | Scope | The original run used a walletless Windows build. The prior v3 wallet and MWEB demo remains separate. These checks cover a subset of Core's suite. |
 
 ### What should happen next?
+
+Rehearse a move from existing coins to hybrid outputs, then to a replacement if either scheme loses trust. Measure the fees, time to confirm and ability to restore both keys after changing wallets.
 
 Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Review the Falcon profile with independent wallet and hardware implementers. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
 
