@@ -65,6 +65,8 @@ Copy the two new CSVs to `doc/shrincs/figures/pq-spends.csv` and `pq-batches.csv
 
 ## Restore both hybrid keys on regtest
 
+See the [external signer tests](pqdesc/README.md) for ML-DSA PSBT finalization, Falcon recovery with Bouncy Castle and SHRINCS recovery after an unbroadcast payment.
+
 The [restore demo](restore.py) creates its own random 32-byte test backup in memory. It accepts no user seed. It needs the v4 build above, including the shared library path. A single build suffices for a smoke test. To repeat the two-build experiment on Linux, also compile the pinned liboqs checkout for a generic target.
 
 ```sh
