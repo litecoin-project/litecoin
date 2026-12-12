@@ -2,6 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include <config/bitcoin-config.h>
+#endif
+
 #include <chainparams.h>
 #include <chainparamsbase.h>
 #include <crypto/shrincs.h>
@@ -28,6 +32,39 @@ BOOST_AUTO_TEST_CASE(regtest_only)
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET}) {
         BOOST_CHECK_THROW(CreateChainParams(args, network), std::runtime_error);
     }
+}
+
+BOOST_AUTO_TEST_CASE(regtest_pq_isolation)
+{
+    ArgsManager args;
+    SetupChainParamsBaseOptions(args);
+    args.ForceSetArg("-regtestshrincs", "1");
+    BOOST_CHECK(!CreateChainParams(args, CBaseChainParams::REGTEST)->GetConsensus().regtest_pq);
+    args.ForceSetArg("-regtestpq", "1");
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET}) {
+        BOOST_CHECK_THROW(CreateChainParams(args, network), std::runtime_error);
+    }
+#ifdef ENABLE_REGTEST_PQ
+    BOOST_CHECK(CreateChainParams(args, CBaseChainParams::REGTEST)->GetConsensus().regtest_pq);
+#else
+    BOOST_CHECK_THROW(CreateChainParams(args, CBaseChainParams::REGTEST), std::runtime_error);
+#endif
+
+    constexpr unsigned int off{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_REGTEST_SHRINCS};
+    constexpr unsigned int on{off | SCRIPT_VERIFY_REGTEST_PQ};
+    const CScript output{CScript() << OP_4 << std::vector<unsigned char>(32, 1)};
+    const BaseSignatureChecker checker;
+    CScriptWitness witness;
+    ScriptError err;
+    BOOST_CHECK(VerifyScript({}, output, &witness, off, checker, &err));
+    BOOST_CHECK(!VerifyScript({}, output, &witness, on, checker, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_REGTEST_PQ_SIG);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, off), 0U);
+    BOOST_CHECK(VerifyScript({}, CScript() << OP_4 << std::vector<unsigned char>(31, 1), &witness, on, checker, &err));
+    const CScript wrapped{CScript() << OP_HASH160 << ToByteVector(Hash160(output)) << OP_EQUAL};
+    const CScript script_sig{CScript() << ToByteVector(output)};
+    BOOST_CHECK(VerifyScript(script_sig, wrapped, &witness, on, checker, &err));
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(script_sig, wrapped, &witness, on), 0U);
 }
 
 BOOST_AUTO_TEST_CASE(witness_scope)
