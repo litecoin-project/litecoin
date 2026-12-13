@@ -105,14 +105,17 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
         if (nDepth < nMinDepth)
             continue;
 
-        // Coinbase with less than 1 confirmation is no longer in the main chain
-        if ((wtx.IsCoinBase() && (nDepth < 1))
+        // Coinbase and HogEx transactions with less than 1 confirmation are no longer in the main chain
+        if (((wtx.IsCoinBase() || wtx.IsHogEx()) && (nDepth < 1))
             || (wallet.IsTxImmature(wtx) && !include_immature_coinbase)) {
             continue;
         }
 
         for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
             if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) {
+                continue;
+            }
+            if (IsHogExPegoutCoveredByWalletTx(wallet, wtx, output_id, nMinDepth)) {
                 continue;
             }
 

@@ -81,6 +81,31 @@ CAmount TxGetCredit(const CWallet& wallet, const CWalletTx& wtx, const isminefil
     return nCredit;
 }
 
+bool IsHogExPegoutCoveredByWalletTx(const CWallet& wallet, const CWalletTx& wtx, const AnyOutputID& output_id, int min_depth)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!wtx.IsHogEx() || output_id.IsMWEB()) {
+        return false;
+    }
+
+    const size_t vout_idx = output_id.ToOutPoint().n;
+    if (wtx.pegout_indices.size() <= vout_idx) {
+        return false;
+    }
+
+    const mw::Hash& kernel_id = wtx.pegout_indices[vout_idx].first;
+    if (kernel_id.IsZero()) {
+        return false;
+    }
+
+    const CWalletTx* pegout_wtx = wallet.FindWalletTxByKernelId(kernel_id);
+    if (pegout_wtx == nullptr || pegout_wtx->IsPartialMWEB()) {
+        return false;
+    }
+
+    return wallet.GetTxDepthInMainChain(*pegout_wtx) >= min_depth;
+}
+
 bool AddressIsChange(const CWallet& wallet, const GenericAddress& address)
 {
     AssertLockHeld(wallet.cs_wallet);

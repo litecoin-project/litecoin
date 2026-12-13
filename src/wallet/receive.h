@@ -20,6 +20,10 @@ bool AllInputsMine(const CWallet& wallet, const CWalletTx& wtx, const isminefilt
 
 CAmount OutputGetCredit(const CWallet& wallet, const CWalletTx& wtx, const AnyOutputID& output_id, const isminefilter& filter);
 CAmount TxGetCredit(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter);
+//! Returns whether a HogEx peg-out output is already represented by an MWEB
+//! peg-out transaction in the wallet at or above min_depth.
+bool IsHogExPegoutCoveredByWalletTx(const CWallet& wallet, const CWalletTx& wtx, const AnyOutputID& output_id, int min_depth)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 bool AddressIsChange(const CWallet& wallet, const GenericAddress& address) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 bool ScriptIsChange(const CWallet& wallet, const CScript& script) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
