@@ -308,6 +308,8 @@ BASE_SCRIPTS = [
     'mweb_wallet_address_lifecycle.py --descriptors',
     'mweb_wallet_basic.py --legacy-wallet',
     'mweb_wallet_basic.py --descriptors',
+    'mweb_wallet_receivedby.py --legacy-wallet',
+    'mweb_wallet_receivedby.py --descriptors',
     'mweb_wallet_coincontrol.py --legacy-wallet',
     'mweb_wallet_coincontrol.py --descriptors',
     'mweb_wallet_recipients.py --legacy-wallet',
