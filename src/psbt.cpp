@@ -197,8 +197,10 @@ bool PartiallySignedTransaction::AddInput(PSBTInput& psbtin)
     if (GetPSBTVersion() == 0) {
         // This is a v0 psbt, so do the v0 AddInput
         CTxIn txin(COutPoint(psbtin.prev_txid, *psbtin.prev_out));
-        if (std::find(tx->vin.begin(), tx->vin.end(), txin) != tx->vin.end()) {
-            // Prevent duplicate inputs
+        if (psbtin.sequence) txin.nSequence = *psbtin.sequence;
+        if (std::any_of(tx->vin.begin(), tx->vin.end(),
+                        [&txin](const CTxIn& vin) { return vin.prevout == txin.prevout; })) {
+            // Prevent duplicate inputs (compare prevout only; nSequence may now differ)
             return false;
         }
         tx->vin.push_back(txin);
