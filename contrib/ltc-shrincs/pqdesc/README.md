@@ -6,6 +6,8 @@ Use a fresh private regtest chain and disposable funds. The external signer test
 
 The [one-phrase recovery and embedded signing tests](profile/mnemonic.md) compare Falcon and ML-DSA with and without Schnorr. They use a public BIP39 example, separate from Core's encrypted wallet backup.
 
+The [Cortex-M4 review experiment](arm/README.md) checks the payment on the emulated signer, requires approval and measures memory with two Falcon signing implementations.
+
 ## Native custody and Qt approval
 
 This test checks whether an owner can move funds between signature schemes and spend them again after losing the current wallet. Each payment needs Schnorr and either ML-DSA-44 or padded Falcon-512. Both keys live in the same encrypted wallet.

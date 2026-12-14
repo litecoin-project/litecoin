@@ -6,6 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "api.h"
+#ifdef REVIEW
+#define STEP static __attribute__((noinline))
+#else
+#define STEP
+#endif
+#ifdef COMPACT
+#include "falcon-padded-512/clean/inner.h"
+#endif
 #ifdef HYBRID
 #include "secp256k1.h"
 #include "secp256k1_preallocated.h"
@@ -83,22 +91,57 @@ int PQCLEAN_randombytes(uint8_t *out, size_t n) {
     return 0;
 }
 
-int create_key(void) {
+STEP int create_key(void) {
     used = 0;
     return PQ(crypto_sign_keypair)(pk, sk) || used != SEED_BYTES || occupied;
 }
 
-int sign_pq(void) {
+#ifdef COMPACT
+/* Decode the original MSB-first private coefficients and pad the original witness. */
+size_t fndsa_trim_i8_decode(unsigned logn, const uint8_t *d, int8_t *f, unsigned bits) {
+    size_t len = ((size_t)bits << logn) >> 3;
+    if (PQCLEAN_FALCONPADDED512_CLEAN_trim_i8_decode(f, logn, bits, d, len) != len) __builtin_trap();
+    return len;
+}
+
+int fndsa_comp_encode(unsigned logn, const int16_t *s, uint8_t *out, size_t capacity) {
+    size_t n = PQCLEAN_FALCONPADDED512_CLEAN_comp_encode(out, capacity, s, logn);
+    if (!n) return 0;
+    memset(out + n, 0, capacity - n);
+    return 1;
+}
+
+/* Keep the original padded Falcon hash-to-point input and encoding. */
+void fndsa_hash_to_point(unsigned logn, const uint8_t *nonce, const uint8_t *msg, uint16_t *out) {
+    inner_shake256_context sc;
+    uint64_t scratch[128];
+    if (logn != 9) __builtin_trap();
+    inner_shake256_init(&sc);
+    inner_shake256_inject(&sc, nonce, 40);
+    inner_shake256_inject(&sc, msg, 32);
+    inner_shake256_flip(&sc);
+    PQCLEAN_FALCONPADDED512_CLEAN_hash_to_point_ct(&sc, out, logn, (uint8_t *)scratch);
+    inner_shake256_ctx_release(&sc);
+}
+
+int compact_sign(const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
+
+STEP int sign_pq(void) {
+    return compact_sign(sk, digest, coins, sig) || occupied;
+}
+#else
+STEP int sign_pq(void) {
     size_t size = 0;
     used = 0;
     return PQ(crypto_sign_signature)(sig, &size, digest, sizeof digest, sk)
         || size != sizeof sig || used != RANDOM_BYTES || occupied;
 }
+#endif
 
 #ifdef HYBRID
 uint8_t scalar[32], cosignature[64], xonly[32];
 
-int sign_schnorr(void) {
+STEP int sign_schnorr(void) {
     uint64_t storage[64];
     secp256k1_keypair pair;
     secp256k1_xonly_pubkey pub;

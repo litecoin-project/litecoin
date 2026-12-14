@@ -15,6 +15,7 @@ from device import Cortex, BudgetExceeded
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mnemonic_recovery import MODES, SCRIPTS_HASH, backup, isolated, public_keys, finalize
+from review import reviewed_inputs
 from regtest_utils import confirm, discover, fund
 from restore import RECEIVE, CHANGE, KEY_BYTES
 from feature_pq import FEE, HYBRID
@@ -66,6 +67,7 @@ class ArmFixture(BitcoinTestFramework):
 
     def add_options(self, parser):
         parser.add_argument("--images", type=Path, required=True)
+        parser.add_argument("--review", action="store_true", help="Exercise transaction review and approval")
         parser.add_argument("--report", type=Path, required=True)
 
     def run_test(self):
@@ -73,7 +75,7 @@ class ArmFixture(BitcoinTestFramework):
         keys = isolated(public_keys, os.environ["LTC_REGTEST_OQS_LIB"])
         scripts = [k.script for k in keys.values()]
         assert_equal(sha256(b"".join(scripts)).hexdigest(), SCRIPTS_HASH)
-        fund(self, [keys[m, RECEIVE, i].script for m in MODES for i in range(9)], COIN)
+        funding = fund(self, [keys[m, RECEIVE, i].script for m in MODES for i in range(9)], COIN)
         coins = sorted(discover(self.nodes[1], scripts), key=lambda c: c["vout"])
         assert_equal(len(coins), 36)
         payments, reports = [], []
@@ -85,9 +87,13 @@ class ArmFixture(BitcoinTestFramework):
                 target = keys[mode, CHANGE, change]
                 plan = Payment.plan(coins[first:first + size], [CTxOut(size * COIN - FEE, target.script)], FEE)
                 failures = {}
-                for budget in (32, 48, 64, 96):
+                for budget in (24, 28, 32, 48, 64, 96):
                     try:
-                        signed, stats = sign_inputs(image, mode, change, plan, inputs, budget)
+                        if self.options.review:
+                            signed, stats = reviewed_inputs(image, mode, change, plan, inputs, budget,
+                                                            funding.serialize_without_witness())
+                        else:
+                            signed, stats = sign_inputs(image, mode, change, plan, inputs, budget)
                         break
                     except BudgetExceeded as err:
                         failures[str(budget)] = str(err)
@@ -95,14 +101,15 @@ class ArmFixture(BitcoinTestFramework):
                     raise RuntimeError("No tested memory budget worked")
                 tx = finalize(self.nodes[0], plan, inputs, signed)
                 payments.append(tx)
-                reports.append(dict(suite=hex(mode), inputs=size, txid=tx.hash, vbytes=tx.get_vsize(),
+                reports.append(dict(suite=hex(mode), inputs=size, txid=tx.hash, wtxid=tx.getwtxid(), vbytes=tx.get_vsize(),
                                     failed_kib=failures, **stats))
                 self.log.info("Suite %02x, %d inputs, %d bytes observed, %d KiB passed, failed %s",
                               mode, size, stats["observed_bytes"], budget, failures)
                 first += size
         confirm(self, payments)
         assert_equal(len(discover(self.nodes[1], scripts)), 8)
-        report = dict(scripts_sha256=SCRIPTS_HASH, tip=self.nodes[0].getbestblockhash(), payments=reports)
+        report = dict(scripts_sha256=SCRIPTS_HASH, tip=self.nodes[0].getbestblockhash(),
+                      review=self.options.review, payments=reports)
         self.options.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

@@ -7,7 +7,7 @@ import os
 
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_MCLASS, UC_MODE_THUMB, UC_PROT_READ, UC_PROT_EXEC
-from unicorn import UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_UNMAPPED, UC_PROT_WRITE
+from unicorn import UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_UNMAPPED, UC_HOOK_MEM_INVALID, UC_PROT_WRITE
 from unicorn.arm_const import UC_CPU_ARM_CORTEX_M4, UC_ARM_REG_LR, UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_R0
 
 FLASH, STACK, DATA = 0x08000000, 0x20000000, 0x20040000
@@ -47,6 +47,13 @@ class Cortex:
         cpu.mem_map(STACK, kib * 1024, UC_PROT_READ | UC_PROT_WRITE)
         self.stack = kib * 1024 - self.static
         self.writes = {}
+        self.guard = False
+        cpu.hook_add(UC_HOOK_MEM_INVALID, self.guard_access)
+
+    def guard_access(self, cpu, access, address, size, value, user):
+        """A PUSH can fault before its updated SP becomes visible."""
+        self.guard = STACK - 131072 <= address < STACK
+        return False
 
     def put(self, name, data):
         addr, size = self.syms[name]
@@ -57,8 +64,11 @@ class Cortex:
     def get(self, name):
         return bytes(self.cpu.mem_read(*self.syms[name]))
 
-    def run(self, name):
+    def run(self, name, *, declined=False):
+        if "begin_review" in self.syms and name not in ("begin_review", "approve", "reject", "sign_next"):
+            raise ValueError("No direct signing entry in a review build")
         cpu = self.cpu
+        self.guard = False
         cpu.mem_write(STACK, b"\xa5" * self.stack)
         cpu.reg_write(UC_ARM_REG_SP, STACK + self.stack)
         cpu.reg_write(UC_ARM_REG_LR, END | 1)
@@ -66,14 +76,16 @@ class Cortex:
             cpu.emu_start(self.syms[name][0], END, timeout=30000000)
         except UcError as error:
             sp = cpu.reg_read(UC_ARM_REG_SP)
-            if error.errno in (UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_UNMAPPED) and STACK - 131072 <= sp < STACK:
+            if (self.guard and error.errno in (UC_ERR_WRITE_UNMAPPED, UC_ERR_READ_UNMAPPED)
+                    and STACK - 131072 <= sp < STACK + 256):
                 raise BudgetExceeded(name) from error
             raise
         if cpu.reg_read(UC_ARM_REG_PC) != END or cpu.reg_read(UC_ARM_REG_SP) != STACK + self.stack:
             raise RuntimeError(f"{name} did not return normally")
-        if cpu.reg_read(UC_ARM_REG_R0):
-            raise RuntimeError(f"{name} failed")
-        self.writes[name] = len(cpu.mem_read(STACK, self.stack).lstrip(b"\xa5"))
+        if cpu.reg_read(UC_ARM_REG_R0) != int(declined):
+            raise RuntimeError(f"Unexpected result from {name}, declined={declined}")
+        depth = len(cpu.mem_read(STACK, self.stack).lstrip(b"\xa5"))
+        self.writes[name] = max(depth, self.writes.get(name, 0))
 
     def sign(self, seed, scalar, digest):
         self.put("coins", seed)
