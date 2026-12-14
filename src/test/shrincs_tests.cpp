@@ -11,6 +11,9 @@
 #include <crypto/shrincs.h>
 #include <hash.h>
 #include <script/interpreter.h>
+#ifdef ENABLE_REGTEST_PQ
+#include <script/regtest_falcon.h>
+#endif
 #include <test/data/shrincs.h>
 #include <util/strencodings.h>
 #include <util/system.h>
@@ -85,6 +88,8 @@ BOOST_AUTO_TEST_CASE(regtest_pq_group_scope)
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_REGTEST_PQ_SIG);
     witness.stack = {{1}, {0x81}, {1}, {1}};
     BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, on), 33U);
+    witness.stack[1] = {0x84};
+    BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, on), 65U);
     BOOST_CHECK(!VerifyScript({}, output, &witness, on, checker, &err));
     BOOST_CHECK(VerifyScript({}, CScript() << OP_5 << std::vector<unsigned char>(31, 7), &witness, on, checker, &err));
     const CScript wrapped{CScript() << OP_HASH160 << ToByteVector(Hash160(output)) << OP_EQUAL};
@@ -92,6 +97,47 @@ BOOST_AUTO_TEST_CASE(regtest_pq_group_scope)
     BOOST_CHECK(VerifyScript(script_sig, wrapped, &witness, on, checker, &err));
     BOOST_CHECK_EQUAL(CountWitnessSigOps(script_sig, wrapped, &witness, on), 0U);
 }
+
+#ifdef ENABLE_REGTEST_PQ
+BOOST_AUTO_TEST_CASE(regtest_falcon_public_arithmetic)
+{
+    using namespace regtest_pq::falcon;
+    Polynomial a{}, b{};
+    a[N - 1] = 1;
+    b[1] = 1;
+    Transform(a, false);
+    Transform(b, false);
+    for (size_t i{0}; i < N; ++i) a[i] = a[i] * b[i] % Q;
+    Transform(a, true);
+    BOOST_CHECK_EQUAL(a[0], Q - 1); // x^512 = -1
+    for (size_t i{1}; i < N; ++i) BOOST_CHECK_EQUAL(a[i], 0U);
+
+    // Independent SHAKE256 vector from hashlib over 72 zero bytes.
+    std::array<unsigned char, 40> nonce{};
+    BOOST_REQUIRE(Challenge(a, nonce, uint256{}));
+    BOOST_CHECK_EQUAL(a[0], 1277U);
+    BOOST_CHECK_EQUAL(a[1], 6190U);
+    BOOST_CHECK_EQUAL(a[2], 3372U);
+    BOOST_CHECK_EQUAL(a[N - 1], 3272U);
+    const auto expected{a};
+    Transform(a, false);
+    Transform(a, true);
+    BOOST_CHECK(a == expected);
+
+    std::vector<unsigned char> data(576);
+    BOOST_CHECK(!Decode(a, data, false));
+    for (size_t i{8}; i < 9 * N; i += 9) data[i / 8] |= 0x80 >> (i % 8);
+    BOOST_CHECK(Decode(a, data, false));
+    data[0] = 0x80;
+    BOOST_CHECK(!Decode(a, data, false)); // Negative zero.
+    data[0] = 0;
+    data.push_back(0);
+    BOOST_CHECK(!Decode(a, data, false));
+    BOOST_CHECK(Decode(a, data, true));
+    data.back() = 1;
+    BOOST_CHECK(!Decode(a, data, true));
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(witness_scope)
 {

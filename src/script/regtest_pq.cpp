@@ -18,6 +18,7 @@
 
 #ifdef ENABLE_REGTEST_PQ
 #include <oqs/oqs.h>
+#include <script/regtest_falcon.h>
 #endif
 
 namespace regtest_pq {
@@ -36,6 +37,7 @@ unsigned int SigOpCost(const CScriptWitness& witness)
     // Reserve more of the experimental block budget for SQIsign verification.
     if (witness.stack.size() < 2 || witness.stack[1].empty()) return 257;
     const uint8_t suite{witness.stack[1][0]};
+    if (suite == (FALCON_RECOVER | HYBRID)) return 65;
     const unsigned int base{(suite & ~HYBRID) == SQISIGN_I ? 256U : 32U};
     return base + ((suite & HYBRID) != 0);
 }
@@ -64,6 +66,25 @@ const Scheme* GetScheme(uint8_t id)
     default: return nullptr;
     }
 }
+/** Reconstruct the public key, check its commitment, then run both ordinary verifiers. */
+bool VerifyRecovered(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash)
+{
+    const auto& stack{witness.stack};
+    if (stack.size() != 4 || stack[2].size() != 64 || stack[3].size() != 32) return false;
+    HashWriter spend{TaggedHash("Litecoin/Regtest/PQ/GroupSpend")};
+    spend.write(MakeByteSpan(program));
+    const uint256 message{(spend << sighash).GetSHA256()};
+    falcon::PublicKey key;
+    if (!falcon::Recover(key, stack[0], Span<const unsigned char>{stack[1]}.subspan(1), message)) return false;
+    HashWriter writer{TaggedHash("Litecoin/Regtest/PQ/GroupKey")};
+    writer << stack[1][0];
+    writer.write(MakeByteSpan(key));
+    writer.write(MakeByteSpan(stack[3]));
+    const uint256 commitment{writer.GetSHA256()};
+    if (!std::equal(commitment.begin(), commitment.end(), program.begin())) return false;
+    if (!XOnlyPubKey{stack[3]}.VerifySchnorr(message, stack[2])) return false;
+    return OQS_SIG_falcon_padded_512_verify(message.data(), message.size(), stack[0].data(), stack[0].size(), key.data()) == OQS_SUCCESS;
+}
 } // namespace
 #endif
 
@@ -73,6 +94,7 @@ bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, co
     const auto& stack{witness.stack};
     if (program.size() != 32 || stack.size() < 2 || stack[1].empty()) return false;
     const uint8_t suite{stack[1][0]};
+    if (grouped && suite == (FALCON_RECOVER | HYBRID)) return VerifyRecovered(witness, program, sighash);
     const bool hybrid{(suite & HYBRID) != 0};
     if (grouped && suite != (ML_DSA_44 | HYBRID) && suite != (FALCON_512 | HYBRID)) return false;
     const Scheme* scheme{GetScheme(suite & ~HYBRID)};

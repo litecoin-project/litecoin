@@ -17,12 +17,13 @@ namespace regtest_pq {
 constexpr uint8_t ML_DSA_44{1};
 constexpr uint8_t FALCON_512{2};
 constexpr uint8_t SQISIGN_I{3};
+constexpr uint8_t FALCON_RECOVER{4};
 constexpr uint8_t HYBRID{0x80};
 
 /** Initialize the pinned provider before starting script-check threads. */
 void Initialize();
 
-/** Provisional validation budget for one native v4 input. */
+/** Provisional budget for one full v4 or v5 proof. */
 unsigned int SigOpCost(const CScriptWitness& witness);
 
 /** Verify the committed suite and every signature required by its mode. */
