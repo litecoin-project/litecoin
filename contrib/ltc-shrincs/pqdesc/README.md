@@ -4,6 +4,8 @@ If quantum attacks or AI-assisted cryptanalysis weaken a signature scheme, a wal
 
 Use a fresh private regtest chain and disposable funds. The external signer tests use a fixed discovery window. The [native wallet test](#native-custody-and-qt-approval) uses Core's encrypted database. Both paths exclude MWEB inputs and leave public networks unchanged. Never supply a real seed.
 
+The [one-phrase recovery and embedded signing tests](profile/mnemonic.md) compare Falcon and ML-DSA with and without Schnorr. They use a public BIP39 example, separate from Core's encrypted wallet backup.
+
 ## Native custody and Qt approval
 
 This test checks whether an owner can move funds between signature schemes and spend them again after losing the current wallet. Each payment needs Schnorr and either ML-DSA-44 or padded Falcon-512. Both keys live in the same encrypted wallet.

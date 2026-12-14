@@ -53,8 +53,13 @@ func derive(i int, purpose string) []byte {
 	if index >= 28 {
 		index = [4]uint32{0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff}[index-28]
 	}
-	path := append([]byte("Litecoin/Regtest/PQ/Restore/v1"), 0x82, branch)
-	mac := hmac.New(sha512.New, backup[:])
+	return expand(backup[:], 0x82, branch, index, purpose)
+}
+
+// expand keeps standalone and hybrid keys on separate Restore/v1 paths.
+func expand(backup []byte, suite, branch byte, index uint32, purpose string) []byte {
+	path := append([]byte("Litecoin/Regtest/PQ/Restore/v1"), suite, branch)
+	mac := hmac.New(sha512.New, backup)
 	mac.Write(binary.BigEndian.AppendUint32(path, index))
 	mac.Write([]byte(purpose))
 	return mac.Sum(nil)
@@ -113,7 +118,15 @@ func restore(i, offset int, messages map[string][]string) result {
 
 func main() {
 	holdout := flag.Bool("holdout", false, "Use backups 64 through 127")
+	funding := flag.String("mnemonic-funding", "", "Rebuild the public mnemonic test payments for this regtest txid")
 	flag.Parse()
+	if *funding != "" {
+		if *holdout || flag.NArg() != 0 {
+			panic("unexpected mnemonic test argument")
+		}
+		mnemonicPayments(*funding)
+		return
+	}
 	offset := 0
 	if *holdout {
 		offset = count

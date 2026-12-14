@@ -46,7 +46,7 @@ def main():
     env = dict(os.environ, CGO_ENABLED="0", GOWORK="off")
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        for name in ("go.mod", "go.sum", "main.go"):
+        for name in ("go.mod", "go.sum", "main.go", "mnemonic.go"):
             shutil.copyfile(HERE / name, stage / name)
 
         def run(*cmd):

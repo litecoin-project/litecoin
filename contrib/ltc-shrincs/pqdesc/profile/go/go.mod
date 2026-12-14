@@ -4,6 +4,7 @@ go 1.25.0
 
 require (
 	github.com/btcsuite/btcd/btcec/v2 v2.3.6
+	github.com/cloudflare/circl v1.6.5
 	github.com/pornin/go-fn-dsa v0.2.0
 )
 
