@@ -714,13 +714,40 @@ The [tests](../../contrib/ltc-shrincs/pqdesc/regtest.py) also checked a wrong ba
 
 ### Core finalization across suites
 
-Core finalized PSBT v0/v2 for all three v4 suites, alone and with Schnorr. The [test](../../contrib/ltc-shrincs/pqdesc/core_finalizer.py) matched signer bytes and confirmed six payments on two nodes; a disabled node refused them. Weight-based sizes were ML-DSA-44 1,030/1,054, Falcon 488/512 and SQIsign 167/191 vB (alone/hybrid). Changed, missing, short and ambiguous fields failed. Falcon and SQIsign IDs extend the PSBT fields only on regtest. The built-in wallet still lacks key derivation and migration.
+Core finalized PSBT v0 and v2 for all three v4 suites, alone and with Schnorr. The [test](../../contrib/ltc-shrincs/pqdesc/core_finalizer.py) matched the signer's transaction bytes. Two nodes confirmed six payments. A third node without the flag declined finalization. Weight-based sizes were 1,030/1,054 vB for ML-DSA-44, 488/512 for Falcon and 167/191 for SQIsign (alone/hybrid). Core rejected altered, missing, short and ambiguous fields. The Falcon and SQIsign IDs are regtest extensions.
 
 ### What transfers from Bitcoin's PQDESC draft
 
 An [offline check](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/pqdesc/results.txt) reproduced the four [published cases](https://github.com/quantova-inc/pq-sign-vectors/blob/47918733a71cb0a56225e7d1bfb235fd9c45314e/bitcoin-pqdesc/vectors.json) at [draft 77f6856](https://github.com/bitcoin/bips/pull/2409/commits/77f685607b256fc78f72171b8c6b4782374deeed). Go and Python matched the keys, descriptor checksums, leaf commitments and unsigned PSBTs. Changing the branch to `360h/1h/0h` produced checksums `#cgv40rzx` for ML-DSA-44 and `#s9me7k5v` for SLH-DSA-SHA2-128s. liboqs also matched the ML-DSA change key.
 
 > The six offline signature checks used a stand-in message. SLH-DSA was tested only offline. The Litecoin payments use v4 commitments, the Litecoin spend digest and separate Schnorr fields. This experiment makes no claim of Bitcoin consensus compatibility.
+
+## Preparing a migration in Litecoin Core
+
+If a quantum attack or AI-assisted cryptanalysis weakens one scheme, an owner may need to move funds from a restored wallet. We tested whether Core could find deposits protected by different keys and show the fee before asking an external signer to authorize the transfer.
+
+### From a backup to a fee quote
+
+An ordinary Core wallet paid one test LTC to each of two v4 addresses. One required ML-DSA-44 and Schnorr, the other padded Falcon-512 and Schnorr. The original signer had exited. A new process restored 12 public key pairs from the test backup using a second build of liboqs 0.17.0.
+
+Core derived each address and a checksummed watch descriptor with `getregtestpqinfo`. A fresh SQLite wallet imported those descriptors and found both deposits. The [wallet RPC](../../src/wallet/rpc/spend.cpp) `walletcreatepqmigrationpsbt` excluded locked and unconfirmed coins. Reopening the wallet produced the same unsigned preview.
+
+### What the signer received
+
+| Transfer | PSBT | Unsigned | Signed | On chain |
+|---|---|---|---|---|
+| Both inputs to Falcon | v0 | 2,616 B | 5,864 B | 1,513 vB |
+| Both inputs to Falcon | v2 | 2,653 B | 5,901 B | 1,513 vB |
+| Falcon to ML-DSA | v0 | 1,132 B | 1,879 B | 512 vB |
+| Falcon to ML-DSA | v2 | 1,161 B | 1,908 B | 512 vB |
+
+The [packet sizes](figures/pq-core-wallet.csv) count bytes before base64 encoding. Core finalized both formats for each transfer. The [test](../../contrib/ltc-shrincs/pqdesc/wallet_migration.py) broadcast one transaction per transfer. Two nodes confirmed both. At ten litoshis per vB, the fees matched the previews at **15,130 and 5,120 litoshis**. A second restore found the Falcon output on the change branch before the return transfer.
+
+### Who approves the payment?
+
+The signer rebuilt the payment from another node's unspent outputs, its own destination path and the agreed fee rate. It rejected a changed amount, destination or fee. The harness supplied approval in code. The wallet only prepared the packet. Combining these inputs publicly linked the deposits.
+
+> The [wallet test](../../contrib/ltc-shrincs/pqdesc/README.md) used a Windows wallet build, full history and a fixed search range. Private keys stayed with the signer. Watching a script alone does not establish that the owner can spend it.
 
 ## What a rescan cannot recover
 
@@ -824,7 +851,7 @@ Use `--restore-lib` for the second build as described in the guide. Run benchmar
 | [Functional test](../../test/functional/feature_pq.py) | Funding, signing, mutation checks and 19 payments. |
 | [Native verifier](../../src/script/regtest_pq.cpp) | Suite selection, key commitment and both signatures. |
 | [SHRINCS signing guide](../../contrib/ltc-shrincs/README.md) | Pinned reference vectors, wallet migration and peg-out. |
-| [Recovery guide](../../contrib/ltc-shrincs/pqdesc/README.md) | Falcon, PSBT v0/v2 and SHRINCS recovery tests. |
+| [Recovery guide](../../contrib/ltc-shrincs/pqdesc/README.md) | SQLite wallet build, PSBT, Falcon and SHRINCS recovery tests. |
 | [Falcon profile](../../contrib/ltc-shrincs/pqdesc/profile/README.md) | Deterministic mapping, vectors and two test runs. |
 | [Figure generator](generate_figures.py) | Raw sizes, summary statistics and charts. |
 | [Migration guide](../../contrib/ltc-shrincs/comparison.md) | Grouped inputs, reconstruction and restart tests. |

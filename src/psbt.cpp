@@ -719,14 +719,10 @@ static bool FinalizeRegtestPQInput(PartiallySignedTransaction& psbt, unsigned in
     if (PSBTInputSigned(input) || psbt.ContainsMWEBComponents() || input.sighash_type.value_or(SIGHASH_DEFAULT) != SIGHASH_DEFAULT) return false;
 
     // The ML-DSA fields follow draft PQDESC; the other suite IDs are regtest extensions.
-    struct Scheme { uint8_t id; size_t key_size; size_t sig_size; };
-    constexpr Scheme schemes[]{{regtest_pq::ML_DSA_44, 1312, 2420},
-                               {regtest_pq::FALCON_512, 897, 666},
-                               {regtest_pq::SQISIGN_I, 83, 200}};
     auto pk = input.unknown.end();
     auto sig = input.unknown.end();
     uint8_t suite{0};
-    for (const Scheme& scheme : schemes) {
+    for (const auto& scheme : regtest_pq::V4_FORMATS) {
         const auto candidate_pk = input.unknown.find({0x21, scheme.id});
         const auto candidate_sig = input.unknown.find({0x22, scheme.id});
         if (candidate_pk == input.unknown.end() && candidate_sig == input.unknown.end()) continue;

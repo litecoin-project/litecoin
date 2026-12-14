@@ -67,6 +67,8 @@ Copy the two new CSVs to `doc/shrincs/figures/pq-spends.csv` and `pq-batches.csv
 
 ## Restore both hybrid keys on regtest
 
+For the [Core wallet migration test](pqdesc/README.md#preparing-a-migration-in-a-core-descriptor-wallet), configure a separate build with `--enable-wallet --with-sqlite=yes` instead of `--disable-wallet`. The two regtest RPCs derive public scripts and prepare unsigned transfers between watched v4 hybrids. Seed recovery and signing run in an isolated process.
+
 See the [external signer tests](pqdesc/README.md) for Core PSBT finalization of all three v4 suites, Falcon recovery with Bouncy Castle and SHRINCS recovery after an unbroadcast payment.
 
 The [restore demo](restore.py) creates its own random 32-byte test backup in memory. It accepts no user seed. It needs the v4 build above, including the shared library path. A single build suffices for a smoke test. To repeat the two-build experiment on Linux, also compile the pinned liboqs checkout for a generic target.

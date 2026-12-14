@@ -20,6 +20,18 @@ constexpr uint8_t SQISIGN_I{3};
 constexpr uint8_t FALCON_RECOVER{4};
 constexpr uint8_t HYBRID{0x80};
 
+/** Fixed v4 public key and signature lengths, excluding the suite byte. */
+struct WireFormat {
+    uint8_t id;
+    size_t key_size;
+    size_t sig_size;
+};
+constexpr WireFormat V4_FORMATS[]{
+    {ML_DSA_44, 1312, 2420},
+    {FALCON_512, 897, 666},
+    {SQISIGN_I, 83, 200},
+};
+
 /** Initialize the pinned provider before starting script-check threads. */
 void Initialize();
 

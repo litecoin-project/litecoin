@@ -29,7 +29,25 @@ The external signer compares each packet against a separately supplied payment p
 
 Run `core_finalizer.py` with the same build and library path. It gives Core signed PSBT v0 and v2 packets for ML-DSA-44, padded Falcon-512 and SQIsign Level I, each alone and with Schnorr. Core checks the complete v4 spend before extracting the transaction. Two enabled nodes confirm all six payments; a disabled node declines finalization. The test also changes or removes required fields and rejects ambiguous suite maps.
 
-The ML-DSA-44 fields above follow the pinned PQDESC draft. Suite bytes `02` for Falcon and `03` for SQIsign in keys `21` and `22` are local regtest extensions. Key `23` contains the 32-byte double SHA-256 leaf commitment for the selected public key. These extra suite IDs are not an adopted Bitcoin PSBT standard. Core only finalizes signatures supplied by an external signer; its built-in wallet still does not derive these keys or prepare migration payments.
+The ML-DSA-44 fields above follow the pinned PQDESC draft. Suite bytes `02` for Falcon and `03` for SQIsign in keys `21` and `22` are local regtest extensions. Key `23` contains the 32-byte double SHA-256 leaf commitment for the selected public key. These extra suite IDs are not an adopted Bitcoin PSBT standard. The external signer derives the private keys and signs. Core assembles and verifies the witness.
+
+## Preparing a migration in a Core descriptor wallet
+
+Use the [research build](../comparison.md#prepare-a-research-build) with `--enable-wallet --with-sqlite=yes` in place of `--disable-wallet`. This test also needs `--enable-regtest-pq`, the shared library and a fresh regtest chain. Run it from the repository root.
+
+```sh
+python3 contrib/ltc-shrincs/pqdesc/wallet_migration.py --descriptors \
+  --configfile="$PWD/test/config.ini" --report=wallet-migration.csv
+```
+
+The test starts two nodes with `-regtestpq` and one without it. The optional `--restore-lib` selects a second build of liboqs 0.17.0 for the replacement signer. The signer uses the [hybrid restore profile](../restore.py), with three receive and three change indices per suite. Secret keys and the process-wide deterministic RNG callback stay in the signer subprocess.
+
+1. Call `getregtestpqinfo` with the hex encoding of the suite byte (`81` for ML-DSA-44 or `82` for padded Falcon-512), public key and 32-byte x-only Schnorr key. Check the returned address against the signer's own derivation. A valid length and curve point alone cannot prove that the signer can spend the output.
+2. Import the checksummed `raw(...)` descriptors into a dedicated SQLite descriptor wallet with private keys disabled. The test scans from timestamp zero. The descriptors let Core find payments. Keep the signer backup, policy and discovery range to reproduce the key pairs.
+3. Call `walletcreatepqmigrationpsbt` with an array of source key bundles, one distinct destination bundle, a whole number of litoshis per vB and optionally PSBT version 0 or 2 (default 2). The wallet must watch every supplied script. It selects confirmed, mature, safe and unlocked coins for those sources. Each request allows up to 128 source keys and 128 inputs, subject to the standard weight limit.
+4. Review the inputs, combined value, recipient and fee. A sweep links its inputs and has one output. The RPC neither reserves coins nor broadcasts. Concurrent changes can make the preview stale. The signer reconstructs the approved transaction from a separate node's unspent outputs, its own destination path and the test fee policy. Core verifies the signed packet with `finalizepsbt` before the harness submits it.
+
+The initial transfer uses `walletcreatefundedpsbt` and `walletprocesspsbt` in an ordinary wallet. The migration RPC covers transparent v4 hybrids only. The test supplies approvals in code and requires full history for the rescan.
 
 ## Falcon recovery from the original hybrid backup
 

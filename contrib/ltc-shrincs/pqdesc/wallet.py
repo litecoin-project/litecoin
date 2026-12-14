@@ -92,6 +92,12 @@ class PublicKey:
         origin = f"{fingerprint}/360h/{branch}h/{index}h"
         return descsum_create(f"pqlr(mldsa([{origin}]{self.pk.hex()}))")
 
+    def psbt_fields(self):
+        fields = {PUBKEY: self.pk, LEAF_COMMIT: hash256(self.pk)}
+        if self.xonly:
+            fields[XONLY] = self.xonly
+        return fields
+
 
 def import_watch(data):
     """Import checksummed public descriptors and the separate Schnorr metadata."""
@@ -156,9 +162,7 @@ class Payment:
         psbt.version = version
         for txin, spent, key in zip(tx.vin, self.spent, keys):
             require(key.script == spent.scriptPubKey, "Input does not belong to this key")
-            fields = {p.PSBT_IN_WITNESS_UTXO: spent.serialize(), PUBKEY: key.pk, LEAF_COMMIT: hash256(key.pk)}
-            if key.xonly:
-                fields[XONLY] = key.xonly
+            fields = {p.PSBT_IN_WITNESS_UTXO: spent.serialize(), **key.psbt_fields()}
             if version == 2:
                 fields.update({
                     p.PSBT_IN_PREVIOUS_TXID: txin.prevout.serialize()[:32],
