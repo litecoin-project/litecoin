@@ -136,6 +136,20 @@ The [rehearsal](migration_test.py) approves disposable transactions in code. It 
 
 This is a research harness. The journal includes signed transactions and public metadata. Protect it as sensitive wallet data. Backups cannot recover unpublished transactions without it. The fixture rejects a changed policy list or range and cannot prove that a wallet used no other addresses. Scanning every block and the full UTXO set on each action is only practical on a small test chain. A new suite still needs an explicit validation rule and deployment review.
 
+## Try public-key reconstruction for distinct Falcon inputs
+
+[falcon_reconstruct.py](falcon_reconstruct.py) exercises a separate v5 hybrid suite byte `0x84`. It keeps both padded Falcon and Schnorr signatures. A signer sends a compressed first signature component when the second component can be inverted in the Falcon ring. For a singular second component, it sends the full 897-byte public key. The [verifier](../../src/script/regtest_falcon.h) requires the appropriate branch, checks the committed key, then runs the pinned Falcon and Schnorr verifiers.
+
+```sh
+python3 contrib/ltc-shrincs/falcon_reconstruct.py --rounds=16 --report=reconstruction.json
+python3 contrib/ltc-shrincs/summarize_reconstruct.py \
+    --input=/path/to/three-runs --output=doc/shrincs/figures/pq-reconstruction.csv
+```
+
+Name the three JSON reports `run1.json`, `run2.json` and `run3.json` before summarizing. Each run uses fresh disposable keys and two isolated nodes. The benchmark measures six input counts, including 32 distinct keys, then alternates the order of full and compact modes in 16 paired rounds. Each node submits complete blocks without first seeing their transactions in its mempool. A known singular signature and a nonsingular signature exercise both encodings and their rejection cases.
+
+The [archived results](../../doc/shrincs/reconstruction/README.md) report both witness size and block connection time. Compression saves approximately 14 to 15 percent of virtual bytes for the measured independent-key transactions. Connection takes longer because the verifier reconstructs a 512-coefficient public polynomial. Keep this mode separate from the standard padded Falcon suite pending review. Signature sizes and rates on other hosts may differ.
+
 ## Measure block connection time
 
 Run the [paired benchmark](bench_blocks.py) on an idle host. Both nodes use the v4 build. They stay disconnected and accept the same serialized blocks in alternating order. The default run takes several minutes. Use a new destination each time.

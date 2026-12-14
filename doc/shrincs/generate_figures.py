@@ -538,6 +538,38 @@ def discovery():
     fig.save('pq-discovery')
 
 
+def reconstructed_falcon():
+    """Plot size savings beside the measured full-block connection cost."""
+    with (OUT / 'pq-reconstruction.csv').open(encoding='ascii') as stream:
+        rows = list(csv.DictReader(stream))
+    sizes = [r for r in rows if r['metric'] == 'vsize_vB']
+    timing = [r for r in rows if r['metric'] == 'connect_ms']
+    assert [int(r['case']) for r in sizes] == [1, 2, 4, 8, 16, 32]
+    assert [r['case'] for r in timing] == ['1', '4']
+    fig = Figure(490, 'Falcon public-key reconstruction has a node cost',
+                 'Six independent-key transaction shapes  /  48 paired blocks per thread setting',
+                 'The compact proof saves 14 to 16 percent of transaction bytes. Median block connection '
+                 'rises from 8.52 to 13.65 milliseconds with one verifier thread.')
+    fig.label(42, 149, 'Independent inputs', 19, MUTED, bold=True)
+    fig.label(360, 149, 'Full key', 19, MUTED, bold=True)
+    fig.label(700, 149, 'Recovered key', 19, MUTED, bold=True)
+    for i, row in enumerate(sizes):
+        y = 188 + i * 41
+        fig.label(42, y + 7, row['case'], 22, INK, bold=True)
+        full = int(row['full_median'])
+        recovered = int(row['recover_median'])
+        fig.box(357, y - 10, 255, 18, '#e3ecf4')
+        fig.box(357, y - 10, 255 * full / 14718, 18, BLUE)
+        fig.box(697, y - 10, 255, 18, '#e3ecf4')
+        fig.box(697, y - 10, 255 * recovered / 14718, 18, TEAL)
+        fig.label(642, y + 7, f'{full:,}', 19, BLUE, 'end', True)
+        fig.label(1074, y + 7, f'{recovered:,}', 19, TEAL, 'end', True)
+    fig.label(42, 447, 'Block connection medians', 19, MUTED, bold=True)
+    fig.label(360, 447, '1 thread: 8.52 to 13.65 ms', 19, INK)
+    fig.label(700, 447, '4 threads: 3.50 to 5.01 ms', 19, INK)
+    fig.save('pq-reconstruction')
+
+
 def grouped_spends():
     """Compare v4 and v5 across existing deposits, holding the output shape fixed."""
     with (OUT / 'pq-groups.csv').open(encoding='utf-8') as stream:
@@ -585,3 +617,4 @@ if __name__ == '__main__':
     falcon_profile()
     discovery()
     grouped_spends()
+    reconstructed_falcon()

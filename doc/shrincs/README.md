@@ -560,11 +560,48 @@ A lost journal cannot reveal a signed transaction that never reached the network
 
 > Changing between two recognized schemes requires an on-chain spend. Introducing another algorithm requires new validation rules and network agreement. No wallet setting can rewrite an existing Litecoin output.
 
+## A compact Falcon proof for independent keys
+
+V5 grouping helps deposits to the same script. A wallet that issues fresh addresses still needs one proof per input. The [Falcon specification](https://falcon-sign.info/falcon.pdf#page=50) describes a public-key recovery mode that can reduce the transmitted key. This mode is separate from the existing padded Falcon suite and the identical-script grouping rule.
+
+### What changes in the witness
+
+The existing padded Falcon-512 signature remains 666 bytes. Schnorr still contributes a 64-byte signature and a 32-byte x-only public key. Under experimental suite `0x84`, a signer transmits the compressed first Falcon signature component in place of its 897-byte Falcon public key. Its length was 606 to 622 bytes, with a median of 614 bytes in 2,952 compact cases.
+
+The verifier uses the signature's nonce and message to compute the challenge polynomial. It divides the challenge minus the transmitted first component by the second signature component in the Falcon ring, then encodes the recovered public key. The 32-byte output commitment must match that key and the Schnorr key. It then runs the pinned Falcon verifier and Schnorr verifier over the same message.
+
+Some signatures cannot determine a unique public key because the second component is not invertible. For these, the signer sends the full 897-byte public key. The verifier requires the fallback in exactly that case. The [implementation](../../src/script/regtest_falcon.h) operates only on public verification data, checks canonical encodings, and bounds the challenge sampling and compressed component length.
+
+> This is a new wire format. It is not the standard Falcon padded signature format, FN-DSA, or an upgrade to existing Litecoin outputs. Independent cryptographic review would be required before proposing a public network rule.
+
+## What reconstruction costs
+
+The [regtest test](../../contrib/ltc-shrincs/falcon_reconstruct.py) funded a different key for every input. Three runs confirmed 102 comparison blocks. Each run contained six transaction shapes and 16 paired rounds of two 32-input transactions. Two isolated nodes checked each complete block with an empty mempool. We alternated mode and peer submission order.
+
+![Falcon public-key reconstruction saves bytes and increases validation time](figures/pq-reconstruction.svg)
+
+**Figure 10.** The figure compares independent Falcon + Schnorr inputs with the full-key v5 hybrid and the new recovery mode. [Raw measurements](figures/pq-reconstruction.csv) include medians and ranges. The earlier v4 and grouped v5 results remain separate.
+
+| Independent Falcon inputs | Full public key | Reconstructed key | Median saving |
+|---|---|---|---|
+| 1 | 512 vB | 441 vB | 71 vB |
+| 8 | 3,720 vB | 3,224 vB | 496 vB |
+| 32 | 14,718 vB | 12,598 vB | 2,120 vB |
+
+**Fallback.** Across 3,072 timed signatures, 120 used the full-key encoding. That is 3.9% of this sample. Fallbacks remain valid spends. The compact key field was 606 to 622 bytes in the other 2,952 cases.
+
+**Node work.** Among 48 paired blocks per thread setting, the median connection time rose from 8.52 to 13.65 ms with one verification thread and from 3.50 to 5.01 ms with four. The respective median paired increases were 5.43 and 1.54 ms. These timings include block connection work on this Windows x64 host. They are not isolated primitive costs.
+
+**Negative cases.** The test changed signatures, auxiliary data, keys and witnesses. Both full and compact encodings were validated, and their noncanonical substitutes were rejected. A separate native test checked polynomial multiplication, an independent SHAKE256 vector and malformed encodings.
+
+> The byte saving is modest beside the extra work and new cryptographic code. I would keep the ordinary Falcon hybrid as the default research candidate and treat reconstruction as an option for further review.
+
+
 ## Which limit fills a block first?
 
 ![Payments per block, utilization of both limits and connection times on two nodes](figures/pq-blocks.svg)
 
-**Figure 10.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
+**Figure 11.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
 
 ### Space and verification work
 
@@ -605,7 +642,7 @@ No signing counter was needed. A fixed scan window, version, suite, key generati
 
 ![Results for the same six signatures with public keys from the witness and regenerated from the backup](figures/pq-falcon-recovery.svg)
 
-**Figure 11.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
+**Figure 12.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
 
 ### Where the keys diverged
 
@@ -645,7 +682,7 @@ The profile fixes the sampler, parity rule, solver parameters, reduction schedul
 
 ![Go compatibility results from zero original matches to 8,192 matches](figures/pq-falcon-profile.svg)
 
-**Figure 12.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
+**Figure 13.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
 
 ### Three differences in the second set
 
@@ -744,7 +781,7 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 
 ### What should happen next?
 
-Test migration on independent wallets with pruned history, longer reorganizations and stale backups. Measure mixed v5 blocks on lower-power nodes and review the provisional cost of empty followers.
+Test migration on independent wallets with pruned history, longer reorganizations and stale backups. Review public-key reconstruction separately, including resource cost and canonical encoding.
 
 Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Review the Falcon profile with independent wallet and hardware implementers. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
 
@@ -786,6 +823,6 @@ Use `--restore-lib` for the second build as described in the guide. Run benchmar
 | [Recovery guide](../../contrib/ltc-shrincs/pqdesc/README.md) | Falcon, PSBT v0/v2 and SHRINCS recovery tests. |
 | [Falcon profile](../../contrib/ltc-shrincs/pqdesc/profile/README.md) | Deterministic mapping, vectors and two test runs. |
 | [Figure generator](generate_figures.py) | Raw sizes, summary statistics and charts. |
-| [Migration guide](../../contrib/ltc-shrincs/comparison.md) | Grouped inputs, automatic sweeps and restart tests. |
+| [Migration guide](../../contrib/ltc-shrincs/comparison.md) | Grouped inputs, reconstruction and restart tests. |
 
 > Regtest only. Never send real LTC to any of these experimental witness programs.
