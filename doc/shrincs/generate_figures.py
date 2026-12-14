@@ -538,6 +538,35 @@ def discovery():
     fig.save('pq-discovery')
 
 
+def grouped_spends():
+    """Compare v4 and v5 across existing deposits, holding the output shape fixed."""
+    with (OUT / 'pq-groups.csv').open(encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 18
+    fig = Figure(460, 'Eight inputs, one output, different key layouts',
+                 'Virtual bytes per transaction  /  same scale for both hybrid schemes',
+                 'With one script ML-DSA falls from 8,058 to 1,343 vB and Falcon from 3,720 to 801 vB. '
+                 'With eight different scripts neither scheme saves space.')
+    fig.label(42, 149, 'Spending rule and input order', 20, MUTED, bold=True)
+    for x, scheme in ((440, 'ML-DSA-44'), (785, 'Falcon-padded-512')):
+        group = {r['shape']: r for r in rows if r['scheme'] == scheme and int(r['inputs']) == 8}
+        assert len(group) == 4 and len({r['v4_vB'] for r in group.values()}) == 1
+        fig.label(x, 149, scheme + ' + Schnorr', 20, MUTED, bold=True)
+        for i, (name, shape) in enumerate((('v4   Individual proofs', 'same'), ('v5   Eight different scripts', 'distinct'),
+                                           ('v5   Two scripts, alternating', 'alternating'),
+                                           ('v5   Two runs of four', 'two runs'), ('v5   One repeated script', 'same'))):
+            row = group[shape]
+            value = int(row['v5_vB' if i else 'v4_vB'])
+            color = TEAL if value < int(row['v4_vB']) else BLUE
+            y = 194 + i * 53
+            if x == 440:
+                fig.label(42, y + 7, name, 22, INK, bold=True)
+            fig.box(x, y - 10, 214, 20, '#e3ecf4')
+            fig.box(x, y - 10, 214 * value / 8058, 20, color)
+            fig.label(x + 298, y + 8, f'{value:,}', 22, color, 'end', True)
+    fig.save('pq-groups')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -555,3 +584,4 @@ if __name__ == '__main__':
     falcon_recovery()
     falcon_profile()
     discovery()
+    grouped_spends()

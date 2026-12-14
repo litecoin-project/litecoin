@@ -46,7 +46,7 @@ A key hash can delay disclosure. It leaves a window between broadcasting a payme
 
 ### What changes on regtest?
 
-A v3 output requires a SHRINCS signature. A v4 output requires the selected post-quantum signature and, in hybrid mode, Schnorr. The experiment leaves Scrypt mining unchanged. Changing proof of work would leave existing signing keys exposed to the same risks.
+A v3 output requires a SHRINCS signature. A v4 output requires the selected post-quantum signature and, in hybrid mode, Schnorr. The v5 test lets identical adjacent inputs share a hybrid proof. All three experiments leave Scrypt mining unchanged.
 
 See [BIP 360 on key exposure](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki), [Litecoin's MWEB analysis](../mweb/quantum_resistance.md) and [NIST's post-quantum program](https://csrc.nist.gov/projects/post-quantum-cryptography).
 
@@ -96,7 +96,7 @@ The table shows each scheme on its own. A virtual byte (vB) measures how much bl
 
 **Recovery.** Requiring two signatures means a restored wallet must recover both keys. Three signers reproduced 8,192 Falcon hybrid keys across 128 public backups. Two nodes confirmed 24,576 distinct payments. Stock Go recovered none of the keys. A separate pure Go implementation matched all of them after reproducing the reference sampling, solver and rounding behavior.
 
-**Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. Actual fees depend on demand for block space. Neither size alone establishes that small balances will remain affordable to move.
+**Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. Sharing a proof across eight identical scripts reduced the Falcon spend from 3,720 to 801 vB. Distinct scripts saved nothing. The external wallet recovered an interrupted migration after a reorganization.
 
 ## SHRINCS and its two signing modes
 
@@ -138,7 +138,7 @@ Policy accepts the recognized input only under the experiment and charges 32 sig
 
 ## Six stateless spending conditions
 
-The new rule applies only to native witness v4 with a 32-byte program, encoded as `54 20` followed by the commitment. It requires a build with `--enable-regtest-pq` and a node started with `-regtest -regtestpq=1`. Versions 3 and 4 are independent private test choices.
+This spending rule applies only to native witness v4 with a 32-byte program, encoded as `54 20` followed by the commitment. It requires a build with `--enable-regtest-pq` and a node started with `-regtest -regtestpq=1`. The same flag now enables the separate v5 test in section 23.
 
 ![Two signatures on the same spend](figures/pq-hybrid.svg)
 
@@ -459,7 +459,7 @@ The [migration test](../../contrib/ltc-shrincs/discovery.py) starts with one Tap
 
 ### What sets the size?
 
-The inputs determine which signatures the owner must supply. Both hybrid destinations have a 34-byte script. Moving out of ML-DSA took 2.17 times as many virtual bytes as the reverse move. Two payments to the same script still needed separate witnesses. Grouping inputs as CKB does would require new authorization rules and separate review.
+The inputs determine which signatures the owner must supply. Both hybrid destinations have a 34-byte script. Moving out of ML-DSA took 2.17 times as many virtual bytes as the reverse move. Two payments to the same script still needed separate witnesses. The following experiment tests a separate v5 rule for this case.
 
 ### What happens to an old address?
 
@@ -469,11 +469,102 @@ After the new keys proved they could spend, the test payee sent a payment to the
 
 > Two runs with fresh backups each confirmed nine transactions on two Windows regtest nodes. Fees were fixed and blocks mined on demand. These measurements establish transaction size and spendability. They cannot predict fees, confirmation time or success against an attacker who already has the old key.
 
+## Sharing one proof across several inputs
+
+A payment service can receive several deposits under the same spending rule. With v4 it must supply both public keys and both signatures for every deposit it spends. Our [v5 experiment](../../src/script/interpreter.cpp) allows one hybrid proof for a consecutive run of inputs locked to exactly the same script.
+
+### How the node determines who must sign
+
+| Ordered inputs | Full proofs | What the verifier requires |
+|---|---|---|
+| A A A A | 1 | The first input carries a proof for A. The other three carry empty witnesses. |
+| A A B B | 2 | The first A and first B each carry their own proof. |
+| A B A B | 4 | Every input starts a new run, even though only two scripts appear. |
+| A B C D | 4 | Each script requires a separate proof. |
+
+A letter stands for the entire previous output script. Sharing a signature algorithm or even one of the two public keys is insufficient. A wallet can sort compatible inputs before requesting signatures. Changing the order afterward invalidates the signed message.
+
+### What the signatures authorize
+
+A native v5 program commits to the suite and both public keys under a new hash tag. The first input of each run supplies the PQ signature, tagged PQ public key, Schnorr signature and x-only key. The [verifier](../../src/script/regtest_pq.cpp) accepts only the ML-DSA-44 and padded Falcon-512 hybrids.
+
+Both signatures cover a tagged hash of the program and the [BIP341 default digest](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki) for the first input. That digest binds every outpoint, amount, previous script, sequence and output, plus the leader index. Each follower checks its immediate predecessor. Authorization depends on checking the entire transaction.
+
+**Scope.** The regtest switch enables v4 and v5 on matching nodes. Old v4 outputs still require their individual proofs. The test excludes transactions carrying MWEB data and HogEx. It gives no new meaning to wrapped programs.
+
+> We adapted the idea of grouping inputs from [Nervos CKB](https://docs.nervos.org/docs/ckb-features/native-quantum-resistance). V5 shares one proof across adjacent identical scripts. It cannot combine signatures from independent keys.
+
+## When sharing saves block space
+
+Each [benchmark run](../../contrib/ltc-shrincs/groups.py) confirmed 36 transactions with one 34-byte output each. Three fresh runs on Windows x64 gave identical sizes. A second node validated each complete block without first accepting its transactions into the mempool.
+
+![Eight inputs under individual and grouped spending rules for ML-DSA and Falcon](figures/pq-groups.svg)
+
+**Figure 9.** Sorting already related deposits can reduce proof count. When every input has a distinct script, both schemes retain the entire cost. The [paired measurements](figures/pq-groups.csv) include input order, size, signing time and sigop cost.
+
+| Inputs using one script | ML-DSA-44 + Schnorr, v4 to v5 | Falcon-512 + Schnorr, v4 to v5 |
+|---|---|---|
+| 1 | 1,054 to 1,054 vB | 512 to 512 vB |
+| 8 | 8,058 to 1,343 vB | 3,720 to 801 vB |
+| 32 | 32,070 to 2,333 vB | 14,718 to 1,791 vB |
+
+**Signing the eight-input case.** Median time fell from 48.30 to 5.85 ms for ML-DSA and from 50.49 to 6.00 ms for Falcon. Each median covers nine observations across three runs. This includes Python transaction hashing, Schnorr signing and liboqs. It measures the test signer as a whole.
+
+**Validation budget.** Each full proof costs 33 experimental sigop units. Each follower costs one. Eight inputs using one script reduced the charge from 264 to 40 units. These provisional charges need independent resource measurements.
+
+> Address reuse makes payments easier to link. Wallets should still issue fresh addresses. These savings apply to deposits that already share a script.
+
+## Automatic migration with explicit approval
+
+The [external test wallet](../../contrib/ltc-shrincs/migration.py) searches for funds, estimates the fee and prepares a migration to either v5 hybrid. The owner chooses the destination policy and approves the exact payment. The test supplies that approval in code.
+
+### What the wallet does
+
+**Find the coins.** The wallet scans 160 scripts across five policies. For each policy it derives 16 receive and 16 change scripts. It watches Taproot, both v4 hybrids and both v5 hybrids. It cross-checks the current unspent set against a short block history and the mempool.
+
+**Quote the move.** The wallet leaves funds already under the chosen policy in place. It orders the remaining inputs by script, models the exact witness lengths and applies the larger of weight size and the relay floor. An optional payment goes to a test recipient. All remaining value after fees goes to a fresh change script under the chosen policy.
+
+**Confirm the terms.** A plan fingerprint binds the tip, input amounts and paths, destination, change, recipient, fee and rate. A changed plan requires fresh approval. A second process checks the keys, signs and returns the transaction. The wallet verifies the node's fee and size before saving it.
+
+### Fees measured at two litoshi per virtual byte
+
+| Confirmed transaction | Size | Fee |
+|---|---|---|
+| 14 inputs, one payment and ML-DSA change | 3,876 vB | 7,752 litoshi |
+| ML-DSA change and late Taproot deposit to Falcon | 1,112 vB | 2,224 litoshi |
+| Falcon to fresh ML-DSA change | 512 vB | 1,024 litoshi |
+| ML-DSA back to fresh Falcon change | 1,054 vB | 2,108 litoshi |
+
+The first transaction spent two Taproot coins, four v4 coins and eight v5 Falcon coins sharing a script. In three runs all twelve quotes matched node policy size and fee. Median initial preview time was 155.92 ms. Preparing the approved transaction took 252.36 ms including a second scan, signing, node preflight and the journal write.
+
+> The test uses an explicit fee rate and a fixed search range. It provides no live fee forecast, production key storage or user interface. Repeated full scans would be costly on a public chain.
+
+## Recovery during a change of keys
+
+If cryptanalysis weakens a scheme, a wallet needs to move funds while the old keys can still authorize a transfer. In the [recovery rehearsal](../../contrib/ltc-shrincs/migration_test.py), the same wallet changed between ML-DSA and Falcon, preserved the Schnorr requirement and continued to monitor retired scripts.
+
+| Interruption or change | What happened in each of three runs |
+|---|---|
+| Signer terminated before relay | The coordinator had committed the signed bytes to SQLite. After a node restart, a new signer opened the wallet and the coordinator relayed those exact bytes once. |
+| Wallet reopened during relay | The saved transaction was in the mempool. The wallet recognized it. A separate restore without the journal saw untracked activity and paused. |
+| Longer competing chain | A two-block branch displaced the block confirming the migration. The same transaction returned to the mempool and confirmed again with the original change. |
+| Older backup without journal | After confirmation, a new wallet recovered the original paths from the initial fixture and known birth height. It detected a late payment at the last watched Taproot index. |
+| Two sessions or two journals | A shared journal serialized approvals. When separate journals authorized competing sweeps, the losing wallet refused to send before and after the other spend confirmed. |
+| Change of algorithm | Fresh change outputs moved from ML-DSA to Falcon, back to ML-DSA and again to Falcon. A classical target and an unknown suite were refused. |
+
+### What can still go wrong?
+
+Opening the restored wallet took a median 2.33 seconds, including process startup and key generation. Resuming the saved transfer took 163.06 ms. The two liboqs builds share code. This exercise cannot establish hardware wallet interoperability or recovery after a disk failure.
+
+A lost journal cannot reveal a signed transaction that never reached the network. The test rejects an incomplete policy list or a shorter range. It cannot identify unknown policies or payments outside that range. The fixture assumes the owner can still sign under the old rule.
+
+> Changing between two recognized schemes requires an on-chain spend. Introducing another algorithm requires new validation rules and network agreement. No wallet setting can rewrite an existing Litecoin output.
+
 ## Which limit fills a block first?
 
 ![Payments per block, utilization of both limits and connection times on two nodes](figures/pq-blocks.svg)
 
-**Figure 9.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
+**Figure 10.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
 
 ### Space and verification work
 
@@ -514,7 +605,7 @@ No signing counter was needed. A fixed scan window, version, suite, key generati
 
 ![Results for the same six signatures with public keys from the witness and regenerated from the backup](figures/pq-falcon-recovery.svg)
 
-**Figure 10.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
+**Figure 11.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
 
 ### Where the keys diverged
 
@@ -554,7 +645,7 @@ The profile fixes the sampler, parity rule, solver parameters, reduction schedul
 
 ![Go compatibility results from zero original matches to 8,192 matches](figures/pq-falcon-profile.svg)
 
-**Figure 11.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
+**Figure 12.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
 
 ### Three differences in the second set
 
@@ -653,7 +744,7 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 
 ### What should happen next?
 
-Repeat the two-scheme migration in independent wallets with an older backup. Interrupt it during a change of keys and check what the wallet reports after a chain reorganization. Measure fee estimates and confirmation delays under load.
+Test migration on independent wallets with pruned history, longer reorganizations and stale backups. Measure mixed v5 blocks on lower-power nodes and review the provisional cost of empty followers.
 
 Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Review the Falcon profile with independent wallet and hardware implementers. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
 
@@ -695,5 +786,6 @@ Use `--restore-lib` for the second build as described in the guide. Run benchmar
 | [Recovery guide](../../contrib/ltc-shrincs/pqdesc/README.md) | Falcon, PSBT v0/v2 and SHRINCS recovery tests. |
 | [Falcon profile](../../contrib/ltc-shrincs/pqdesc/profile/README.md) | Deterministic mapping, vectors and two test runs. |
 | [Figure generator](generate_figures.py) | Raw sizes, summary statistics and charts. |
+| [Migration guide](../../contrib/ltc-shrincs/comparison.md) | Grouped inputs, automatic sweeps and restart tests. |
 
-> Research only. The test data has no monetary value. Neither experimental witness version is allocated on Litecoin mainnet.
+> Regtest only. Never send real LTC to any of these experimental witness programs.

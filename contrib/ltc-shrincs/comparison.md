@@ -2,16 +2,16 @@
 
 A quantum computer could weaken Litecoin’s curve signatures. AI-assisted cryptanalysis could expose weaknesses in a proposed replacement. The hybrid tests require both signatures on the same payment and measure what that costs users and validating nodes. See the [Litecoin threat model](../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
 
-Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. The wallet does not implement custody, seed recovery or hardware signing for these programs. A node without the matching rules can treat the program as spendable without signature verification.
+Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. The built-in wallet does not implement custody, seed recovery or hardware signing for these programs. A node without the matching rules can treat the program as spendable without signature verification.
 
 ## Two independent switches
 
 | Build | Runtime | Enforced native witness programs |
 |---|---|---|
-| Default | `-regtest` | Neither experiment |
+| Default | `-regtest` | No experimental rules |
 | Default | `-regtest -regtestshrincs=1` | v3 SHRINCS |
-| `--enable-regtest-pq` | `-regtest -regtestpq=1` | v4 standalone and hybrid |
-| `--enable-regtest-pq` | `-regtest -regtestpq=1 -regtestshrincs=1` | v3 and v4 |
+| `--enable-regtest-pq` | `-regtest -regtestpq=1` | v4 standalone and hybrid, v5 grouped hybrids |
+| `--enable-regtest-pq` | `-regtest -regtestpq=1 -regtestshrincs=1` | v3, v4 and v5 |
 
 The two flags select rules from genesis. Use a fresh data directory for each experiment. Switching rules does not revalidate history. The tests temporarily disable v4 after funding to check standard relay policy, before any v4 input has been spent.
 
@@ -107,6 +107,34 @@ Each suite receives payments at indices 0, 1, 21, 64 twice, one random index fro
 - Compare each transaction's weight and virtual size with Core, check both mempools before mining and verify both nodes agree on inclusion. A passing run records nine transactions in six blocks.
 
 The [figure data](../../doc/shrincs/figures/pq-discovery.csv) lists the expected counts for this sparse fixture. A complete scan covers only the declared range. This test assumes access to the original Taproot key and separately watches its script. A real wallet needs recoverable metadata for every historical policy, including classical ones.
+
+## Share one hybrid proof across adjacent v5 inputs
+
+The same `-regtestpq=1` switch now also enforces a separate v5 experiment. Start a new chain with matching peers. Older v4-only builds do not enforce v5. A v4 coin always needs its own proof. This experiment covers native transparent inputs only. Keep v5 out of P2SH, PSBT finalization and MWEB transfers.
+
+A v5 script is `55 20 <32 bytes>`. The program is the tagged hash `Litecoin/Regtest/PQ/GroupKey` of the suite byte, PQ public key and 32-byte x-only Schnorr key. Only `0x81` (ML-DSA-44) and `0x82` (padded Falcon-512) are valid. Both require Schnorr.
+
+The first input of each contiguous run of identical previous scripts carries the same four witness items as a v4 hybrid. Both signatures cover the tagged hash `Litecoin/Regtest/PQ/GroupSpend` of the program followed by the BIP341 default digest at that first index. Every following member must have a zero-item witness. The previous scripts, amounts and order are signed, so run boundaries need no separate encoding. Validation compares adjacent scripts in constant work per input and checks every run leader. The experiment charges 33 sigop units per full hybrid and one per empty follower. A follower check alone cannot establish transaction authorization.
+
+```sh
+python3 contrib/ltc-shrincs/groups.py --report=groups.csv
+python3 contrib/ltc-shrincs/migration_test.py --report=wallet.json \
+    --restore-lib="$pqdir/generic/lib/liboqs.so"
+```
+
+[Group measurements](groups.py) cover 36 confirmed spends per run. Each row has three complete signer timings, including Python, BIP340, liboqs and transaction hashing. The fixed funding layout uses one 34-byte destination. The fee is 20,000 litoshi per input for this comparison. The script checks mempool weight, policy size, block template cost and block acceptance by a peer with an empty mempool. It includes 30 negative cases and tests default relay before enabling v5. [Paired results](../../doc/shrincs/figures/pq-groups.csv) take the median over nine signer timings per row and version.
+
+## Automate a migration and rehearse interruptions
+
+The [external test wallet](migration.py) watches five spending policies. It derives 16 receive and 16 change scripts for each of Taproot, v4 and v5 ML-DSA hybrids and v4 and v5 Falcon hybrids. It uses disposable in-memory keys and the known birth height of a short unpruned chain. Only the two v5 hybrids are permitted destinations for wallet change. The experimental v5 derivation uses a separate HMAC-SHA256 root and the existing test-only v1 hybrid paths. The old policies stay available for discovery and spending.
+
+1. `preview` finds confirmed coins outside the selected policy, groups matching scripts, reserves space for the actual witness sizes and quotes the larger of weight size and the sigop floor. A test payment may accompany the sweep. The change goes to an unused script under the selected scheme.
+2. `prepare` requires the approved plan fingerprint. Under a SQLite write lock it checks the tip, outpoints, target, amount, fee and change, signs in an isolated process and calls `testmempoolaccept`. It commits the signed bytes to the journal before any broadcast.
+3. `resume` compares the journal with blocks and mempool entries. An approved transaction absent from both is eligible for identical rebroadcast after preflight. Conflicts, untracked activity and multiple pending migrations require review.
+
+The [rehearsal](migration_test.py) approves disposable transactions in code. It covers an abrupt signer exit, a node restart, two wallet sessions, competing journals, a longer chain, a late Taproot payment, a restore without the journal and rotation in both directions. Fixed fee rates model the cost of the selected inputs. Nothing chooses a live fee rate or spends real coins.
+
+This is a research harness. The journal includes signed transactions and public metadata. Protect it as sensitive wallet data. Backups cannot recover unpublished transactions without it. The fixture rejects a changed policy list or range and cannot prove that a wallet used no other addresses. Scanning every block and the full UTXO set on each action is only practical on a small test chain. A new suite still needs an explicit validation rule and deployment review.
 
 ## Measure block connection time
 
