@@ -436,7 +436,6 @@ std::vector<WalletDestination> LegacyScriptPubKeyMan::MarkUnusedAddresses(const 
                 }
             }
 
-            WalletLogPrintf("Calling TopUp from MarkUnusedAddresses\n");
             if (!TopUp()) {
                 WalletLogPrintf("%s: Topping up keypool failed (locked wallet)\n", __func__);
             }
