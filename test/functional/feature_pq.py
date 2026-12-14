@@ -64,6 +64,10 @@ class Signer:
         """Both signatures authenticate the same commitment and BIP341 default digest."""
         sighash = TaprootSignatureHash(tx, spent, SIGHASH_DEFAULT, input_index=index)
         message = TaggedHash("Litecoin/Regtest/PQ/Spend", self.program + sighash)
+        return self.sign_message(message)
+
+    def sign_message(self, message):
+        """Sign a domain-separated digest with the complete selected suite."""
         sig = ctypes.create_string_buffer(self.sig_size)
         length = ctypes.c_size_t()
         assert_equal(self.sign(sig, ctypes.byref(length), message, len(message), self.sk), 0)

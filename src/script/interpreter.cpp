@@ -1718,6 +1718,25 @@ bool GenericTransactionSignatureChecker<T>::GetRegtestSignatureHash(uint256& sig
     return SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::TAPROOT, *txdata, m_mdb);
 }
 
+/** The first input of every contiguous run authorizes the entire transaction. */
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckRegtestPQGroup(const CScriptWitness& witness, Span<const unsigned char> program) const
+{
+    // The test digest only covers transparent transaction fields.
+    if (!txTo || txTo->m_hogEx || !txTo->mweb_tx.IsNull()) return false;
+    if (!txdata || !txdata->m_spent_outputs_ready || !txdata->m_bip341_taproot_ready) return false;
+    const auto& spent{txdata->m_spent_outputs};
+    if (spent.size() != txTo->vin.size() || nIn >= spent.size()) return false;
+    const auto& script{spent[nIn].scriptPubKey};
+    if (script.size() != 2 + REGTEST_PQ_PROGRAM_SIZE || script[0] != OP_5 || script[1] != REGTEST_PQ_PROGRAM_SIZE ||
+        !std::equal(script.begin() + 2, script.end(), program.begin(), program.end())) return false;
+
+    // Every input is checked independently. The run must start with a full proof.
+    if (nIn > 0 && spent[nIn - 1].scriptPubKey == script) return witness.IsNull();
+    uint256 sighash;
+    return GetRegtestSignatureHash(sighash) && regtest_pq::Verify(witness, program, sighash, /*grouped=*/true);
+}
+
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
@@ -1978,6 +1997,10 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         if (!shrincs::Verify(stack[1], stack[0], message)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
         return set_success(serror);
     } else if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && !is_p2sh &&
+               witversion == REGTEST_PQ_GROUP_VERSION && program.size() == REGTEST_PQ_PROGRAM_SIZE) {
+        if (!checker.CheckRegtestPQGroup(witness, program)) return set_error(serror, SCRIPT_ERR_REGTEST_PQ_SIG);
+        return set_success(serror);
+    } else if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && !is_p2sh &&
                witversion == REGTEST_PQ_WITNESS_VERSION && program.size() == REGTEST_PQ_PROGRAM_SIZE) {
         uint256 sighash;
         if (!checker.GetRegtestSignatureHash(sighash) || !regtest_pq::Verify(witness, program, sighash)) {
@@ -2145,6 +2168,10 @@ size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey,
     if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
         if ((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && witnessversion == SHRINCS_WITNESS_VERSION &&
             witnessprogram.size() == SHRINCS_PROGRAM_SIZE) return SHRINCS_SIGOP_COST;
+        if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && witnessversion == REGTEST_PQ_GROUP_VERSION &&
+            witnessprogram.size() == REGTEST_PQ_PROGRAM_SIZE) {
+            return witness && !witness->IsNull() ? regtest_pq::SigOpCost(*witness) : 1U;
+        }
         if ((flags & SCRIPT_VERIFY_REGTEST_PQ) && witnessversion == REGTEST_PQ_WITNESS_VERSION &&
             witnessprogram.size() == REGTEST_PQ_PROGRAM_SIZE) {
             return regtest_pq::SigOpCost(witness ? *witness : witnessEmpty);

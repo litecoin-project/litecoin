@@ -67,26 +67,28 @@ const Scheme* GetScheme(uint8_t id)
 } // namespace
 #endif
 
-bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash)
+bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash, bool grouped)
 {
 #ifdef ENABLE_REGTEST_PQ
     const auto& stack{witness.stack};
     if (program.size() != 32 || stack.size() < 2 || stack[1].empty()) return false;
     const uint8_t suite{stack[1][0]};
     const bool hybrid{(suite & HYBRID) != 0};
+    if (grouped && suite != (ML_DSA_44 | HYBRID) && suite != (FALCON_512 | HYBRID)) return false;
     const Scheme* scheme{GetScheme(suite & ~HYBRID)};
     if (!scheme || stack.size() != (hybrid ? 4U : 2U)) return false;
     if (stack[0].size() != scheme->sig_size || stack[1].size() != 1 + scheme->key_size) return false;
     if (hybrid && (stack[2].size() != 64 || stack[3].size() != 32)) return false;
 
     // Fixed lengths make the concatenation of the suite and public keys unambiguous.
-    HashWriter writer{TaggedHash("Litecoin/Regtest/PQ/Key")};
+    HashWriter writer{TaggedHash(grouped ? "Litecoin/Regtest/PQ/GroupKey" : "Litecoin/Regtest/PQ/Key")};
     writer.write(MakeByteSpan(stack[1]));
     if (hybrid) writer.write(MakeByteSpan(stack[3]));
     const uint256 commitment{writer.GetSHA256()};
     if (!std::equal(commitment.begin(), commitment.end(), program.begin())) return false;
 
-    const uint256 message{(TaggedHash("Litecoin/Regtest/PQ/Spend") << commitment << sighash).GetSHA256()};
+    const auto tag{grouped ? "Litecoin/Regtest/PQ/GroupSpend" : "Litecoin/Regtest/PQ/Spend"};
+    const uint256 message{(TaggedHash(tag) << commitment << sighash).GetSHA256()};
     if (hybrid && !XOnlyPubKey{stack[3]}.VerifySchnorr(message, stack[2])) return false;
     return scheme->verify(message.data(), message.size(), stack[0].data(), stack[0].size(), stack[1].data() + 1) == OQS_SUCCESS;
 #else

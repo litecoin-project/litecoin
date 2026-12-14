@@ -218,7 +218,8 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
             const auto version{vSolutions[0][0]};
             const auto length{vSolutions[1].size()};
             if ((script_flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && version == SHRINCS_WITNESS_VERSION && length == SHRINCS_PROGRAM_SIZE) continue;
-            if ((script_flags & SCRIPT_VERIFY_REGTEST_PQ) && version == REGTEST_PQ_WITNESS_VERSION && length == REGTEST_PQ_PROGRAM_SIZE) continue;
+            if ((script_flags & SCRIPT_VERIFY_REGTEST_PQ) && length == REGTEST_PQ_PROGRAM_SIZE &&
+                (version == REGTEST_PQ_WITNESS_VERSION || version == REGTEST_PQ_GROUP_VERSION)) continue;
         }
         if (whichType == TxoutType::NONSTANDARD || whichType == TxoutType::WITNESS_UNKNOWN) {
             // WITNESS_UNKNOWN failures are typically also caught with a policy

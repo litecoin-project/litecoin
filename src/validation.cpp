@@ -2059,11 +2059,11 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
             if (((flags & SCRIPT_VERIFY_REGTEST_SHRINCS) && script.size() == 2 + SHRINCS_PROGRAM_SIZE &&
                  script[0] == OP_3 && script[1] == SHRINCS_PROGRAM_SIZE) ||
                 ((flags & SCRIPT_VERIFY_REGTEST_PQ) && script.size() == 2 + REGTEST_PQ_PROGRAM_SIZE &&
-                 script[0] == OP_4 && script[1] == REGTEST_PQ_PROGRAM_SIZE)) {
+                 (script[0] == OP_4 || script[0] == OP_5) && script[1] == REGTEST_PQ_PROGRAM_SIZE)) {
                 needs_regtest_hashes = true;
             }
         }
-        // Regtest v3 and v4 signatures also need the BIP341 input amount and script hashes.
+        // Regtest v3 through v5 also need the BIP341 input amount and script hashes.
         txdata.Init(tx, std::move(spent_outputs), /*force=*/needs_regtest_hashes);
     }
     assert(txdata.m_spent_outputs.size() == tx.vin.size());

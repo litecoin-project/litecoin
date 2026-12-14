@@ -232,6 +232,7 @@ static constexpr size_t WITNESS_V0_SCRIPTHASH_SIZE = 32;
 static constexpr size_t WITNESS_V0_KEYHASH_SIZE = 20;
 static constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
 static constexpr int REGTEST_PQ_WITNESS_VERSION{4};
+static constexpr int REGTEST_PQ_GROUP_VERSION{5};
 static constexpr size_t REGTEST_PQ_PROGRAM_SIZE{32};
 static constexpr int SHRINCS_WITNESS_VERSION{3};
 static constexpr size_t SHRINCS_PROGRAM_SIZE{32};
@@ -266,6 +267,12 @@ public:
     }
 
     virtual bool GetRegtestSignatureHash(uint256& sighash) const
+    {
+        return false;
+    }
+
+    /** Check one member of a native regtest v5 input group. */
+    virtual bool CheckRegtestPQGroup(const CScriptWitness& witness, Span<const unsigned char> program) const
     {
         return false;
     }
@@ -315,6 +322,7 @@ public:
     bool CheckECDSASignature(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckSchnorrSignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool GetRegtestSignatureHash(uint256& sighash) const override;
+    bool CheckRegtestPQGroup(const CScriptWitness& witness, Span<const unsigned char> program) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -343,6 +351,11 @@ public:
     bool GetRegtestSignatureHash(uint256& sighash) const override
     {
         return m_checker.GetRegtestSignatureHash(sighash);
+    }
+
+    bool CheckRegtestPQGroup(const CScriptWitness& witness, Span<const unsigned char> program) const override
+    {
+        return m_checker.CheckRegtestPQGroup(witness, program);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

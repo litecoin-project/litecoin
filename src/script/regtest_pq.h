@@ -26,7 +26,7 @@ void Initialize();
 unsigned int SigOpCost(const CScriptWitness& witness);
 
 /** Verify the committed suite and every signature required by its mode. */
-bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash);
+bool Verify(const CScriptWitness& witness, Span<const unsigned char> program, const uint256& sighash, bool grouped = false);
 } // namespace regtest_pq
 
 #endif // BITCOIN_SCRIPT_REGTEST_PQ_H

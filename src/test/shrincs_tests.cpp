@@ -67,6 +67,32 @@ BOOST_AUTO_TEST_CASE(regtest_pq_isolation)
     BOOST_CHECK_EQUAL(CountWitnessSigOps(script_sig, wrapped, &witness, on), 0U);
 }
 
+BOOST_AUTO_TEST_CASE(regtest_pq_group_scope)
+{
+    constexpr unsigned int off{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS};
+    constexpr unsigned int on{off | SCRIPT_VERIFY_REGTEST_PQ};
+    const CScript output{CScript() << OP_5 << std::vector<unsigned char>(32, 7)};
+    const BaseSignatureChecker checker;
+    CScriptWitness witness;
+    ScriptError err;
+    BOOST_CHECK(VerifyScript({}, output, &witness, off, checker, &err));
+    BOOST_CHECK(!VerifyScript({}, output, &witness, on, checker, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_REGTEST_PQ_SIG);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, off), 0U);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, on), 1U);
+    const TransactionSignatureChecker missing{nullptr, 0, 0, MissingDataBehavior::FAIL};
+    BOOST_CHECK(!VerifyScript({}, output, &witness, on, missing, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_REGTEST_PQ_SIG);
+    witness.stack = {{1}, {0x81}, {1}, {1}};
+    BOOST_CHECK_EQUAL(CountWitnessSigOps({}, output, &witness, on), 33U);
+    BOOST_CHECK(!VerifyScript({}, output, &witness, on, checker, &err));
+    BOOST_CHECK(VerifyScript({}, CScript() << OP_5 << std::vector<unsigned char>(31, 7), &witness, on, checker, &err));
+    const CScript wrapped{CScript() << OP_HASH160 << ToByteVector(Hash160(output)) << OP_EQUAL};
+    const CScript script_sig{CScript() << ToByteVector(output)};
+    BOOST_CHECK(VerifyScript(script_sig, wrapped, &witness, on, checker, &err));
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(script_sig, wrapped, &witness, on), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(witness_scope)
 {
     constexpr unsigned int off{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS};
