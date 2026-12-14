@@ -1600,7 +1600,7 @@ void PeerManagerImpl::ReattemptInitialBroadcast(CScheduler& scheduler)
         if (tx != nullptr) {
             RelayTransaction(txid, tx->GetWitnessHash());
         } else {
-            LogPrintf("ReattemptInitialBraodcast: Removing transaction %s\n", txid.GetHex());
+            LogPrintf("ReattemptInitialBroadcast: Removing transaction %s\n", txid.GetHex());
             m_mempool.RemoveUnbroadcastTx(txid, true);
         }
     }
@@ -4461,7 +4461,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // is not considered a protocol violation, so don't punish the peer.
         if (m_chainman.ActiveChainstate().IsInitialBlockDownload()) return;
 
-        LogPrint(BCLog::NET, "serialized tx: %s\n", HexStr(vRecv));
         CTransactionRef ptx;
         vRecv >> ptx;
         const CTransaction& tx = *ptx;
@@ -5084,7 +5083,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
-        LogPrint(BCLog::NET, "serialized block: %s\n", HexStr(vRecv));
         std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
         vRecv >> *pblock;
 
