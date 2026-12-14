@@ -512,6 +512,32 @@ def falcon_profile():
     fig.save('pq-falcon-profile')
 
 
+def discovery():
+    """Compare stopping rules on the same sparse set of unspent outputs."""
+    with (OUT / 'pq-discovery.csv').open(encoding='utf-8') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 6 and all(int(row['total']) == 16 for row in rows)
+    fig = Figure(460, 'Outputs found after restoring the same keys',
+                 'Two hybrid schemes  /  receive and change  /  16 outputs across 14 scripts',
+                 'A gap of 20 found two outputs using unspent coins and four using history. '
+                 'Scanning indices zero through 255 found all 16 outputs in this fixture.')
+    fig.label(42, 149, 'Search per branch and scheme', 20, MUTED, bold=True)
+    fig.label(475, 149, 'Share of outputs found', 20, MUTED, bold=True)
+    fig.label(960, 149, 'Found', 20, MUTED, 'end', True)
+    fig.label(1076, 149, 'Missed', 20, MUTED, 'end', True)
+    for i, row in enumerate(rows):
+        found, total = int(row['found']), int(row['total'])
+        assert 0 <= found <= total
+        color = TEAL if found == total else BLUE
+        y = 189 + i * 46
+        fig.label(42, y + 7, row['search'], 22, INK, bold=True)
+        fig.box(475, y - 10, 365, 20, '#e3ecf4')
+        fig.box(475, y - 10, 365 * found / total, 20, color)
+        fig.label(960, y + 8, str(found), 23, color, 'end', True)
+        fig.label(1076, y + 8, str(total - found), 23, INK, 'end', True)
+    fig.save('pq-discovery')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -528,3 +554,4 @@ if __name__ == '__main__':
     block_costs()
     falcon_recovery()
     falcon_profile()
+    discovery()

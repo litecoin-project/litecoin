@@ -1,0 +1,7 @@
+search,found,total
+First 3 indices,2,16
+First 20 indices,2,16
+First 128 indices,10,16
+First 256 indices,16,16
+Gap of 20 using unspent outputs,2,16
+Gap of 20 using block history,4,16

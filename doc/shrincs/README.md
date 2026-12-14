@@ -1,6 +1,6 @@
 # Preparing Litecoin for quantum attacks and AI-assisted cryptanalysis
 
-Research whitepaper • 12 December 2026 • Independent regtest implementation on Litecoin Core 24.x
+Research whitepaper • 14 December 2026 • Independent regtest implementation on Litecoin Core 24.x
 
 ## Goal and design requirements
 
@@ -401,11 +401,79 @@ A signature can exist even if no transaction confirms. A blockchain scan cannot 
 | Replace a signing scheme | Confirm the transfer, verify the new payment rule and report any funds left behind under the old rule. |
 | Restart after interrupted signing | Preserve the decision to stop compact signing and show the recovery fee before the owner confirms. |
 
+## What changed after deployment?
+
+A new signature can work in a node while older wallet and testing software still assumes that a key is small, reusable or the only way to spend. Four networks illustrate where those assumptions matter.
+
+| Network | What owners can use | Operational constraint |
+|---|---|---|
+| [QRL](https://docs.theqrl.org/build/fundamentals/ots-keys/) | XMSS uses one-time signing indices. A default height-10 tree provides 1,024 indices. | Two wallet windows can try to select the same index. [Wallet change 589](https://github.com/theQRL/qrl-wallet/pull/589) reserves indices across windows and remembers signed indices locally. |
+| [NEAR](https://docs.near.org/protocol/accounts-contracts/access-keys) | Protocol 85 added ML-DSA-65 access keys. [NEP-645](https://github.com/near/NEPs/blob/master/neps/nep-0645.md) stores a 32-byte key hash. Signatures still take 3,309 bytes. | An existing classical full-access key can still authorize spending. A [forknet report](https://github.com/near/nearcore/issues/16222) also describes a traffic replay tool stopping on the new keys. |
+| [Nervos CKB](https://docs.nervos.org/docs/ckb-features/native-quantum-resistance) | Owners can move assets into cells protected by a SPHINCS+ lock. Signature sizes range from 7,856 to 49,856 bytes. | Inputs with the same lock script can share a witness. Independent keys generally need separate proofs. Litecoin's experimental v4 checks each input. |
+| [Stellar](https://stellar.org/quantum-readiness) | Protocol 30 lets smart contracts verify [ML-DSA-44, 65 and 87](https://github.com/stellar/rs-soroban-env/pull/1737). | Stellar targets classic account signers in Q1 2027. The plan leaves the decision to retire Ed25519 open. |
+
+### Which fixes have shipped?
+
+QRL merged the wallet change on 2 December. The [latest tagged release](https://github.com/theQRL/qrl-wallet/releases/tag/v1.9.3) at review time predates that merge. NEAR's open report concerns a testing tool. It provides no evidence of a mainnet halt or a break in ML-DSA.
+
+### Two details to put in the recovery test
+
+**Wallet initialization.** A [Tidecoin fix](https://github.com/tidecoin/tidecoin/commit/ebcbd5b4601153b6439b803393eba7c583746a5f) defers creation of missing descriptors until unlock and rolls back setup on encryption failure. A wallet should distinguish an incomplete restore from an empty balance.
+
+**Derivation rules.** A [Cosmos SDK issue](https://github.com/cosmos/cosmos-sdk/issues/26871) describes ambiguity when classical and ML-DSA-65 keys share a derivation path. A [proposal to separate the paths](https://github.com/cosmos/cosmos-sdk/pull/26872) remains under review. Individual networks decide when to adopt SDK changes.
+
+> Project records checked on 14 December 2026. We ran only the Litecoin experiments. These cases motivate keeping signing state out of the user's hands and recording which keys a restore must search.
+
+## Why a restored wallet can miss payments
+
+A wallet can reproduce every key and still understate the balance. We tested this by funding two sets of Litecoin outputs with deliberately large gaps. Each output required Schnorr and either ML-DSA-44 or padded Falcon-512.
+
+### What the second signer knew
+
+The first signer exited. A new process received a random test seed, the regtest network and derivation version, the two schemes, receive and change branches, and a range of 256 indices per branch. It derived 1,024 scripts without an address list, transaction IDs or a balance. Both processes used different builds of liboqs 0.17.0.
+
+![A 20-address gap found two or four outputs. The full range found all 16.](figures/pq-discovery.svg)
+
+**Figure 8.** Both runs produced the same [counts](figures/pq-discovery.csv). Fixed ranges start at zero. The last two rows replay a rule that stops after 20 consecutive unused indices on each branch. The results describe this deliberately sparse fixture.
+
+### Why looking at history helped
+
+The wallet had spent the payment to receive index 1. Looking only at unspent outputs made indices 1 through 20 appear unused. Looking through the blocks showed activity at index 1, so the search reached index 21. The next gap still hid index 64 and both high change addresses.
+
+The complete search found **16 outputs worth 29.9996 test LTC on 14 scripts**. Two scripts each received two payments. Counting by transaction ID and output number preserved both payments to each script.
+
+> A wallet should record its derivation rules and issued ranges automatically. If that information is stale, show the range checked and offer to search farther. A complete search within the recorded range says nothing about addresses beyond it.
+
+## Moving between signing schemes
+
+The [migration test](../../contrib/ltc-shrincs/discovery.py) starts with one Taproot coin. It moves the value into 16 hybrid outputs, makes two payments with change, closes the original signer and restores the remaining funds. We then change both the backup and the post-quantum algorithm.
+
+| Transaction | Inputs to outputs | Virtual bytes per transaction |
+|---|---|---|
+| Fund both hybrid schemes from Taproot | 1 to 16 | 756 |
+| Spend with change | 1 to 2 | 1,097 from ML-DSA and 555 from Falcon |
+| Move ML-DSA funds to new Falcon keys | 8 to 1 | 8,058 |
+| Move Falcon funds to new ML-DSA keys | 8 to 1 | 3,720 |
+| Spend each new hybrid output to a test payee | 1 to 1 | 1,054 from ML-DSA and 512 from Falcon |
+| Pay the old Taproot address, then move that deposit to ML-DSA | 1 to 1 each | 111 for each of two transactions |
+
+### What sets the size?
+
+The inputs determine which signatures the owner must supply. Both hybrid destinations have a 34-byte script. Moving out of ML-DSA took 2.17 times as many virtual bytes as the reverse move. Two payments to the same script still needed separate witnesses. Grouping inputs as CKB does would require new authorization rules and separate review.
+
+### What happens to an old address?
+
+After the new keys proved they could spend, the test payee sent a payment to the original Taproot address. Both hybrid scans returned zero. A separate scan of the old script found the deposit. The original key was still available, so the test moved it into a fresh ML-DSA hybrid output.
+
+**Wallet implication.** Keep watching old addresses after a sweep and warn the owner about new exposure. A payment remains subject to its original rule until it moves. The test payee used ordinary Taproot, so the payment to that payee had classical protection.
+
+> Two runs with fresh backups each confirmed nine transactions on two Windows regtest nodes. Fees were fixed and blocks mined on demand. These measurements establish transaction size and spendability. They cannot predict fees, confirmation time or success against an attacker who already has the old key.
+
 ## Which limit fills a block first?
 
 ![Payments per block, utilization of both limits and connection times on two nodes](figures/pq-blocks.svg)
 
-**Figure 8.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
+**Figure 9.** Each row summarizes six different blocks. Both nodes received the same bytes with empty mempools. Each payment spent one mature coinbase output and created one 34-byte Taproot output. A disposable signing key was reused for each mode within a run. Every payment signed a different outpoint.
 
 ### Space and verification work
 
@@ -446,7 +514,7 @@ No signing counter was needed. A fixed scan window, version, suite, key generati
 
 ![Results for the same six signatures with public keys from the witness and regenerated from the backup](figures/pq-falcon-recovery.svg)
 
-**Figure 9.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
+**Figure 10.** We held the message and signature fixed for each of the [six confirmed spends](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon.json). The [Go test](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/falcon_recovery_test.go) changed only the Falcon verification key. The last row is the expected rejection. No mismatched key authorized a spend.
 
 ### Where the keys diverged
 
@@ -486,7 +554,7 @@ The profile fixes the sampler, parity rule, solver parameters, reduction schedul
 
 ![Go compatibility results from zero original matches to 8,192 matches](figures/pq-falcon-profile.svg)
 
-**Figure 10.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
+**Figure 11.** Each stage adds one change. Matching the reference sampler restored 3,838 programs in the first set and 3,835 in the second. The revised solver initially matched the entire first set but missed three programs in the second. [Counts](figures/falcon-profile.csv) and [rounding cases](https://github.com/BerkanYildiz/litecoin/blob/66b1f7faed16cf4609161b4d8bec5d4726809e55/doc/shrincs/falcon-v1/rounding.csv).
 
 ### Three differences in the second set
 
@@ -585,7 +653,7 @@ The research fork starts from Litecoin Core [24.x at 8ea3727](https://github.com
 
 ### What should happen next?
 
-Rehearse a move from existing coins to hybrid outputs, then to a replacement if either scheme loses trust. Measure the fees, time to confirm and ability to restore both keys after changing wallets.
+Repeat the two-scheme migration in independent wallets with an older backup. Interrupt it during a change of keys and check what the wallet reports after a chain reorganization. Measure fee estimates and confirmation delays under load.
 
 Repeat the block measurements on slower CPUs with varied keys, transaction shapes and MWEB activity. Review the Falcon profile with independent wallet and hardware implementers. Review suite binding and randomness requirements. Exercise PSBT handling across platforms and verify that lost signing state stays disabled after restarts.
 
@@ -593,7 +661,7 @@ Repeat the block measurements on slower CPUs with varied keys, transaction shape
 
 ## Reproducing the study
 
-Use an isolated checkout of this revision. The [comparison guide](../../contrib/ltc-shrincs/comparison.md) gives the build recipe and the exact liboqs revision. Start with the [Unix build dependencies](../build-unix.md). The commands below assume the shared research library is installed, its pkg-config path is set and `LTC_REGTEST_OQS_LIB` points to that library. Keep an unmodified copy of the original results.
+Use a clean checkout with the [Unix dependencies](../build-unix.md). Install the shared liboqs revision in the [build guide](../../contrib/ltc-shrincs/comparison.md), set its pkg-config path and point `LTC_REGTEST_OQS_LIB` at the library. Keep the original results separate.
 
 ### Build and test
 
@@ -608,6 +676,7 @@ python3 test/functional/feature_shrincs.py
 python3 test/functional/feature_pq.py --pq-results=spends.csv
 src/bench/bench_pq > batches.csv
 python3 contrib/ltc-shrincs/restore.py
+python3 contrib/ltc-shrincs/discovery.py --report=discovery.json
 python3 contrib/ltc-shrincs/pqdesc/regtest.py --configfile=test/config.ini
 python3 contrib/ltc-shrincs/bench_blocks.py --results=blocks.csv
 python3 doc/shrincs/generate_figures.py

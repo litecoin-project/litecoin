@@ -88,6 +88,26 @@ This convention exists solely to compare two builds. The liboqs callback affects
 
 The original signer discards one signed payment per scheme before broadcasting another. The restored signer finds the funds via `scantxoutset` without receiving a transaction log. One node runs with default replacement policy. The other sets `-mempoolreplacement=1` for the opt-in fee bump. Both must accept the mined replacements. After the signers exit, a fresh process spends change and an output beyond a gap in receive indexes. An unrelated backup must find nothing and refuse the mismatched coin.
 
+## Rehearse a migration across both hybrid schemes
+
+Run [discovery.py](discovery.py) with the same build and shared library settings. The report path must be new. Omit `--restore-lib` to use one build for both signers.
+
+```sh
+python3 contrib/ltc-shrincs/discovery.py --restore-lib="$pqdir/generic/lib/liboqs.so" \
+    --report=discovery.json
+```
+
+The test creates a disposable Taproot coin, two isolated nodes and fresh signer processes. Both hybrids require Schnorr. The in-memory backup contains a random seed, the v1 profile above, network, both suites, receive and change branches and an exclusive upper bound of 256. Its checksum detects accidental damage. It provides no authentication or encryption. The JSON report omits the seed and keys.
+
+Each suite receives payments at indices 0, 1, 21, 64 twice, one random index from 96 through 127, 191 and 255. The payment from index 1 returns change at a random index from 192 through 255. The original signer exits. A new process derives the declared range without seeing the funding plan. The harness independently compares outpoints, amounts and both nodes' results.
+
+- Fixed prefix scans of 3, 20, 128 and 256 indices per branch must find 2, 2, 10 and 16 outputs. Two separate controls replay a gap of 20 against the unspent scripts and against all outputs in the short test chain. They must find 2 and 4 outputs.
+- The full scan must preserve 16 distinct outpoints on 14 scripts. An unrelated backup finds none. Local controls reject a corrupt backup, the wrong network, a duplicate outpoint and failed or stale scan responses.
+- Spend all eight inputs per suite into the opposite hybrid on a new seed. Prove control of both new outputs by paying a disposable Taproot receiver. Send one payment back to the original Taproot address. The old script must still detect it. Sweep it to a new hybrid output.
+- Compare each transaction's weight and virtual size with Core, check both mempools before mining and verify both nodes agree on inclusion. A passing run records nine transactions in six blocks.
+
+The [figure data](../../doc/shrincs/figures/pq-discovery.csv) lists the expected counts for this sparse fixture. A complete scan covers only the declared range. This test assumes access to the original Taproot key and separately watches its script. A real wallet needs recoverable metadata for every historical policy, including classical ones.
+
 ## Measure block connection time
 
 Run the [paired benchmark](bench_blocks.py) on an idle host. Both nodes use the v4 build. They stay disconnected and accept the same serialized blocks in alternating order. The default run takes several minutes. Use a new destination each time.
