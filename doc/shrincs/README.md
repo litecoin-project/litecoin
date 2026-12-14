@@ -712,6 +712,10 @@ The versions refer to the partially signed Bitcoin transaction (PSBT) format. Py
 
 The [tests](../../contrib/ltc-shrincs/pqdesc/regtest.py) also checked a wrong backup, altered previous outputs, changed payments, invalid signatures and a missing Schnorr co-signature. The signer receives an approved payment plan from the harness. A product would need an independent way to verify that plan and a discovery policy for arbitrary wallet histories.
 
+### Core finalization across suites
+
+Core finalized PSBT v0/v2 for all three v4 suites, alone and with Schnorr. The [test](../../contrib/ltc-shrincs/pqdesc/core_finalizer.py) matched signer bytes and confirmed six payments on two nodes; a disabled node refused them. Weight-based sizes were ML-DSA-44 1,030/1,054, Falcon 488/512 and SQIsign 167/191 vB (alone/hybrid). Changed, missing, short and ambiguous fields failed. Falcon and SQIsign IDs extend the PSBT fields only on regtest. The built-in wallet still lacks key derivation and migration.
+
 ### What transfers from Bitcoin's PQDESC draft
 
 An [offline check](https://github.com/BerkanYildiz/litecoin/blob/016f670702a08a43fbd22358c1a58f47e00d4d9b/doc/shrincs/recovery/pqdesc/results.txt) reproduced the four [published cases](https://github.com/quantova-inc/pq-sign-vectors/blob/47918733a71cb0a56225e7d1bfb235fd9c45314e/bitcoin-pqdesc/vectors.json) at [draft 77f6856](https://github.com/bitcoin/bips/pull/2409/commits/77f685607b256fc78f72171b8c6b4782374deeed). Go and Python matched the keys, descriptor checksums, leaf commitments and unsigned PSBTs. Changing the branch to `360h/1h/0h` produced checksums `#cgv40rzx` for ML-DSA-44 and `#s9me7k5v` for SLH-DSA-SHA2-128s. liboqs also matched the ML-DSA change key.

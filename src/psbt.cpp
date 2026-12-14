@@ -712,18 +712,32 @@ PrecomputedTransactionData PrecomputePSBTData(const PartiallySignedTransaction& 
 }
 
 #ifdef ENABLE_REGTEST_PQ
-/** Assemble a PQDESC ML-DSA-44 witness and verify the full Litecoin v4 commitment. */
+/** Assemble a regtest PQ witness and verify its complete Litecoin v4 spend. */
 static bool FinalizeRegtestPQInput(PartiallySignedTransaction& psbt, unsigned int index, const PrecomputedTransactionData& txdata)
 {
     PSBTInput& input = psbt.inputs.at(index);
     if (PSBTInputSigned(input) || psbt.ContainsMWEBComponents() || input.sighash_type.value_or(SIGHASH_DEFAULT) != SIGHASH_DEFAULT) return false;
 
-    // Draft PQDESC (77f6856) keys are algorithm-qualified except for the leaf commitment.
-    const auto pk = input.unknown.find({0x21, regtest_pq::ML_DSA_44});
-    const auto sig = input.unknown.find({0x22, regtest_pq::ML_DSA_44});
+    // The ML-DSA fields follow draft PQDESC; the other suite IDs are regtest extensions.
+    struct Scheme { uint8_t id; size_t key_size; size_t sig_size; };
+    constexpr Scheme schemes[]{{regtest_pq::ML_DSA_44, 1312, 2420},
+                               {regtest_pq::FALCON_512, 897, 666},
+                               {regtest_pq::SQISIGN_I, 83, 200}};
+    auto pk = input.unknown.end();
+    auto sig = input.unknown.end();
+    uint8_t suite{0};
+    for (const Scheme& scheme : schemes) {
+        const auto candidate_pk = input.unknown.find({0x21, scheme.id});
+        const auto candidate_sig = input.unknown.find({0x22, scheme.id});
+        if (candidate_pk == input.unknown.end() && candidate_sig == input.unknown.end()) continue;
+        if (suite || candidate_pk == input.unknown.end() || candidate_sig == input.unknown.end() ||
+            candidate_pk->second.size() != scheme.key_size || candidate_sig->second.size() != scheme.sig_size) return false;
+        suite = scheme.id;
+        pk = candidate_pk;
+        sig = candidate_sig;
+    }
     const auto leaf = input.unknown.find({0x23});
-    if (pk == input.unknown.end() || sig == input.unknown.end() || leaf == input.unknown.end()) return false;
-    if (pk->second.size() != 1312 || sig->second.size() != 2420) return false;
+    if (!suite || leaf == input.unknown.end() || leaf->second.size() != 32) return false;
     const uint256 digest{Hash(pk->second)};
     if (!std::equal(digest.begin(), digest.end(), leaf->second.begin(), leaf->second.end())) return false;
 
@@ -745,7 +759,7 @@ static bool FinalizeRegtestPQInput(PartiallySignedTransaction& psbt, unsigned in
     auto& stack = input.final_script_witness.stack;
     stack.push_back(sig->second);
     stack.push_back(pk->second);
-    stack.back().insert(stack.back().begin(), regtest_pq::ML_DSA_44 | (hybrid ? regtest_pq::HYBRID : 0));
+    stack.back().insert(stack.back().begin(), suite | (hybrid ? regtest_pq::HYBRID : 0));
     if (hybrid) {
         stack.push_back(cosig->value);
         stack.push_back(xonly->value);

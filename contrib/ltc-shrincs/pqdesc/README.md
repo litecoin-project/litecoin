@@ -25,6 +25,12 @@ The test follows [PQDESC at 77f6856](https://github.com/bitcoin/bips/pull/2409/c
 
 The external signer compares each packet against a separately supplied payment plan and trusted previous outputs. The test harness supplies both. A second restore sweeps change after an unused receive index and two payments to the same address. Python and Core's `finalizepsbt` must produce identical transactions. Two enabled nodes check the payments. A third node without `-regtestpq` must decline finalization.
 
+## Core finalization for all three v4 suites
+
+Run `core_finalizer.py` with the same build and library path. It gives Core signed PSBT v0 and v2 packets for ML-DSA-44, padded Falcon-512 and SQIsign Level I, each alone and with Schnorr. Core checks the complete v4 spend before extracting the transaction. Two enabled nodes confirm all six payments; a disabled node declines finalization. The test also changes or removes required fields and rejects ambiguous suite maps.
+
+The ML-DSA-44 fields above follow the pinned PQDESC draft. Suite bytes `02` for Falcon and `03` for SQIsign in keys `21` and `22` are local regtest extensions. Key `23` contains the 32-byte double SHA-256 leaf commitment for the selected public key. These extra suite IDs are not an adopted Bitcoin PSBT standard. Core only finalizes signatures supplied by an external signer; its built-in wallet still does not derive these keys or prepare migration payments.
+
 ## Falcon recovery from the original hybrid backup
 
 The [deterministic Falcon profile](profile/README.md) extends this six-path check across liboqs, Bouncy Castle and a pure Go compatibility implementation. It also reproduces the stock Go mismatch.
