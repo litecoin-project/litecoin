@@ -413,6 +413,48 @@ BOOST_AUTO_TEST_CASE(MinedKernelDoesNotConfirmUnminedMWEBBody)
     BOOST_CHECK_EQUAL(m_wallet.GetBalance().m_mine_trusted, REAL_AMOUNT);
 }
 
+// Every wallet transaction carrying a mined kernel is reconciled with the block, not only the first one stored.
+BOOST_AUTO_TEST_CASE(SharedKernelIsReconciledForEveryWalletTransaction)
+{
+    static constexpr CAmount REAL_AMOUNT{4 * COIN};
+    static constexpr CAmount FAKE_AMOUNT{50 * COIN};
+    const StealthAddress address = NewMWEBAddress();
+    const test::Tx real_tx = test::TxBuilder()
+        .AddPeginKernel(REAL_AMOUNT)
+        .AddOutput(REAL_AMOUNT, SecretKey::Random(), address)
+        .Build();
+    SaveMWEBCoin(real_tx.GetOutputs().front().GetOutput().GetOutputID(), REAL_AMOUNT, address);
+    CWalletTx& real_wtx = AddWalletTx(MWEBOnly(real_tx.GetTransaction()), Unconfirmed(), /* in_mempool */ true);
+
+    // A second transaction reuses the kernel over an output that is never
+    // mined, attached to a canonical part that is never mined either. Only
+    // the kernel ties it to the block.
+    const test::TxOutput fake_output = test::TxOutput::Create(SecretKey::Random(), address, FAKE_AMOUNT);
+    SaveMWEBCoin(fake_output.GetOutput().GetOutputID(), FAKE_AMOUNT, address);
+    CMutableTransaction fake = MWEBOnly(mw::Transaction::Create(
+        real_tx.GetKernelOffset(),
+        real_tx.GetTransaction()->GetStealthOffset(),
+        std::vector<Input>{},
+        std::vector<Output>{fake_output.GetOutput()},
+        real_tx.GetKernels()
+    ));
+    fake.vin.emplace_back(COutPoint{m_tip_hash, 0});
+    fake.vout.emplace_back(REAL_AMOUNT, GetScriptForPegin(real_tx.GetKernels().front().GetKernelID()));
+    CWalletTx& fake_wtx = AddWalletTx(fake, Unconfirmed(), /* in_mempool */ true);
+    BOOST_CHECK(fake_wtx.GetHash() != real_wtx.GetHash());
+
+    const CBlock block = BlockWith({}, real_tx.GetTransaction());
+    Connect(block);
+
+    BOOST_CHECK(real_wtx.isConfirmed());
+    BOOST_CHECK_EQUAL(real_wtx.m_confirm.hashBlock, block.GetHash());
+    BOOST_CHECK(!fake_wtx.isConfirmed());
+    BOOST_CHECK(!fake_wtx.InMempool());
+    const CWallet::Balance balance = m_wallet.GetBalance();
+    BOOST_CHECK_EQUAL(balance.m_mine_trusted, REAL_AMOUNT);
+    BOOST_CHECK_EQUAL(balance.m_mine_untrusted_pending, 0);
+}
+
 // A stored transaction sharing a mined MWEB body cannot confirm its unmined canonical payment.
 BOOST_AUTO_TEST_CASE(SharedMWEBBodyDoesNotConfirmUnminedCanonicalPayment)
 {
