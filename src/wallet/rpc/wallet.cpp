@@ -823,6 +823,9 @@ RPCHelpMan walletcreatefundedpsbt();
 #ifdef ENABLE_REGTEST_PQ
 RPCHelpMan getregtestpqinfo();
 RPCHelpMan walletcreatepqmigrationpsbt();
+RPCHelpMan getnewregtestpqaddress();
+RPCHelpMan listregtestpqaddresses();
+RPCHelpMan migrateregtestpq();
 #endif
 RPCHelpMan signrawtransactionwithwallet();
 
@@ -909,6 +912,9 @@ Span<const CRPCCommand> GetWalletRPCCommands()
 #ifdef ENABLE_REGTEST_PQ
         {"hidden", &getregtestpqinfo},
         {"hidden", &walletcreatepqmigrationpsbt},
+        {"hidden", &getnewregtestpqaddress},
+        {"hidden", &listregtestpqaddresses},
+        {"hidden", &migrateregtestpq},
 #endif
 #ifdef ENABLE_EXTERNAL_SIGNER
         {"wallet", &walletdisplayaddress},

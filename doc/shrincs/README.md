@@ -730,7 +730,7 @@ If a quantum attack or AI-assisted cryptanalysis weakens one scheme, an owner ma
 
 An ordinary Core wallet paid one test LTC to each of two v4 addresses. One required ML-DSA-44 and Schnorr, the other padded Falcon-512 and Schnorr. The original signer had exited. A new process restored 12 public key pairs from the test backup using a second build of liboqs 0.17.0.
 
-Core derived each address and a checksummed watch descriptor with `getregtestpqinfo`. A fresh SQLite wallet imported those descriptors and found both deposits. The [wallet RPC](../../src/wallet/rpc/spend.cpp) `walletcreatepqmigrationpsbt` excluded locked and unconfirmed coins. Reopening the wallet produced the same unsigned preview.
+Core derived each address and a checksummed watch descriptor with `getregtestpqinfo`. A fresh SQLite wallet imported those descriptors and found both deposits. The [wallet RPC](../../src/wallet/rpc/regtestpq.cpp) `walletcreatepqmigrationpsbt` excluded locked and unconfirmed coins. Reopening the wallet produced the same unsigned preview.
 
 ### What the signer received
 
@@ -748,6 +748,33 @@ The [packet sizes](figures/pq-core-wallet.csv) count bytes before base64 encodin
 The signer rebuilt the payment from another node's unspent outputs, its own destination path and the agreed fee rate. It rejected a changed amount, destination or fee. The harness supplied approval in code. The wallet only prepared the packet. Combining these inputs publicly linked the deposits.
 
 > The [wallet test](../../contrib/ltc-shrincs/pqdesc/README.md) used a Windows wallet build, full history and a fixed search range. Private keys stayed with the signer. Watching a script alone does not establish that the owner can spend it.
+
+## Native custody and wallet approval
+
+If quantum attacks or AI-assisted cryptanalysis weaken a signature scheme, can a Litecoin Core user move funds to a different hybrid and spend them after restoring a backup? We tested this on Windows with two regtest nodes and an encrypted SQLite descriptor wallet.
+
+### What the wallet stores
+
+Core generated a fresh Schnorr key and either an ML-DSA-44 or padded Falcon-512 key. It [encrypted the two secrets together](../../src/wallet/regtestpq.cpp) using keys derived from the wallet master key and the output script. It authenticated the public keys and ciphertext and tested both signatures before returning the address. Both secrets share one wallet. A compromised unlocked wallet could lose both.
+
+### What the owner reviews
+
+The [Qt dialog](../../src/qt/regtestpqdialog.cpp) shows both addresses, the amount after fees, input count and size. Editing the fee invalidated the preview. Cancelling left the wallet locked and the mempool empty. After approval, Core rebuilt the payment, checked the exact unsigned packet, tested the destination keys and signed. The wallet locked again before relay.
+
+| Confirmed transfer | Inputs | Size | Fee in litoshis |
+|---|---|---|---|
+| Restored ML-DSA to Falcon | 2 | 2,055 vB | 20,550 |
+| Falcon to ML-DSA after a passphrase change | 1 | 512 vB | 5,120 |
+| Qt approval, ML-DSA to Falcon | 1 | 1,054 vB | 10,540 |
+| Restored Qt backup, Falcon to ML-DSA | 1 | 512 vB | 5,120 |
+
+Both nodes confirmed all four [payments](figures/pq-native-wallet.csv) at ten litoshis per vB. The [test](../../contrib/ltc-shrincs/pqdesc/native_wallet.py) also changed a selected coin's lock status and damaged each key record separately in backup copies. Core refused to sign in each case.
+
+### What a backup can recover
+
+A backup taken before creation of the Falcon address recovered only the earlier ML-DSA address. A full backup taken after Qt created a new Falcon address restored both keys and spent the payment received later. The test drove Qt offscreen and used the backup RPC.
+
+> **Back up after every new address and before funding it.** These random keys need no signing counter. A seed alone cannot recreate them. This prototype covers same-wallet transparent v4 transfers on regtest. The custom storage format still needs independent review and crash testing.
 
 ## What a rescan cannot recover
 

@@ -2,7 +2,7 @@
 
 A quantum computer could weaken Litecoin’s curve signatures. AI-assisted cryptanalysis could expose weaknesses in a proposed replacement. The hybrid tests require both signatures on the same payment and measure what that costs users and validating nodes. See the [Litecoin threat model](../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
 
-Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. The built-in wallet does not implement custody, seed recovery or hardware signing for these programs. A node without the matching rules can treat the program as spendable without signature verification.
+Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. A node without the matching rules can treat the program as spendable without signature verification. Native custody covers only v4 ML-DSA-44 and padded Falcon-512 hybrids with Schnorr. It requires a new wallet backup after each address and supports neither seed recovery nor hardware signing.
 
 ## Two independent switches
 
@@ -67,7 +67,9 @@ Copy the two new CSVs to `doc/shrincs/figures/pq-spends.csv` and `pq-batches.csv
 
 ## Restore both hybrid keys on regtest
 
-For the [Core wallet migration test](pqdesc/README.md#preparing-a-migration-in-a-core-descriptor-wallet), configure a separate build with `--enable-wallet --with-sqlite=yes` instead of `--disable-wallet`. The two regtest RPCs derive public scripts and prepare unsigned transfers between watched v4 hybrids. Seed recovery and signing run in an isolated process.
+For the [watch-only migration test](pqdesc/README.md#preparing-a-migration-in-a-core-descriptor-wallet), configure a separate build with `--enable-wallet --with-sqlite=yes` instead of `--disable-wallet`. Core derives public scripts and prepares unsigned transfers between watched v4 hybrids. Seed recovery and signing run in an isolated process.
+
+For [native key storage and Qt approval](pqdesc/README.md#native-custody-and-qt-approval), also replace `--without-gui` with `--with-gui=qt5`. The Windows build used the same UCRT64 flags with `--without-qtdbus --without-qrencode --with-qt-bindir=/ucrt64/bin`. The test driver links only into a separate executable. The [four confirmed transfers](../../doc/shrincs/figures/pq-native-wallet.csv) include a spend from a restored backup of the address generated in Qt.
 
 See the [external signer tests](pqdesc/README.md) for Core PSBT finalization of all three v4 suites, Falcon recovery with Bouncy Castle and SHRINCS recovery after an unbroadcast payment.
 

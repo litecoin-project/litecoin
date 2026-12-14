@@ -525,6 +525,10 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/coinselection.cpp \
   $(BITCOIN_CORE_H)
 
+if ENABLE_REGTEST_PQ
+libbitcoin_wallet_a_SOURCES += wallet/regtestpq.cpp wallet/regtestpq.h wallet/rpc/regtestpq.cpp
+endif
+
 if USE_SQLITE
 libbitcoin_wallet_a_SOURCES += wallet/sqlite.cpp
 endif

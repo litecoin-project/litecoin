@@ -2,7 +2,31 @@
 
 If quantum attacks or AI-assisted cryptanalysis weaken a signature scheme, a wallet may need to move funds quickly. The hybrid tests check whether a replacement signer can recover both keys, locate change and authorize a fresh payment. See the [Litecoin threat model](../../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
 
-Use a fresh private regtest chain and disposable funds. These tests run an external signer with a fixed discovery window. They do not add key custody to the built-in wallet, support MWEB inputs or change public networks. The example backups are public or ephemeral. Never supply a real seed.
+Use a fresh private regtest chain and disposable funds. The external signer tests use a fixed discovery window. The [native wallet test](#native-custody-and-qt-approval) uses Core's encrypted database. Both paths exclude MWEB inputs and leave public networks unchanged. Never supply a real seed.
+
+## Native custody and Qt approval
+
+This path keeps both signing keys in an encrypted SQLite descriptor wallet. It tests whether a user can rotate between the two transparent v4 hybrids if quantum attacks or AI-assisted cryptanalysis weaken one scheme. Both schemes still require Schnorr. The keys are random and independent of the PQDESC and deterministic Falcon experiments. **Make a full wallet backup after each new address, before funding it.** A seed, a public descriptor and a backup made earlier cannot regenerate the pair.
+
+Build with `--enable-wallet --with-sqlite=yes --enable-regtest-pq` and replace `--without-gui` with `--with-gui=qt5` for the desktop test. Run only on a fresh isolated regtest chain with `-regtestpq=1` on all nodes. Load an encrypted descriptor wallet with private keys enabled. On Overview, open **Regtest hybrid wallet**, generate a receiving address and use **Back up wallet**. Select a funded source and a different destination, preview the fee and verify the full addresses. Signing and broadcasting require a second confirmation. The prompt relies on the user to confirm the backup.
+
+The [wallet RPCs](../../../src/wallet/rpc/regtestpq.cpp) expose the same workflow.
+
+1. Unlock the encrypted wallet and call `getnewregtestpqaddress` with `mldsa44` or `falcon512`. Back up the wallet, then lock it. Use `listregtestpqaddresses` to see the addresses and available balances.
+2. Call `migrateregtestpq source destination fee_rate` for an unsigned PSBT v2 preview. The fee rate is a whole number of litoshis per vB. The wallet sweeps confirmed, safe, unlocked outputs from one address. Combining payments links their histories.
+3. Review the amount, fee, inputs and destination. Unlock and supply the identical base64 packet as the fourth argument to sign. Core rebuilds the preview and checks both key pairs. The RPC returns signed hex. The caller decides when to relay it. Ordinary automatic coin selection excludes these outputs.
+
+[Key storage](../../../src/wallet/regtestpq.cpp) uses the wallet master key and a domain-separated digest of the output script to derive separate encryption and authentication keys. Core encrypts the two secrets together and checks an HMAC over the public bundle and ciphertext before decryption. The custom record and descriptor are separate writes. A failed registration can leave an unused record. This is an experimental wallet format without an independent security audit or crash-recovery study.
+
+```sh
+tests=contrib/ltc-shrincs/pqdesc
+python3 "$tests/native_wallet.py" --descriptors --configfile="$PWD/test/config.ini"
+make -C src -f Makefile -f "../$tests/qt_test.mk" pq-gui-test
+python3 "$tests/native_wallet.py" --descriptors --configfile="$PWD/test/config.ini" \
+  --qt-binary="$PWD/src/pq-gui-test" --screenshots=qt-captures --report=native-wallet.csv
+```
+
+Append `.exe` to the Qt target and executable on Windows. The separate test target links [an offscreen driver](qt_driver.cpp) that enters a public fixture passphrase and clicks the confirmation dialogs. Never use that binary with a real wallet. The normal Qt target excludes the driver. The test uses the standard backup RPC after creating the address in Qt. It verifies cancellation, re-locking, relay and a subsequent spend from the restored backup. See the [measurements](../../../doc/shrincs/figures/pq-native-wallet.csv).
 
 ## ML-DSA-44 and optional Schnorr
 
