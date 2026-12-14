@@ -332,6 +332,45 @@ BOOST_AUTO_TEST_CASE(SharedMWEBBodyDoesNotConfirmUnminedCanonicalPayment)
     BOOST_CHECK_EQUAL(balance.m_mine_untrusted_pending, 0);
 }
 
+// Every wallet transaction carrying a mined kernel is reconciled with the block, not only the first one stored.
+BOOST_AUTO_TEST_CASE(SharedKernelIsReconciledForEveryWalletTransaction)
+{
+    static constexpr CAmount REAL_AMOUNT{4 * COIN};
+    static constexpr CAmount FAKE_AMOUNT{2 * COIN};
+    const StealthAddress mweb_address = NewMWEBAddress(m_live_wallet);
+    const CTxDestination canonical_address = NewLTCAddress(m_live_wallet);
+    const BuiltTx real_payment = SendFromSender(mweb_address, REAL_AMOUNT);
+    BOOST_REQUIRE(real_payment.recipient_output);
+    BOOST_REQUIRE(real_payment.tx->IsMWEBOnly());
+    m_live_wallet.transactionAddedToMempool(real_payment.tx, /*mempool_sequence=*/0);
+    const CWalletTx* real_wtx = m_live_wallet.GetWalletTx(real_payment.tx->GetHash());
+    BOOST_REQUIRE(real_wtx);
+
+    // A second transaction carries the kernels without the rest of the body,
+    // attached to a canonical payment that is never mined. Only the kernels
+    // tie it to the block.
+    CMutableTransaction variant(*real_payment.tx);
+    variant.mweb_tx.inputs.clear();
+    variant.mweb_tx.outputs.clear();
+    variant.vout.emplace_back(FAKE_AMOUNT, GetScriptForDestination(canonical_address));
+    const CTransactionRef fake_payment = MakeTransactionRef(variant);
+    BOOST_REQUIRE(fake_payment->mweb_tx.GetKernelIDs() == real_payment.tx->mweb_tx.GetKernelIDs());
+    BOOST_CHECK(fake_payment->GetHash() != real_payment.tx->GetHash());
+    CWalletTx* fake_wtx = m_live_wallet.AddToWallet(fake_payment, std::nullopt, TxStateInMempool{});
+    BOOST_REQUIRE(fake_wtx);
+
+    const CBlock block = MineAndScanSender();
+    Connect(m_live_wallet, block);
+
+    const TxStateConfirmed* confirmed = real_wtx->state<TxStateConfirmed>();
+    BOOST_REQUIRE(confirmed);
+    BOOST_CHECK_EQUAL(confirmed->confirmed_block_hash, block.GetHash());
+    BOOST_CHECK(fake_wtx->state<TxStateInactive>() != nullptr);
+    const Balance balance = GetBalance(m_live_wallet);
+    BOOST_CHECK_EQUAL(balance.m_mine_trusted, REAL_AMOUNT);
+    BOOST_CHECK_EQUAL(balance.m_mine_untrusted_pending, 0);
+}
+
 // Live processing and rescan confirm only the mined component of a stored MWEB aggregate.
 BOOST_AUTO_TEST_CASE(PartiallyMinedMWEBBodyCreditsOnlyBlockOutputs)
 {

@@ -820,8 +820,20 @@ void CWallet::AddMWEBOrigins(const CWalletTx& wtx)
     }
 
     for (const mw::Hash& kernel_id : wtx.tx->mweb_tx.GetKernelIDs()) {
-        mapKernelsMWEB.insert(std::make_pair(kernel_id, wtx.GetHash()));
+        AddMWEBKernelOrigin(kernel_id, wtx.GetHash());
     }
+}
+
+void CWallet::AddMWEBKernelOrigin(const mw::Hash& kernel_id, const uint256& wallet_tx_hash)
+{
+    AssertLockHeld(cs_wallet);
+    const auto range = mapKernelsMWEB.equal_range(kernel_id);
+    for (auto origin = range.first; origin != range.second; ++origin) {
+        if (origin->second == wallet_tx_hash) {
+            return;
+        }
+    }
+    mapKernelsMWEB.emplace(kernel_id, wallet_tx_hash);
 }
 
 void CWallet::AddMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash)
@@ -1333,6 +1345,8 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
             // as the stripped-version must be invalid.
             // TODO: Store all versions of the transaction, instead of just one.
             wtx.SetTx(tx);
+            // Keep the MWEB indexes complete if the new version carries a body.
+            AddMWEBOrigins(wtx);
             fUpdated = true;
         }
     }
@@ -1618,8 +1632,10 @@ void CWallet::SyncCanonicalBlockTransaction(const CTransactionRef& tx, const CBl
                     RemoveMWEBOutputOrigin(*wtx.GetMWEBReceivedOutputID(), wallet_txid);
                 }
                 for (const mw::Hash& kernel_id : wtx.tx->mweb_tx.GetKernelIDs()) {
-                    auto kernel = mapKernelsMWEB.find(kernel_id);
-                    if (kernel != mapKernelsMWEB.end() && kernel->second == wallet_txid) mapKernelsMWEB.erase(kernel);
+                    const auto range = mapKernelsMWEB.equal_range(kernel_id);
+                    for (auto kernel = range.first; kernel != range.second;) {
+                        kernel = kernel->second == wallet_txid ? mapKernelsMWEB.erase(kernel) : std::next(kernel);
+                    }
                 }
                 for (const mw::Hash& spent_id : wtx.tx->mweb_tx.GetSpentIDs()) {
                     const auto range = mapTxSpends.equal_range(spent_id);
@@ -1655,10 +1671,36 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     const auto spent_ids = block.mweb_block.GetSpentIDs();
     const std::set<mw::Hash> block_output_ids(output_ids.begin(), output_ids.end());
     const std::set<mw::Hash> block_spent_ids(spent_ids.begin(), spent_ids.end());
+
+    // Only a wallet transaction that shares a kernel, an output, an input or
+    // its txid with the block can be mined by it, or have been recorded as
+    // mined by it. Look those up instead of walking the whole wallet, which a
+    // rescan would otherwise do once per block.
+    std::set<uint256> candidate_txids;
+    for (const mw::Hash& kernel_id : block_kernel_ids) {
+        const auto range = mapKernelsMWEB.equal_range(kernel_id);
+        for (auto origin = range.first; origin != range.second; ++origin) candidate_txids.insert(origin->second);
+    }
+    for (const mw::Hash& output_id : block_output_ids) {
+        const auto range = mapOutputsMWEB.equal_range(output_id);
+        for (auto origin = range.first; origin != range.second; ++origin) candidate_txids.insert(origin->second);
+    }
+    for (const mw::Hash& spent_id : block_spent_ids) {
+        const auto range = mapTxSpends.equal_range(spent_id);
+        for (auto spend = range.first; spend != range.second; ++spend) candidate_txids.insert(spend->second);
+    }
+    for (const CTransactionRef& tx : block.vtx) {
+        candidate_txids.insert(tx->GetHash());
+    }
+
     std::vector<uint256> known_txids;
     std::vector<uint256> invalid_confirmations;
     std::vector<uint256> partially_mined_txids;
-    for (const auto& [wallet_txid, wtx] : mapWallet) {
+    for (const uint256& wallet_txid : candidate_txids) {
+        const auto entry = mapWallet.find(wallet_txid);
+        if (entry == mapWallet.end()) continue;
+
+        const CWalletTx& wtx = entry->second;
         if (wtx.IsPartialMWEB() || !wtx.tx->HasMWEBTx()) continue;
 
         if (MWEBTxMatchesBlock(wtx, block, block_kernel_ids, block_output_ids, block_spent_ids)) {
@@ -5254,8 +5296,8 @@ bool CWallet::HasContestedMWEBOutput(const CWalletTx& wtx) const
 const CWalletTx* CWallet::FindWalletTxByKernelId(const mw::Hash& kernel_id) const
 {
     LOCK(cs_wallet);
-    auto kernel_iter = mapKernelsMWEB.find(kernel_id);
-    if (kernel_iter != mapKernelsMWEB.end()) {
+    const auto range = mapKernelsMWEB.equal_range(kernel_id);
+    for (auto kernel_iter = range.first; kernel_iter != range.second; ++kernel_iter) {
         auto tx_iter = mapWallet.find(kernel_iter->second);
         if (tx_iter != mapWallet.end()) {
             return &tx_iter->second;

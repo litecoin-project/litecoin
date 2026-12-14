@@ -218,10 +218,14 @@ private:
      */
     std::multimap<mw::Hash, uint256> mapOutputsMWEB GUARDED_BY(cs_wallet);
     /**
-     * Used to keep track of which CWalletTx an MWEB kernel is in.
+     * Used to keep track of which CWalletTxs an MWEB kernel is in. A kernel
+     * does not commit to the rest of a transaction, so more than one wallet
+     * transaction can carry the same kernel.
      */
-    std::map<mw::Hash, uint256> mapKernelsMWEB GUARDED_BY(cs_wallet); // MW: FUTURE - Could be multiple transactions. Need to handle conflicts?
+    std::multimap<mw::Hash, uint256> mapKernelsMWEB GUARDED_BY(cs_wallet);
     void AddMWEBOrigins(const CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    /** Register a wallet transaction as a carrier of an MWEB kernel ID. */
+    void AddMWEBKernelOrigin(const mw::Hash& kernel_id, const uint256& wallet_tx_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     /** Register a wallet transaction as a claimant of an MWEB output ID, invalidating
      * all claimants' cached amounts when the output becomes contested. */
     void AddMWEBOutputOrigin(const mw::Hash& output_id, const uint256& wallet_tx_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
