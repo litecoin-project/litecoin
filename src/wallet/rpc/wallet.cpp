@@ -13,6 +13,10 @@
 #include <wallet/rpc/wallet.h>
 #include <wallet/rpc/util.h>
 #include <wallet/wallet.h>
+#ifdef ENABLE_REGTEST_PQ
+#include <chainparams.h>
+#include <wallet/regtestpq.h>
+#endif
 
 #include <optional>
 
@@ -826,6 +830,7 @@ RPCHelpMan walletcreatepqmigrationpsbt();
 RPCHelpMan getnewregtestpqaddress();
 RPCHelpMan listregtestpqaddresses();
 RPCHelpMan migrateregtestpq();
+RPCHelpMan recoverregtestpq();
 #endif
 RPCHelpMan signrawtransactionwithwallet();
 
@@ -845,6 +850,9 @@ RPCHelpMan abortrescan();
 
 Span<const CRPCCommand> GetWalletRPCCommands()
 {
+#ifdef ENABLE_REGTEST_PQ
+    if (Params().GetConsensus().regtest_pq) pq::InitializeKeygen();
+#endif
     static const CRPCCommand commands[]{
         {"rawtransactions", &fundrawtransaction},
         {"wallet", &abandontransaction},
@@ -915,6 +923,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"hidden", &getnewregtestpqaddress},
         {"hidden", &listregtestpqaddresses},
         {"hidden", &migrateregtestpq},
+        {"hidden", &recoverregtestpq},
 #endif
 #ifdef ENABLE_EXTERNAL_SIGNER
         {"wallet", &walletdisplayaddress},

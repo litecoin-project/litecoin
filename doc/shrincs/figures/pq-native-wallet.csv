@@ -2,4 +2,4 @@ path,inputs,bytes,policy_vbytes,fee_litoshi
 ML-DSA-44 to Falcon-512,2,7813,2055,20550
 Falcon-512 to ML-DSA-44,1,1765,512,5120
 Qt ML-DSA-44 to Falcon-512,1,3934,1054,10540
-Qt backup Falcon-512 to ML-DSA-44,1,1765,512,5120
+Qt recovery Falcon-512 to ML-DSA-44,1,1765,512,5120

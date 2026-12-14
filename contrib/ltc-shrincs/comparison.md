@@ -2,7 +2,7 @@
 
 A quantum computer could weaken Litecoin’s curve signatures. AI-assisted cryptanalysis could expose weaknesses in a proposed replacement. The hybrid tests require both signatures on the same payment and measure what that costs users and validating nodes. See the [Litecoin threat model](../../doc/shrincs/README.md#what-could-shorten-the-migration-window).
 
-Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. A node without the matching rules can treat the program as spendable without signature verification. Native custody covers only v4 ML-DSA-44 and padded Falcon-512 hybrids with Schnorr. It requires a new wallet backup after each address and supports neither seed recovery nor hardware signing.
+Run these experiments only on isolated regtest chains with disposable coins. Never pay an experimental output on a public network. A node without the matching rules can treat the program as spendable without signature verification. Native custody covers only v4 ML-DSA-44 and padded Falcon-512 hybrids with Schnorr. An encrypted backup from the same wallet can recover later derived addresses. Earlier random addresses require a backup containing their keys. Hardware signing remains untested.
 
 ## Two independent switches
 

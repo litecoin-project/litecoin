@@ -9,6 +9,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -48,11 +49,19 @@ void Step()
         return;
     }
     if (!active) return;
-    if (stage == 2 || stage == 8) {
+    if (stage == 2 || stage == 8 || stage == 12) {
         if (auto* field = active->findChild<QLineEdit*>("passEdit1")) {
             field->setText("regtest test fixture");
             ++stage;
             active->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        }
+        return;
+    }
+    if (stage == 11) {
+        if (auto* range = qobject_cast<QInputDialog*>(active)) {
+            range->setIntValue(2);
+            ++stage;
+            range->accept();
         }
         return;
     }
@@ -71,13 +80,18 @@ void Step()
     auto* status = active->findChild<QLabel*>("pqStatus");
     Save("status", QString::number(stage) + " " + status->text());
     if (stage == 1) {
+        if (QFile::exists(Path("restore"))) {
+            stage = 11;
+            active->findChild<QPushButton*>("pqRecover")->click();
+            return;
+        }
         active->findChild<QComboBox*>("pqSuite")->setCurrentIndex(1);
         ++stage;
         active->findChild<QPushButton*>("pqCreate")->click();
     } else if (stage == 3) {
         auto* addresses = active->findChild<QComboBox*>("pqAddress");
-        if (addresses->count() != 3 || addresses->findText(qEnvironmentVariable("LTC_PQ_GUI_SOURCE")) < 0) return;
-        const auto address = addresses->currentText();
+        if (addresses->count() != 3 || addresses->findData(qEnvironmentVariable("LTC_PQ_GUI_SOURCE")) < 0) return;
+        const auto address = addresses->currentData().toString();
         if (address.isEmpty()) return;
         Save("address", address);
         auto* from = active->findChild<QComboBox*>("pqFrom");
@@ -99,6 +113,17 @@ void Step()
     } else if (stage == 6 && QFile::exists(Path("approve"))) {
         ++stage;
         send->click();
+    } else if (stage == 13 && status->text().startsWith("Checked the first 2")) {
+        auto* from = active->findChild<QComboBox*>("pqFrom");
+        auto* addresses = active->findChild<QComboBox*>("pqAddress");
+        addresses->setCurrentIndex(addresses->findData(from->currentData()));
+        auto* to = active->findChild<QComboBox*>("pqTo");
+        to->setCurrentIndex(to->findData(qEnvironmentVariable("LTC_PQ_GUI_SOURCE")));
+        active->findChild<QComboBox*>("pqSuite")->setCurrentIndex(1);
+        active->grab().save(Path("restored.png"));
+        Save("recovered", from->currentData().toString());
+        stage = 10;
+        active->close();
     } else if (stage == 9 && status->text().startsWith("Broadcast transaction")) {
         active->grab().save(Path("sent.png"));
         Save("done", status->text());

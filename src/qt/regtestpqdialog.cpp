@@ -16,6 +16,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -36,8 +37,8 @@ void ShowRegtestPQDialog(WalletModel* model, WalletView* parent)
     dialog.setObjectName("regtestPQDialog");
     dialog.setWindowTitle(QObject::tr("Hybrid wallet — regtest") + " [" + model->getWalletName() + "]");
     auto* layout = new QVBoxLayout(&dialog);
-    auto* warning = new QLabel(QObject::tr("Regtest only. Each new address needs a fresh wallet backup before use. "
-                                          "A seed or an older backup cannot restore these keys."));
+    auto* warning = new QLabel(QObject::tr("Regtest only. Keep an encrypted backup of this wallet. "
+                                          "After restoring an older copy, recover addresses before creating new ones."));
     warning->setWordWrap(true);
     layout->addWidget(warning);
 
@@ -54,17 +55,21 @@ void ShowRegtestPQDialog(WalletModel* model, WalletView* parent)
     controls->addWidget(create);
     auto* backup = new QPushButton(QObject::tr("Back up wallet…"));
     controls->addWidget(backup);
+    auto* recover = new QPushButton(QObject::tr("Recover addresses…"));
+    recover->setObjectName("pqRecover");
+    controls->addWidget(recover);
     QObject::connect(backup, &QPushButton::clicked, parent, &WalletView::backupWallet);
     receive_layout->addLayout(controls);
     auto* addresses = new QHBoxLayout();
     auto* address = new QComboBox();
     address->setObjectName("pqAddress");
     address->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    address->setMinimumContentsLength(78);
     addresses->addWidget(address, 1);
     auto* copy = new QPushButton(QObject::tr("Copy address"));
     addresses->addWidget(copy);
     QObject::connect(copy, &QPushButton::clicked, &dialog, [address] {
-        QApplication::clipboard()->setText(address->currentText());
+        QApplication::clipboard()->setText(address->currentData().toString());
     });
     receive_layout->addLayout(addresses);
     layout->addWidget(receive);
@@ -136,34 +141,55 @@ void ShowRegtestPQDialog(WalletModel* model, WalletView* parent)
         summary->setText(QObject::tr("Preview the amount and fee before signing.\nCombining payments links their histories."));
     };
     auto reload = [&] {
-        const auto previous = address->currentText();
+        const auto previous = address->currentData();
         address->clear();
         copy->setEnabled(false);
         create->setEnabled(false);
+        recover->setEnabled(false);
         source->clear();
         destination->clear();
         invalidate();
         const auto entries = rpc("listregtestpqaddresses", {});
         create->setEnabled(true);
+        recover->setEnabled(true);
         for (const auto& item : entries.getValues()) {
             const auto key = Text(item["address"]);
-            address->addItem(key);
             const auto algorithm = Text(item["suite"]) == "mldsa44" ? "ML-DSA-44" : "Falcon-512";
+            address->addItem(QString("%1   %2").arg(algorithm, key), key);
             const auto label = QString("%1    %2…%3    %4 LTC").arg(algorithm, key.left(13), key.right(10), Text(item["amount"]));
             source->addItem(label, key);
             destination->addItem(label, key);
             if (item["amount"].get_real() > 0) source->setCurrentIndex(source->count() - 1);
         }
-        if (!previous.isEmpty()) address->setCurrentText(previous);
+        if (previous.isValid()) address->setCurrentIndex(address->findData(previous));
         copy->setEnabled(address->count() > 0);
         destination->setCurrentIndex(source->currentIndex() == 0 ? 1 : 0);
         invalidate();
+        dialog.resize(dialog.size().expandedTo(dialog.sizeHint()));
     };
 
     QObject::connect(source, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, invalidate);
     QObject::connect(destination, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, invalidate);
     QObject::connect(rate, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, invalidate);
     QObject::connect(refresh, &QPushButton::clicked, &dialog, [&] { run(reload); });
+    QObject::connect(recover, &QPushButton::clicked, &dialog, [&] {
+        bool ok{false};
+        const int count = QInputDialog::getInt(&dialog, QObject::tr("Recover from this wallet"),
+            QObject::tr("Search from the first address of each type and rescan the chain.\n"
+                        "This reserves all addresses searched, including unused ones.\n"
+                        "Older random keys still require their original backup.\n\n"
+                        "Addresses per type (256 maximum per wallet)"), 20, 1, 256, 1, &ok);
+        if (!ok) return;
+        run([&] {
+            {
+                auto unlock = model->requestUnlock();
+                if (!unlock.isValid()) return;
+                rpc("recoverregtestpq", {count});
+            }
+            reload();
+            status->setText(QObject::tr("Checked the first %1 addresses of each type. If payments are missing, search a larger range.").arg(count));
+        });
+    });
     QObject::connect(create, &QPushButton::clicked, &dialog, [&] {
         run([&] {
             QString generated;
@@ -173,9 +199,9 @@ void ShowRegtestPQDialog(WalletModel* model, WalletView* parent)
                 generated = Text(rpc("getnewregtestpqaddress", {suite->currentData().toString().toStdString()}));
             }
             reload();
-            address->setCurrentText(generated);
+            address->setCurrentIndex(address->findData(generated));
             destination->setCurrentIndex(destination->findData(generated));
-            status->setText(QObject::tr("Address created. Back up this wallet before receiving or moving funds."));
+            status->setText(QObject::tr("Address created. Keep an encrypted backup of this wallet."));
         });
     });
     auto from = [&] { return source->currentData().toString().toStdString(); };

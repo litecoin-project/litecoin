@@ -222,7 +222,7 @@ std::string HybridAddress(const pq::Key& key)
 RPCHelpMan getnewregtestpqaddress()
 {
     return RPCHelpMan{"getnewregtestpqaddress",
-        "Generate an independent hybrid key pair. Back up this wallet again before funding the address.\n",
+        "Derive a hybrid receive key pair. Keep an encrypted wallet backup for recovery.\n",
         {{"suite", RPCArg::Type::STR, RPCArg::Optional::NO, "mldsa44 or falcon512, both with Schnorr"}},
         RPCResult{RPCResult::Type::STR, "", "New regtest address"},
         RPCExamples{HelpExampleCli("getnewregtestpqaddress", "mldsa44")},
@@ -234,7 +234,46 @@ RPCHelpMan getnewregtestpqaddress()
             if (suite != "mldsa44" && suite != "falcon512") throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected mldsa44 or falcon512");
             LOCK(wallet->cs_wallet);
             EnsureWalletIsUnlocked(*wallet);
+            if (wallet->IsScanning()) throw JSONRPCError(RPC_WALLET_ERROR, "Wait for the wallet rescan to finish");
             return HybridAddress(pq::Generate(*wallet, suite == "mldsa44" ? regtest_pq::ML_DSA_44 : regtest_pq::FALCON_512));
+        },
+    };
+}
+
+RPCHelpMan recoverregtestpq()
+{
+    return RPCHelpMan{"recoverregtestpq",
+        "Rebuild the first N derived addresses of each suite and rescan from genesis.\n"
+        "Reserves all searched addresses, including unused ones. Older random keys need their original backup.\n",
+        {{"count", RPCArg::Type::NUM, RPCArg::Default{20}, "Addresses per suite (1 to 256)"}},
+        RPCResult{RPCResult::Type::NUM, "", "Number of addresses checked, including unused ones"},
+        RPCExamples{HelpExampleCli("recoverregtestpq", "20")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const auto wallet = CustodyWallet(request);
+            if (!wallet) return UniValue::VNULL;
+            const int count = request.params[0].isNull() ? 20 : request.params[0].getInt<int>();
+            if (count < 1 || count > static_cast<int>(pq::MAX_ADDRESSES)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected 1 to 256 addresses per suite");
+            }
+            WalletRescanReserver reserver(*wallet);
+            if (!reserver.reserve()) throw JSONRPCError(RPC_WALLET_ERROR, "Wallet already rescanning");
+            uint256 genesis;
+            {
+                LOCK(wallet->cs_wallet);
+                EnsureWalletIsUnlocked(*wallet);
+                const auto& tip = wallet->GetLastBlockHash();
+                if (!wallet->chain().hasBlocks(tip, 0, std::nullopt) ||
+                    !wallet->chain().findAncestorByHeight(tip, 0, interfaces::FoundBlock().hash(genesis))) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Recovery requires full regtest history");
+                }
+                pq::Recover(*wallet, count);
+            }
+            const auto scan = wallet->ScanForWalletTransactions(genesis, 0, {}, reserver, /*fUpdate=*/true, /*save_progress=*/false);
+            if (scan.status != CWallet::ScanResult::SUCCESS) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Addresses registered but rescan incomplete. Repeat recovery");
+            }
+            return 2 * count;
         },
     };
 }

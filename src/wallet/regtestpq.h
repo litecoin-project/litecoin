@@ -25,8 +25,16 @@ struct Key {
 /** Check the tagged public bundle and derive its script. */
 Key ParseKey(const std::vector<unsigned char>& bundle);
 
-/** Create a random encrypted pair and watch its script. Caller holds cs_wallet. */
+constexpr uint32_t MAX_ADDRESSES{256};
+
+/** Install the regtest key generation callback before starting RPC workers. */
+void InitializeKeygen();
+
+/** Derive and persist the next receive pair under the encrypted wallet root. */
 Key Generate(CWallet& wallet, uint8_t suite);
+
+/** Rebuild the first count receive pairs per suite before a wallet rescan. */
+void Recover(CWallet& wallet, uint32_t count);
 
 /** Return public records for this wallet, including while locked. */
 std::vector<Key> List(CWallet& wallet);

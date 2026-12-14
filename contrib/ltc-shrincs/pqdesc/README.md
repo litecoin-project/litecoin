@@ -6,17 +6,20 @@ Use a fresh private regtest chain and disposable funds. The external signer test
 
 ## Native custody and Qt approval
 
-This path keeps both signing keys in an encrypted SQLite descriptor wallet. It tests whether a user can rotate between the two transparent v4 hybrids if quantum attacks or AI-assisted cryptanalysis weaken one scheme. Both schemes still require Schnorr. The keys are random and independent of the PQDESC and deterministic Falcon experiments. **Make a full wallet backup after each new address, before funding it.** A seed, a public descriptor and a backup made earlier cannot regenerate the pair.
+This test checks whether an owner can move funds between signature schemes and spend them again after losing the current wallet. Each payment needs Schnorr and either ML-DSA-44 or padded Falcon-512. Both keys live in the same encrypted wallet.
 
-Build with `--enable-wallet --with-sqlite=yes --enable-regtest-pq` and replace `--without-gui` with `--with-gui=qt5` for the desktop test. Run only on a fresh isolated regtest chain with `-regtestpq=1` on all nodes. Load an encrypted descriptor wallet with private keys enabled. On Overview, open **Regtest hybrid wallet**, generate a receiving address and use **Back up wallet**. Select a funded source and a different destination, preview the fee and verify the full addresses. Signing and broadcasting require a second confirmation. The prompt relies on the user to confirm the backup.
+### Using the wallet
 
-The [wallet RPCs](../../../src/wallet/rpc/regtestpq.cpp) expose the same workflow.
+1. On a private regtest chain, enable `-regtestpq=1` on all nodes. Load an encrypted SQLite descriptor wallet with private keys enabled. On Overview, open **Regtest hybrid wallet**.
+2. Choose **Back up wallet**. Keep the encrypted file and its passphrase. Create a receiving address with **New address**. Never send real LTC.
+3. To move funds, choose two different addresses in this wallet. **Preview** shows the amount after fees. Compare the full addresses before confirming **Sign and send**. Moving multiple deposits together publicly links them.
+4. After restoring an older backup, choose **Recover addresses** before creating new ones. The wallet rebuilds addresses from the beginning and searches the full chain for payments. It checks 20 of each type by default. Increase the range if an expected payment is missing.
 
-1. Unlock the encrypted wallet and call `getnewregtestpqaddress` with `mldsa44` or `falcon512`. Back up the wallet, then lock it. Use `listregtestpqaddresses` to see the addresses and available balances.
-2. Call `migrateregtestpq source destination fee_rate` for an unsigned PSBT v2 preview. The fee rate is a whole number of litoshis per vB. The wallet sweeps confirmed, safe, unlocked outputs from one address. Combining payments links their histories.
-3. Review the amount, fee, inputs and destination. Unlock and supply the identical base64 packet as the fourth argument to sign. Core rebuilds the preview and checks both key pairs. The RPC returns signed hex. The caller decides when to relay it. Ordinary automatic coin selection excludes these outputs.
+The prototype allows 256 addresses per type. The search reserves every position it checks, including unused ones. Searching all 256 leaves no fresh positions of that type. A shorter search can miss addresses or lead to reuse. The wallet does not need a signing counter. **Random keys created before this change still need a backup made after their creation.** A seed phrase from another wallet cannot recover this wallet.
 
-[Key storage](../../../src/wallet/regtestpq.cpp) uses the wallet master key and a domain-separated digest of the output script to derive separate encryption and authentication keys. Core encrypts the two secrets together and checks an HMAC over the public bundle and ciphertext before decryption. The custom record and descriptor are separate writes. A failed registration can leave an unused record. This is an experimental wallet format without an independent security audit or crash-recovery study.
+### Reproducing the test
+
+Use the [research build](../comparison.md#prepare-a-research-build) with `--enable-wallet --with-sqlite=yes --enable-regtest-pq`. For the desktop test, replace `--without-gui` with `--with-gui=qt5`. Run from the repository root on a fresh isolated chain.
 
 ```sh
 tests=contrib/ltc-shrincs/pqdesc
@@ -26,7 +29,27 @@ python3 "$tests/native_wallet.py" --descriptors --configfile="$PWD/test/config.i
   --qt-binary="$PWD/src/pq-gui-test" --screenshots=qt-captures --report=native-wallet.csv
 ```
 
-Append `.exe` to the Qt target and executable on Windows. The separate test target links [an offscreen driver](qt_driver.cpp) that enters a public fixture passphrase and clicks the confirmation dialogs. Never use that binary with a real wallet. The normal Qt target excludes the driver. The test uses the standard backup RPC after creating the address in Qt. It verifies cancellation, re-locking, relay and a subsequent spend from the restored backup. See the [measurements](../../../doc/shrincs/figures/pq-native-wallet.csv).
+Append `.exe` to the Qt target and executable on Windows. The separate [offscreen driver](qt_driver.cpp) enters a public test passphrase and clicks confirmations. The normal application excludes it. Never use the test executable with a real wallet.
+
+The [functional test](native_wallet.py) starts from a backup made before any hybrid addresses exist. It checks cancellation, locking, damaged records and a transfer back from a recovered Qt address. Two additional wallets generate 40 addresses each concurrently. The test restores each from its own initial backup, checks that all 80 match and rejects overlap. See the [transfer measurements](../../../doc/shrincs/figures/pq-native-wallet.csv).
+
+### Implementation notes
+
+The [wallet commands](../../../src/wallet/rpc/regtestpq.cpp) require an encrypted descriptor wallet. Listing addresses and previewing a payment work while locked. Creating, recovering or signing requires unlocking.
+
+| Command | Behavior |
+|---|---|
+| `getnewregtestpqaddress mldsa44` or `getnewregtestpqaddress falcon512` | Derive the next receiving address from this wallet. |
+| `listregtestpqaddresses` | Show addresses and available balances. |
+| `recoverregtestpq [count]` | Register the first 1 to 256 addresses per type and rescan from genesis. The result counts addresses checked, including unused ones. |
+| `migrateregtestpq source destination fee_rate` | Prepare an unsigned PSBT v2 using confirmed, safe, unlocked outputs. The fee rate is in whole litoshis per virtual byte. |
+| `migrateregtestpq source destination fee_rate approved_psbt` | Rebuild and compare the exact preview, test both key pairs and return signed transaction hex. The caller decides when to broadcast. |
+
+[Key derivation](../../../src/wallet/regtestpq.cpp) takes the first 32 bytes of HMAC-SHA512 keyed by the wallet encryption master key over the ASCII string `Litecoin/Regtest/PQ/WalletRoot/v1`. The result is the backup input to the [Restore/v1 profile](profile/README.md) on receive branch 0. ML-DSA-44 uses suite byte 0x81 and 32 seed bytes. Falcon uses 0x82 and 48 bytes. The two public receive-zero vectors in [restore.py](../restore.py) must match before deriving wallet keys.
+
+The pinned liboqs provider has a process-wide randomness callback. The regtest wallet installs it once before RPC workers start. Only the current thread's key generation call receives one deterministic seed. Unexpected request counts or lengths fail key generation. Other requests, including signing, use Core's strong randomness source.
+
+The encrypted key record, descriptor and next address position are separate writes. A failed operation can leave partial state. Recovery checks existing records before use and refuses damaged ones. The custom storage format and randomness callback still need independent review and crash testing.
 
 ## ML-DSA-44 and optional Schnorr
 

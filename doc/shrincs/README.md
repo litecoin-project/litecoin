@@ -749,32 +749,32 @@ The signer rebuilt the payment from another node's unspent outputs, its own dest
 
 > The [wallet test](../../contrib/ltc-shrincs/pqdesc/README.md) used a Windows wallet build, full history and a fixed search range. Private keys stayed with the signer. Watching a script alone does not establish that the owner can spend it.
 
-## Native custody and wallet approval
+## Spending from an older wallet backup
 
-If quantum attacks or AI-assisted cryptanalysis weaken a signature scheme, can a Litecoin Core user move funds to a different hybrid and spend them after restoring a backup? We tested this on Windows with two regtest nodes and an encrypted SQLite descriptor wallet.
+A Litecoin owner may need to change signature schemes if quantum computers or AI-assisted cryptanalysis weaken one of them. A backup can be years older than the last payment. The wallet needs to find that payment and prove it can still spend it.
 
-### What the wallet stores
+### The backup came first
 
-Core generated a fresh Schnorr key and either an ML-DSA-44 or padded Falcon-512 key. It [encrypted the two secrets together](../../src/wallet/regtestpq.cpp) using keys derived from the wallet master key and the output script. It authenticated the public keys and ciphertext and tested both signatures before returning the address. Both secrets share one wallet. A compromised unlocked wallet could lose both.
+We backed up an encrypted Litecoin Core wallet before it had any experimental addresses. We then created new addresses and moved funds between them. Each payment needed two signatures, one from Schnorr and one from ML-DSA-44 or Falcon-512.
 
-### What the owner reviews
+In the [desktop wallet](../../src/qt/regtestpqdialog.cpp), we approved a transfer to the second Falcon address. After restoring the original backup, we chose **Recover addresses** and checked the first two addresses of each type. Core found the payment. The restored wallet signed a return transfer and both test nodes confirmed it.
 
-The [Qt dialog](../../src/qt/regtestpqdialog.cpp) shows both addresses, the amount after fees, input count and size. Editing the fee invalidated the preview. Cancelling left the wallet locked and the mempool empty. After approval, Core rebuilt the payment, checked the exact unsigned packet, tested the destination keys and signed. The wallet locked again before relay.
+### What the transfers cost
 
 | Confirmed transfer | Inputs | Size | Fee in litoshis |
 |---|---|---|---|
 | Restored ML-DSA to Falcon | 2 | 2,055 vB | 20,550 |
 | Falcon to ML-DSA after a passphrase change | 1 | 512 vB | 5,120 |
-| Qt approval, ML-DSA to Falcon | 1 | 1,054 vB | 10,540 |
-| Restored Qt backup, Falcon to ML-DSA | 1 | 512 vB | 5,120 |
+| Desktop approval, ML-DSA to Falcon | 1 | 1,054 vB | 10,540 |
+| Older backup, Falcon to ML-DSA | 1 | 512 vB | 5,120 |
 
-Both nodes confirmed all four [payments](figures/pq-native-wallet.csv) at ten litoshis per vB. The [test](../../contrib/ltc-shrincs/pqdesc/native_wallet.py) also changed a selected coin's lock status and damaged each key record separately in backup copies. Core refused to sign in each case.
+The [test](../../contrib/ltc-shrincs/pqdesc/native_wallet.py) drove the Windows interface automatically on a private chain. The [fees](figures/pq-native-wallet.csv) used ten litoshis per virtual byte (vB), the unit used to price transaction size. Changing the fee cleared approval. Cancelling sent nothing. Core refused to sign with a damaged key record.
 
-### What a backup can recover
+### What the owner still needs
 
-A backup taken before creation of the Falcon address recovered only the earlier ML-DSA address. A full backup taken after Qt created a new Falcon address restored both keys and spent the payment received later. The test drove Qt offscreen and used the backup RPC.
+The [wallet](../../src/wallet/regtestpq.cpp) uses a secret in the encrypted backup to recreate the same keys in the same order. No signing counter is needed. Two wallets running at once recovered all 80 of their addresses without overlap. Both signing keys share one wallet, so an attacker controlling the unlocked wallet could obtain both.
 
-> **Back up after every new address and before funding it.** These random keys need no signing counter. A seed alone cannot recreate them. This prototype covers same-wallet transparent v4 transfers on regtest. The custom storage format still needs independent review and crash testing.
+> **Keep the encrypted wallet file and its passphrase.** Recovery checks 20 addresses of each type by default, up to 256. A shorter search can miss payments. Keys generated randomly by the earlier prototype still need a backup that contains them. This is a regtest experiment.
 
 ## What a rescan cannot recover
 

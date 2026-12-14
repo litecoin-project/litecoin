@@ -126,6 +126,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "walletcreatepqmigrationpsbt", 2, "fee_rate" },
     { "walletcreatepqmigrationpsbt", 3, "psbt_version" },
     { "migrateregtestpq", 2, "fee_rate" },
+    { "recoverregtestpq", 0, "count" },
 #endif
     { "walletprocesspsbt", 1, "sign" },
     { "walletprocesspsbt", 3, "bip32derivs" },
