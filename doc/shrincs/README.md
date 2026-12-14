@@ -98,6 +98,8 @@ The table shows each scheme on its own. A virtual byte (vB) measures how much bl
 
 **Migration.** The Falcon hybrid used 512 vB versus 1,054 vB for ML-DSA-44 with Schnorr. Sharing a proof across eight identical scripts reduced the Falcon spend from 3,720 to 801 vB. Distinct scripts saved nothing. The external wallet recovered an interrupted migration after a reorganization.
 
+**Hardware wallets.** In Cortex-M4 emulation, the Falcon hybrid used 25,484 bytes of RAM to review and sign a payment. Sections 37–39 cover recovery, memory and approval. Physical devices remain untested.
+
 ## SHRINCS and its two signing modes
 
 ![A transfer into a 32-byte key commitment and its two spending paths](figures/migration.svg)
@@ -775,6 +777,78 @@ The [test](../../contrib/ltc-shrincs/pqdesc/native_wallet.py) drove the Windows 
 The [wallet](../../src/wallet/regtestpq.cpp) uses a secret in the encrypted backup to recreate the same keys in the same order. No signing counter is needed. Two wallets running at once recovered all 80 of their addresses without overlap. Both signing keys share one wallet, so an attacker controlling the unlocked wallet could obtain both.
 
 > **Keep the encrypted wallet file and its passphrase.** Recovery checks 20 addresses of each type by default, up to 256. A shorter search can miss payments. Keys generated randomly by the earlier prototype still need a backup that contains them. This is a regtest experiment.
+
+## Recovering two keys from one phrase
+
+If quantum computing or AI-assisted cryptanalysis weakens one signature scheme, the owner still needs both keys to move a hybrid payment. We tested whether a replacement wallet could recover the keys and spend the change without a signing counter.
+
+### One public backup, two implementations
+
+A Python signer using liboqs derived 48 addresses from one public 24-word BIP39 example. We funded 36 addresses and closed the signer. A separate Go process knew the same public example and fixed transaction layout. The only information we sent it was the funding transaction ID.
+
+**All 48 addresses matched.** We compared the full public keys and spending rules for ten receive addresses and two change addresses in each of four modes. The wrong passphrase found no funds. Core refused to finalize a hybrid payment when we removed one Schnorr signature.
+
+Go spent the 36 deposits in eight payments. We closed Go and started another liboqs signer. It recovered the eight change outputs and spent them in four payments. Two nodes confirmed all twelve. We repeated the test with a portable liboqs build for the return payments.
+
+### What the second signature costs
+
+| Signing method | One input | Eight inputs | Go signing, one input |
+|---|---:|---:|---:|
+| Falcon-512 | 488 vB | 3,524 vB | 0.468–0.474 ms |
+| Falcon-512 + Schnorr | 512 vB | 3,720 vB | 0.741–0.749 ms |
+| ML-DSA-44 | 1,030 vB | 7,862 vB | 0.138–0.142 ms |
+| ML-DSA-44 + Schnorr | 1,054 vB | 8,058 vB | 0.396–0.423 ms |
+
+Each transaction had one output. Each input required its own proof. Times are the two Windows desktop medians for signing with keys and messages in memory. Eight-input hybrid signing took 5.97–6.14 ms for Falcon and 3.14–3.17 ms for ML-DSA. The [test method](../../contrib/ltc-shrincs/pqdesc/profile/mnemonic.md) gives the paths and timing procedure.
+
+> Only the phrase-to-seed step follows BIP39. The rest uses our experimental profile. This test adds no mnemonic import to Litecoin Core. Its native encrypted wallet still needs the wallet backup and passphrase.
+
+## Falcon signing below 32 KiB
+
+**The Falcon hybrid used 25,484 bytes of RAM with transaction review enabled.** The previous signing implementation used 50,600 bytes with the same checks. The smaller build passed with a 28 KiB budget and failed at 24 KiB.
+
+![Observed RAM for three emulated hybrid signing configurations](figures/signer-memory.svg)
+
+**Figure 14.** Writable storage plus the deepest observed stack write. Each row includes transaction review, key generation and signing. The [measurements](figures/signer-memory.csv) also cover one input and both schemes without Schnorr.
+
+### What changed
+
+We kept the key generator that reproduced the earlier Falcon backups. We used the smaller signing workspace from [Thomas Pornin’s alternate implementation](https://github.com/pornin/c-fn-dsa-alt/tree/77e4870ae03a1f2202e7e7c14b569f6d73ef769f) and retained the original Falcon key decoding, message hashing and padded signature format. Both nodes used the existing verifier.
+
+With just the cryptographic operations, the Falcon hybrid fell from 47,400 to 22,284 bytes. Adding review brought the new total to 25,484 bytes. Without Schnorr it used 25,348 bytes. The two signing operations reuse stack space.
+
+### Where the cost moved
+
+With review enabled, Falcon hybrid code and constants grew from 197,680 to 242,104 bytes. The ML-DSA hybrid needed 62,428 bytes of RAM and 101,168 bytes of code and constants. Devices with little storage may favor a different trade-off.
+
+> Stack measurements can miss untouched bytes. The budgets exclude the operating system, physical display, transport and secure storage. They establish feasibility for this emulator build only.
+
+## Reviewing a payment on the signer
+
+A compromised computer could show the owner one payment while asking a device to sign another. Our earlier emulator took a digest from the computer. The new signer reads the transaction, calculates the fee and builds the message to sign itself.
+
+### What the owner can check
+
+The signer hashes the funding transaction and checks that every input refers to it. It adds the referenced amounts and subtracts the output amount to find the fee. It converts the output script into a full regtest address. The following text came from the emulated display buffer during the eight-input Falcon hybrid test.
+
+```text
+REGTEST
+Send 7.99980000 LTC
+Fee 0.00020000 LTC
+Inputs 8
+To rltc1ypmqjlp5vgexvvyytqnv2sgujhtzrcjau7fy7q0wt3v8dpddtsdmszv0zv3
+Approve or reject
+```
+
+One simulated approval covered all eight inputs. The signer checked that the transaction and its parent still matched the reviewed bytes before signing each input. A change between signatures cancelled the remaining authorization. A new review was required even if the computer restored the original bytes.
+
+### What passed and what failed
+
+Each full run confirmed eight payments on two nodes. We tested one and eight inputs for Falcon and ML-DSA, each alone and with Schnorr. Core finalized both PSBT versions to identical bytes for each payment.
+
+Each run rejected 132 malformed requests. Separate checks covered cancellation, a wrong signing key, changes to the recipient or fee after review and attempts to reuse a completed approval. The [test harness](../../contrib/ltc-shrincs/pqdesc/arm/README.md) compares every displayed field and signing digest with an independent calculation.
+
+> The signer handles one funding transaction and one output. The host still supplies test key material, randomness and simulated button events. Real hardware testing must cover key isolation, trusted display and input, timing, power loss and physical attacks.
 
 ## What a rescan cannot recover
 

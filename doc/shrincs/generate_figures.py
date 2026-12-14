@@ -599,6 +599,33 @@ def grouped_spends():
     fig.save('pq-groups')
 
 
+def signer_memory():
+    """Compare complete review builds against the same RAM target."""
+    with (OUT / 'signer-memory.csv').open(encoding='utf-8') as stream:
+        rows = {r['scheme']: r for r in csv.DictReader(stream) if r['inputs'] == '8'}
+    falcon = rows['Falcon-padded-512 + Schnorr']
+    ml = rows['ML-DSA-44 + Schnorr']
+    fig = Figure(404, 'RAM for transaction review and signing',
+                 'Cortex-M4 emulation   /   Eight inputs, one output, one approval. Both signatures required.',
+                 'Falcon with the smaller sampler passed at 28 KiB. Both reference builds required more than 48 KiB.')
+    left, width = 326, 586
+    for i, (name, value, color) in enumerate([
+            ('Falcon, smaller sampler', falcon['compact_review_B'], TEAL),
+            ('Falcon, original sampler', falcon['pqclean_review_B'], BLUE),
+            ('ML-DSA-44', ml['pqclean_review_B'], BLUE)]):
+        y = 172 + 68 * i
+        fig.label(44, y + 8, name, 22, INK, bold=True)
+        fig.box(left, y - 17, width, 34, PAPER)
+        fig.box(left, y - 17, width * int(value) / 65536, 34, color)
+        fig.label(1074, y + 8, f'{int(value):,} B', 24, color, 'end', True)
+    mid = left + width // 2
+    fig.box(mid - 1, 150, 3, 184, INK)
+    fig.label(mid, 139, '32 KiB target', 19, INK, 'middle', True)
+    fig.label(left, 366, '0', 20, MUTED)
+    fig.label(left + width, 366, '64 KiB', 20, MUTED, 'end')
+    fig.save('signer-memory')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -618,3 +645,4 @@ if __name__ == '__main__':
     discovery()
     grouped_spends()
     reconstructed_falcon()
+    signer_memory()

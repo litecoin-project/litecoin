@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="404" viewBox="0 0 1120 404" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">RAM for transaction review and signing</title>
+<desc id="description">Falcon with the smaller sampler passed at 28 KiB. Both reference builds required more than 48 KiB.</desc>
+<rect x="0" y="0" width="1120" height="404" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">RAM for transaction review and signing</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Cortex-M4 emulation   /   Eight inputs, one output, one approval. Both signatures required.</text>
+<text x="44" y="180" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Falcon, smaller sampler</text>
+<rect x="326" y="155" width="586" height="34" rx="0" fill="#f1f6fc"/>
+<rect x="326" y="155" width="227.869" height="34" rx="0" fill="#007467"/>
+<text x="1074" y="180" font-size="24" fill="#007467" text-anchor="end" font-weight="700">25,484 B</text>
+<text x="44" y="248" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Falcon, original sampler</text>
+<rect x="326" y="223" width="586" height="34" rx="0" fill="#f1f6fc"/>
+<rect x="326" y="223" width="452.448" height="34" rx="0" fill="#245db7"/>
+<text x="1074" y="248" font-size="24" fill="#245db7" text-anchor="end" font-weight="700">50,600 B</text>
+<text x="44" y="316" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44</text>
+<rect x="326" y="291" width="586" height="34" rx="0" fill="#f1f6fc"/>
+<rect x="326" y="291" width="558.209" height="34" rx="0" fill="#245db7"/>
+<text x="1074" y="316" font-size="24" fill="#245db7" text-anchor="end" font-weight="700">62,428 B</text>
+<rect x="618" y="150" width="3" height="184" rx="0" fill="#122d4e"/>
+<text x="619" y="139" font-size="19" fill="#122d4e" text-anchor="middle" font-weight="700">32 KiB target</text>
+<text x="326" y="366" font-size="20" fill="#415a74" text-anchor="start" font-weight="400">0</text>
+<text x="912" y="366" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">64 KiB</text>
+</svg>
