@@ -1,6 +1,6 @@
 # Preparing Litecoin for quantum attacks and AI-assisted cryptanalysis
 
-Research whitepaper • 14 December 2026 • Independent regtest implementation on Litecoin Core 24.x
+Research whitepaper • 16 December 2026 • Independent regtest implementation on Litecoin Core 24.x
 
 ## Goal and design requirements
 
@@ -108,7 +108,7 @@ The table shows each scheme on its own. A virtual byte (vB) measures how much bl
 
 ### Structure of the public key
 
-The [SHRINCS v0.2.0 draft](https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/SHRINCS.md) encodes a 16-byte public seed, a 16-byte stateless root and a 16-byte stateful root. Both signing modes bind the other root. Revealing one public key lets a node verify either path against a single output commitment.
+The [BIP 363 draft](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363.md) encodes a 16-byte public seed, a 16-byte stateless root and a 16-byte stateful root. Both signing modes bind the other root. Revealing one public key lets a node verify either path against a single output commitment.
 
 The stateful path uses a Winternitz one-time signature and an authentication path through a variable-depth Merkle tree. Its size increases with depth. A short proof is easiest when a wallet uses fresh keys and signs infrequently with each key.
 
@@ -128,7 +128,9 @@ The stateless path uses a forest of small hash trees and a five-layer hypertree.
 | Commitment | Tagged SHA-256 of the raw 48-byte public key, using `Litecoin/Regtest/SHRINCS/Key`. |
 | Witness | Exactly two items in order, raw signature then raw public key. No annex, algorithm prefix or trailing hash-type byte. |
 | Message | Tagged SHA-256 of the 32-byte default Taproot key-path digest, using `Litecoin/Regtest/SHRINCS/Spend`. |
-| Verification | SHRINCS v0.2.0 with an empty context. A malformed length, key mismatch or failed verification rejects the spend. |
+| Verification | Draft BIP 363 with an empty context. A malformed length, key mismatch or failed verification rejects the spend. |
+
+The [revised encoding](https://github.com/bitcoin/bips/commit/c2072ddc295d5d7cc366c207304dd8db242b40d1) caps the leaf index at four bytes on the wire and keeps eight bytes in the hash input. Two nodes confirmed depths 32, 33, 64, 65 and 255. The first node rejected obsolete padding above depth 32. Use a fresh chain when switching revisions.
 
 For a tag T, the prefix is SHA256(T) concatenated with itself. Hash the prefix followed by the raw payload. The inner digest uses [BIP 341](https://github.com/bitcoin/bips/blob/master/bip-0341.mediawiki) with epoch zero, `SIGHASH_DEFAULT`, no annex and no script extension. It covers version, lock time, base-chain outpoints, spent amounts and scripts, sequences, input index and all base-chain outputs. It provides no independent authentication of MWEB kernels.
 
@@ -283,7 +285,7 @@ At 32 units per input, the existing 80,000-unit block budget allows at most 2,50
 
 ## Keeping the wallet recoverable
 
-**For compact SHRINCS the counter belongs to the signer.** A chain rescan cannot discover a canceled payment, an abandoned fee replacement or a partially signed transaction that never left a device. All of these can consume one-time keys. The following design requirements apply to a future production wallet. The demonstration uses fresh disposable keys and implements no persistent counter store.
+**For compact SHRINCS the counter belongs to the signer.** A chain rescan cannot discover a canceled payment, an abandoned fee replacement or a partially signed transaction that never left a device. All of these can consume one-time keys. The following design requirements apply to a future production wallet. The recovery experiment uses a disposable journal and a separate test record to detect a rollback.
 
 ### A wallet state machine
 
@@ -307,7 +309,7 @@ After any future activation, a capable wallet could generate fresh receiving add
 
 At a hypothetical ten litoshi per vB, an isolated 245 vB payment costs 2,450 litoshi. The recovery version costs 15,520. That difference can make a small coin uneconomic to recover. This branch retains the generic dust policy. A production wallet needs explicit recovery-cost estimates and safeguards for small outputs.
 
-The [reference specification](https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/SHRINCS.md) governs counter safety and per-key usage limits. Multiple independent copies of a seed must never allocate leaves concurrently without a shared, rollback-resistant mechanism.
+The [reference specification](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363.md) governs counter safety and per-key usage limits. Multiple independent copies of a seed must never allocate leaves concurrently without a shared, rollback-resistant mechanism.
 
 ## Migration across the MWEB boundary
 
@@ -852,7 +854,7 @@ Each run rejected 132 malformed requests. Separate checks covered cancellation, 
 
 ## What a rescan cannot recover
 
-A wallet can find an unspent output even when another device has already signed a payment that spends it. The chain cannot reveal a signature that stayed on that device. We tested this case using the executable specification from [the SHRINCS draft](https://github.com/bitcoin/bips/pull/2407/commits/7bfbd444c4dd8b3899413509b4c0fec5a5c3a1de) and one fixed public regtest key.
+A wallet can find an unspent output even when another device has already signed a payment that spends it. The chain cannot reveal a signature that stayed on that device. We tested this case using the executable specification from [the SHRINCS draft](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363/impl/shrincs.py) and one fixed public regtest key.
 
 ### Two messages under one public key
 
@@ -872,6 +874,26 @@ Wallet software should handle the decision automatically. If signing history is 
 Falcon has a different recovery requirement. It needs no signing history, but the replacement wallet must reproduce the original key generator. The [Go comparison](https://github.com/BerkanYildiz/litecoin/tree/a3ff0fbbbf856105a39ccc9f4f934e7834517da9/contrib/ltc-shrincs/interop) recovered and spent all six ML-DSA hybrid outputs under the earlier backup profile. That profile and the PQDESC experiment use separate derivation rules.
 
 > The tests use disposable keys and known profiles. Persistent wallet policy, real hardware signing and recovery across independent wallet products remain open.
+
+## Why we would avoid SHRINCS as the default
+
+A wallet can sign a transaction and lose power before it broadcasts. After a restore, the coins still look unspent. The seed can recover the keys, but a rescan cannot tell the wallet which one-time keys signed messages offline.
+
+The [BIP 363 authors](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363/docs/state.md) explain why this matters. Signing two different messages with the same one-time key can enable forgery. Losing the counter is manageable if the wallet knows it has lost it. A stale copy that looks current is harder to handle.
+
+![Final payment sizes before and after restoring a wallet](figures/recovery.svg)
+
+**Figure 15.** Two nodes confirmed 21 payments on each of three fresh chains. Each payment spent one test LTC and had one 34-byte output script. The hybrids require both signatures. SHRINCS accepts either of its two paths.
+
+### Where the interruption matters
+
+The [recovery benchmark](../../contrib/ltc-shrincs/pqdesc/recovery_test.py) stopped a signer before and after committing a reservation. The first interruption left counter zero available. The second consumed it, even without a signature. With a trusted journal, the next payment used 249 vB. A signed but unbroadcast payment had the same result.
+
+Restoring an old snapshot, recovering from a backup alone or using a second copy called for stateless signing in our test. At ten litoshi per vB, the fee rose from 2,450 to 15,520 litoshi. The Falcon and ML-DSA hybrids stayed at 5,120 and 10,540 litoshi. See [all 63 measurements](figures/recovery.csv).
+
+> **Recommendation.** Keep stateful signing out of ordinary Litecoin wallets. Its size advantage depends on detecting stale state. Stateless SHRINCS preserves hash-based security assumptions but costs more space than either tested hybrid.
+
+The [test design](../../contrib/ltc-shrincs/pqdesc/README.md) uses an independent record to recognize a rollback. A deployed signer would need a way to protect that record. These tests cover software processes on one host. They measure recovery costs without estimating wallet failure rates or testing physical hardware.
 
 ## How the results varied across hosts
 

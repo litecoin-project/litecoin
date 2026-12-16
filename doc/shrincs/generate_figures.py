@@ -34,7 +34,7 @@ SCHEMES = [
     COMPACT,
     Spend('Falcon-512 padded', 666, 897, tag=1),
     Spend('ML-DSA-44', 2420, 1312, tag=1),
-    Spend('SHRINCS stateful max.', 4619, 48),
+    Spend('SHRINCS stateful max.', 4615, 48),
     RECOVERY,
 ]
 
@@ -173,7 +173,7 @@ def migration():
     fig.label(63, 465, '32-byte tagged key hash', 19, '#ffffff')
     fig.path('M322 431 H360 V265 H384 M360 431 H384', MUTED, 2)
     for y, color, name, condition, length in [
-        (201, BLUE, 'Stateful signature', 'Counter safely advanced', '548 to 4,619 bytes'),
+        (201, BLUE, 'Stateful signature', 'Counter safely advanced', '548 to 4,615 bytes'),
         (367, TEAL, 'Stateless signature', 'Counter lost or exhausted', '5,777 bytes'),
     ]:
         fig.arrow(394, y + 64)
@@ -626,6 +626,41 @@ def signer_memory():
     fig.save('signer-memory')
 
 
+def recovery_costs():
+    """Compare final spend sizes after the same interruption on three fresh chains."""
+    events = ['clean', 'before_commit', 'after_commit', 'after_sign', 'old_snapshot', 'backup_only', 'second_copy']
+    suites = ['shrincs', 'falcon512', 'mldsa44']
+    sizes = {}
+    with (OUT / 'recovery.csv').open(encoding='ascii') as stream:
+        for row in csv.DictReader(stream):
+            key = row['event'], row['suite']
+            size = int(row['size_vB'])
+            assert size == (int(row['weight_WU']) + 3) // 4
+            assert int(row['fee_litoshi']) == 10 * size
+            runs = sizes.setdefault(key, {})
+            assert row['run'] not in runs
+            runs[row['run']] = size
+    assert set(sizes) == {(event, suite) for event in events for suite in suites}
+    for runs in sizes.values():
+        assert set(runs) == {'1', '2', '3'} and len(set(runs.values())) == 1
+    fig = Figure(416, 'The cost of losing signing history',
+                 'One input and one output   /   Payment size in virtual bytes on Litecoin regtest',
+                 'SHRINCS rises from 245 to 1,552 vB after a restore. Both hybrid sizes stay constant.')
+    for x, color, label in [(44, BLUE, 'First payment'), (361, TEAL, 'After backup restore')]:
+        fig.box(x, 126, 19, 19, color)
+        fig.label(x + 28, 143, label, 21, MUTED)
+    labels = ['SHRINCS', 'Falcon-512 + Schnorr', 'ML-DSA-44 + Schnorr']
+    for i, (suite, label) in enumerate(zip(suites, labels)):
+        y = 201 + i * 75
+        fig.label(44, y + 7, label, 22, bold=True)
+        for event, dy, color in [('clean', -15, BLUE), ('backup_only', 15, TEAL)]:
+            size = sizes[event, suite]['1']
+            width = round(665 * size / 1600)
+            fig.box(318, y + dy - 11, width, 22, color, 3)
+            fig.label(330 + width, y + dy + 7, f'{size:,}', 21, color, bold=True)
+    fig.save('recovery')
+
+
 if __name__ == '__main__':
     OUT.mkdir(exist_ok=True)
     with (OUT / 'model.csv').open('w', encoding='utf-8', newline='') as stream:
@@ -646,3 +681,4 @@ if __name__ == '__main__':
     grouped_spends()
     reconstructed_falcon()
     signer_memory()
+    recovery_costs()

@@ -53,9 +53,9 @@
 <text x="1074" y="473" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,030</text>
 <text x="44" y="525" font-size="20" fill="#122d4e" text-anchor="start" font-weight="400">SHRINCS stateful max.</text>
 <rect x="292" y="507" width="32.9" height="22" rx="0" fill="#122d4e"/>
-<rect x="324.9" y="507" width="408.975" height="22" rx="0" fill="#245db7"/>
-<text x="972" y="525" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">5,050</text>
-<text x="1074" y="525" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,263</text>
+<rect x="324.9" y="507" width="408.625" height="22" rx="0" fill="#245db7"/>
+<text x="972" y="525" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">5,046</text>
+<text x="1074" y="525" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">1,262</text>
 <text x="44" y="577" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS stateless</text>
 <rect x="292" y="559" width="32.9" height="22" rx="0" fill="#122d4e"/>
 <rect x="324.9" y="559" width="510.3" height="22" rx="0" fill="#245db7"/>

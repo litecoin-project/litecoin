@@ -22,7 +22,7 @@
 <rect x="398" y="201" width="316" height="128" rx="10" fill="#f1f6fc"/>
 <text x="418" y="236" font-size="23" fill="#245db7" text-anchor="start" font-weight="700">Stateful signature</text>
 <text x="418" y="270" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Counter safely advanced</text>
-<text x="418" y="299" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">548 to 4,619 bytes</text>
+<text x="418" y="299" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">548 to 4,615 bytes</text>
 <path d="M394 431 l-13 -8 v16 Z" fill="#415a74"/>
 <rect x="398" y="367" width="316" height="128" rx="10" fill="#f1f6fc"/>
 <text x="418" y="402" font-size="23" fill="#007467" text-anchor="start" font-weight="700">Stateless signature</text>
