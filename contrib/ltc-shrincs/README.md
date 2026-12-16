@@ -46,13 +46,19 @@ sizes, including all witness data. Each output has a 34-byte script.
 ## Reproduce the signatures
 
 The optional generator needs Python 3.10 or later and the test framework's
-Python dependencies. Download the pinned [SHRINCS executable specification](https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/impl/shrincs.py)
+Python dependencies. Download the pinned [SHRINCS executable specification](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363/impl/shrincs.py)
 into a new directory outside the source tree. The generator verifies the
 file's SHA-256 digest before importing it.
 
+Use fresh regtest data on both nodes. The [BIP 363 encoding change](https://github.com/bitcoin/bips/commit/c2072ddc295d5d7cc366c207304dd8db242b40d1)
+limits the serialized leaf index to four bytes. At depths above 32, the
+earlier draft used up to eight bytes. The hash input still uses eight.
+The [native tests](../../src/test/shrincs_tests.cpp) check depths 1, 9, 32,
+33 and 255, reject obsolete padding and verify the stateless fixture.
+
 ```sh
 refdir=$(mktemp -d)
-curl -fL https://raw.githubusercontent.com/SHRINCS/shrincs-bip/dca921a87d3829b432669bca73ca5086ef8f8b5f/impl/shrincs.py -o "$refdir/shrincs.py"
+curl -fL https://raw.githubusercontent.com/SHRINCS/bips/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363/impl/shrincs.py -o "$refdir/shrincs.py"
 python3 contrib/ltc-shrincs/generate.py "$refdir/shrincs.py"
 ```
 
@@ -63,6 +69,9 @@ context. Each compact test key has a depth-one unbalanced tree and signs its
 single fixed message at counter zero. The recovery case passes no counter.
 Changing the signed transaction format requires a new seed label for the
 fixtures. This tool provides no production key storage or signing state.
+
+For crashes, stale snapshots and a second signer, see the
+[recovery benchmark](pqdesc/README.md#interrupted-signing-and-wallet-recovery).
 
 ## Try a wallet migration
 

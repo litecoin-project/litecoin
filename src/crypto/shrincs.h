@@ -14,7 +14,7 @@ inline constexpr size_t PUBLIC_KEY_SIZE{48};
 inline constexpr size_t MIN_SIGNATURE_SIZE{548};
 inline constexpr size_t MAX_SIGNATURE_SIZE{5777};
 
-/** Experimental SHRINCS v0.2.0 verification for a 32-byte message and empty context. */
+/** Draft BIP 363 verification for a 32-byte message and empty context. */
 bool Verify(Span<const unsigned char> public_key, Span<const unsigned char> signature, Span<const unsigned char> message);
 } // namespace shrincs
 

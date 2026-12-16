@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "test" / "functiona
 from feature_shrincs import CASES, FIXTURES, INPUTS, KEYS, message, signed_transactions, transactions  # noqa: E402
 
 
-# SHRINCS/shrincs-bip dca921a87d3829b432669bca73ca5086ef8f8b5f, impl/shrincs.py.
-REFERENCE_SHA256 = "37fd6d8a771bafaf73ab1baf4524ca7d17f482d6e8128be27427c14701e13020"
+# SHRINCS/bips 0e04c857ad30c1fd26f7875e1981f64cf35f0c91, bip-0363/impl/shrincs.py.
+REFERENCE_SHA256 = "c52077fb67f1df92efee6bdbacecb6b286caf2c7f777543a455d9efe2d5010f4"
 
 
 def reference(path):

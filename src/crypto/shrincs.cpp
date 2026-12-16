@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Independent implementation of the SHRINCS v0.2.0 draft (CC0-1.0 OR MIT).
-// https://github.com/SHRINCS/shrincs-bip/blob/dca921a87d3829b432669bca73ca5086ef8f8b5f/SHRINCS.md
+// Independent implementation of draft BIP 363 (CC0-1.0 OR MIT).
+// https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363.md
 
 #include <crypto/shrincs.h>
 
@@ -113,11 +113,12 @@ bool VerifyStateful(const CSHA256& seed, Bytes pk, Bytes sig, Bytes message)
 {
     const uint8_t height{sig[0]};
     const unsigned depth{STATELESS - static_cast<unsigned>(height)};
-    const unsigned width{std::min(8U, (depth + 7) / 8)};
+    // BIP 363 caps the encoded index at 32 bits. Addr still hashes eight bytes.
+    const unsigned width{std::min(4U, (depth + 7) / 8)};
     if (sig.size() != 17 + width + 2 + 16 * (WOTS_C_CHAINS + depth)) return false;
-    uint64_t index{0};
+    uint32_t index{0};
     for (unsigned char byte : sig.subspan(17, width)) index = (index << 8) | byte;
-    if (depth < 64 && index >= (uint64_t{1} << depth)) return false;
+    if (depth < 32 && index >= (uint32_t{1} << depth)) return false;
 
     const Bytes randomizer{sig.subspan(1, 16)};
     const Bytes pub_seed{pk.first(16)}, sl_root{pk.subspan(16, 16)}, sf_root{pk.last(16)};

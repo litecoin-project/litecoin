@@ -176,7 +176,9 @@ BOOST_AUTO_TEST_CASE(witness_scope)
 
 BOOST_AUTO_TEST_CASE(reference_signatures)
 {
-    for (const char* encoded : {shrincs_vectors::STATEFUL, shrincs_vectors::STATEFUL_DEPTH_9, shrincs_vectors::STATELESS}) {
+    for (const char* encoded : {shrincs_vectors::STATEFUL, shrincs_vectors::STATEFUL_DEPTH_9,
+                                shrincs_vectors::STATEFUL_DEPTH_32, shrincs_vectors::STATEFUL_DEPTH_33,
+                                shrincs_vectors::STATEFUL_DEPTH_255, shrincs_vectors::STATELESS}) {
         auto pk{ParseHex(shrincs_vectors::PUBLIC_KEY)};
         auto message{ParseHex(shrincs_vectors::MESSAGE)};
         auto signature{ParseHex(encoded)};
@@ -219,6 +221,14 @@ BOOST_AUTO_TEST_CASE(reject_malformed_encodings)
     BOOST_CHECK(!shrincs::Verify(pk, signature, message));
     signature[0] = 255; // Stateless mode requires its own fixed length.
     BOOST_CHECK(!shrincs::Verify(pk, signature, message));
+
+    // The earlier draft padded these leaf indices to five and eight bytes.
+    for (const char* encoded : {shrincs_vectors::STATEFUL_DEPTH_33, shrincs_vectors::STATEFUL_DEPTH_255}) {
+        auto legacy{ParseHex(encoded)};
+        BOOST_REQUIRE(shrincs::Verify(pk, legacy, message));
+        legacy.insert(legacy.begin() + 17, legacy[0] == 0 ? 4 : 1, 0);
+        BOOST_CHECK(!shrincs::Verify(pk, legacy, message));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
