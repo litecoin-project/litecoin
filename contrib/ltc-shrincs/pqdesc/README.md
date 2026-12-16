@@ -127,3 +127,31 @@ python3 "$tests/shrincs_recovery.py" --configfile="$PWD/test/config.ini" \
 ```
 
 The first signer reproduces the existing 548-byte compact signature on its fixed public fixture and exits without broadcasting. A scan still finds the original output. A clean process restores the key with the same tree parameters and signs a fee change using `state_ctr=None`. Both nodes must confirm the new 5,777-byte signature under the original key. No stateful index is used for a second message. The test exercises the fallback explicitly. A deployed wallet would also need to preserve that signing policy across future restores and rescans.
+
+## Interrupted signing and wallet recovery
+
+Use a fresh private chain with the [pinned BIP 363 signer](../README.md#reproduce-the-signatures) and the [SQLite wallet build](#reproducing-the-test) with liboqs. The [test](recovery_test.py) forcibly stops its own disposable node and signing processes. It takes no wallet files or keys from the user.
+
+```sh
+tests=contrib/ltc-shrincs/pqdesc
+python3 "$tests/recovery_test.py" --descriptors --configfile="$PWD/test/config.ini" \
+  --reference="$refdir/shrincs.py" --report=recovery.csv
+```
+
+Each run funds 21 separate outputs of one test LTC. Each final payment spends one of them to one 34-byte script at ten litoshi per vB. The first signed transactions in the last four rows stay outside the mempool. We change the fee, check the new payment and submit only the final version. A second node verifies the block with an empty mempool.
+
+| Interruption | SHRINCS signing choice | SHRINCS vB | Falcon + Schnorr vB | ML-DSA + Schnorr vB |
+|---|---|---:|---:|---:|
+| None | First leaf | 245 | 512 | 1,054 |
+| Exit before journal commit | First leaf, no signature issued | 245 | 512 | 1,054 |
+| Exit after commit | Skip the reserved leaf | 249 | 512 | 1,054 |
+| Exit after signing | Next leaf in the intact journal | 249 | 512 | 1,054 |
+| Stale snapshot | Stateless | 1,552 | 512 | 1,054 |
+| Initial backup only | Stateless | 1,552 | 512 | 1,054 |
+| Second wallet copy | Stateless | 1,552 | 512 | 1,054 |
+
+**SHRINCS.** A child process uses an unbalanced depth-two tree and a disposable SQLite journal. The test controller knows which reservations committed. Restoring an old file returns the counter to zero. Checking it against the controller's record blocks a second reservation of that leaf. The test deliberately selects stateless signing for restored or secondary signers. A seed with the wrong tree shape fails the public key check. A real wallet needs an independent way to trust its state or must avoid compact signing. SQLite alone cannot detect rollback. See the [authors' guidance](https://github.com/SHRINCS/bips/blob/0e04c857ad30c1fd26f7875e1981f64cf35f0c91/bip-0363/docs/state.md).
+
+**Hybrids.** Core signs with its encrypted descriptor wallet. Both pre-sign cases use unsigned previews because these schemes have no counter to commit. A single abrupt node exit interrupts both suites. For recovery we load a copy made before signing, restore a backup from before address creation and rescan, and load a second copy on the peer. The wallets still need the passphrase and correct derivation rules.
+
+The [recorded runs](../../../doc/shrincs/figures/recovery.csv) add a run number to each report. The size and fee columns are comparable. The timing column covers different software paths. It includes a preview and approval RPC for Core or transaction construction, Python signing and reference verification for SHRINCS. It excludes key recovery, journal operations, restart, rescan and block confirmation. Two runs overlapped on one Windows x64 host. Use these timings for diagnostics only. This experiment measures neither physical power loss nor the probability of a wallet failure.
