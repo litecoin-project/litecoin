@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <limits>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -35,7 +36,6 @@
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/sequenced_index.hpp>
 #include <boost/multi_index_container.hpp>
-#include <caches/Cache.h>
 
 class CBlockIndex;
 class CChain;
@@ -48,6 +48,8 @@ static const uint32_t MEMPOOL_HEIGHT = 0x7FFFFFFF;
 
 /** Default size of CMemPool's recentTxsByKernel cache */
 static const unsigned int DEFAULT_MEMPOOL_MWEB_CACHE_SIZE = 1000;
+/** Most memory, in bytes, that the transactions in CTxMemPool's recentTxsByKernel cache may use */
+static const size_t MAX_MEMPOOL_MWEB_CACHE_BYTES = 20 * 1000 * 1000;
 
 struct LockPoints {
     // Will be set to the blockchain height and median time past
@@ -401,6 +403,63 @@ enum class MemPoolRemovalReason {
 };
 
 /**
+ * MWEB transactions that were recently removed from the mempool for a block or
+ * a reorg, by kernel ID.
+ *
+ * A block only carries the aggregate of its MWEB transactions, so the mempool
+ * keeps the transactions it removes for a block here, to be able to return
+ * them when that block is disconnected.
+ *
+ * The oldest kernels are dropped when there are more than max_kernels of them,
+ * or when the cached transactions use more than max_bytes of memory. A
+ * transaction is counted once, however many of its kernels are cached. One
+ * that is larger than max_bytes on its own is not kept.
+ */
+class RecentMWEBTxCache
+{
+public:
+    RecentMWEBTxCache(size_t max_kernels, size_t max_bytes)
+        : m_max_kernels(max_kernels), m_max_bytes(max_bytes) {}
+
+    /** Cache tx under kernel_id, or replace the transaction cached under it. */
+    void Put(const mw::Hash& kernel_id, const CTransactionRef& tx);
+    bool Cached(const mw::Hash& kernel_id) const { return m_index.count(kernel_id) > 0; }
+    /** The transaction cached under kernel_id, or nullptr. */
+    CTransactionRef Get(const mw::Hash& kernel_id) const;
+    /** Drop the oldest kernel. Returns false if there was none. */
+    bool EvictOldest();
+    void Clear();
+
+    /** Number of kernels cached. */
+    size_t Size() const { return m_queue.size(); }
+    /** Memory used by the cached transactions and by the cache itself. */
+    size_t DynamicMemoryUsage() const;
+
+private:
+    struct Entry {
+        mw::Hash kernel_id;
+        CTransactionRef tx;
+    };
+    struct TxUsage {
+        //! Number of entries in m_queue that hold the transaction.
+        size_t kernels;
+        size_t bytes;
+    };
+
+    void Release(const CTransactionRef& tx);
+
+    const size_t m_max_kernels;
+    const size_t m_max_bytes;
+
+    //! Oldest first.
+    std::list<Entry> m_queue;
+    std::map<mw::Hash, std::list<Entry>::iterator> m_index;
+    std::map<const CTransaction*, TxUsage> m_tx_usage;
+    //! Sum of TxUsage::bytes.
+    size_t m_tx_bytes{0};
+};
+
+/**
  * CTxMemPool stores valid-according-to-the-current-best-chain transactions
  * that may be included in the next block.
  *
@@ -623,9 +682,11 @@ public:
     std::map<mw::Hash, const CTransaction*> mapTxKernels_MWEB GUARDED_BY(cs);
 
     /**
-     * FIFO cache of txs recently removed from the mempool keyed by kernel ID.
+     * Txs recently removed from the mempool for a block or a reorg, keyed by
+     * kernel ID. Its memory counts towards DynamicMemoryUsage(), and
+     * TrimToSize() takes it back before it evicts an unconfirmed transaction.
      */
-    FIFOCache<mw::Hash, CTransactionRef> recentTxsByKernel GUARDED_BY(cs){DEFAULT_MEMPOOL_MWEB_CACHE_SIZE};
+    RecentMWEBTxCache recentTxsByKernel GUARDED_BY(cs){DEFAULT_MEMPOOL_MWEB_CACHE_SIZE, MAX_MEMPOOL_MWEB_CACHE_BYTES};
 
     std::map<uint256, CAmount> mapDeltas GUARDED_BY(cs);
 
