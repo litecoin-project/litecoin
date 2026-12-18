@@ -1,0 +1,5 @@
+inputs,destination_suite,psbt_version,unsigned_bytes,signed_bytes,vsize,fee_litoshis
+2,2,0,2616,5864,1513,15130
+2,2,2,2653,5901,1513,15130
+1,1,0,1132,1879,512,5120
+1,1,2,1161,1908,512,5120

@@ -2,7 +2,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include <config/bitcoin-config.h>
+#endif
+
 #include <psbt.h>
+
+#ifdef ENABLE_REGTEST_PQ
+#include <chainparams.h>
+#include <hash.h>
+#include <script/regtest_pq.h>
+#endif
 
 #include <logging.h>
 #include <mw/crypto/Hasher.h>
@@ -586,6 +596,15 @@ static bool VerifyMWEBPSBTInputSignature(const PSBTInput& input)
     return Schnorr::Verify(*input.mweb_sig, public_key, msg_hash);
 }
 
+#ifdef ENABLE_REGTEST_PQ
+/** Restrict the experimental PSBT fields to enabled native v4 regtest outputs. */
+static bool IsRegtestPQOutput(const CScript& script)
+{
+    return script.size() == 2 + REGTEST_PQ_PROGRAM_SIZE && script[0] == OP_4 &&
+           script[1] == REGTEST_PQ_PROGRAM_SIZE && Params().GetConsensus().regtest_pq;
+}
+#endif
+
 bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned int input_index, const PrecomputedTransactionData* txdata)
 {
     assert(psbt.inputs.size() >= input_index);
@@ -600,11 +619,15 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
         return false;
     }
 
+    unsigned int flags{STANDARD_SCRIPT_VERIFY_FLAGS};
+#ifdef ENABLE_REGTEST_PQ
+    if (IsRegtestPQOutput(utxo.scriptPubKey)) flags |= SCRIPT_VERIFY_REGTEST_PQ;
+#endif
     const CMutableTransaction tx = psbt.GetUnsignedTx();
     if (txdata) {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
     } else {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
     }
 }
 
@@ -688,6 +711,70 @@ PrecomputedTransactionData PrecomputePSBTData(const PartiallySignedTransaction& 
     return txdata;
 }
 
+#ifdef ENABLE_REGTEST_PQ
+/** Assemble a regtest PQ witness and verify its complete Litecoin v4 spend. */
+static bool FinalizeRegtestPQInput(PartiallySignedTransaction& psbt, unsigned int index, const PrecomputedTransactionData& txdata)
+{
+    PSBTInput& input = psbt.inputs.at(index);
+    if (PSBTInputSigned(input) || psbt.ContainsMWEBComponents() || input.sighash_type.value_or(SIGHASH_DEFAULT) != SIGHASH_DEFAULT) return false;
+
+    // The ML-DSA fields follow draft PQDESC; the other suite IDs are regtest extensions.
+    auto pk = input.unknown.end();
+    auto sig = input.unknown.end();
+    uint8_t suite{0};
+    for (const auto& scheme : regtest_pq::V4_FORMATS) {
+        const auto candidate_pk = input.unknown.find({0x21, scheme.id});
+        const auto candidate_sig = input.unknown.find({0x22, scheme.id});
+        if (candidate_pk == input.unknown.end() && candidate_sig == input.unknown.end()) continue;
+        if (suite || candidate_pk == input.unknown.end() || candidate_sig == input.unknown.end() ||
+            candidate_pk->second.size() != scheme.key_size || candidate_sig->second.size() != scheme.sig_size) return false;
+        suite = scheme.id;
+        pk = candidate_pk;
+        sig = candidate_sig;
+    }
+    const auto leaf = input.unknown.find({0x23});
+    if (!suite || leaf == input.unknown.end() || leaf->second.size() != 32) return false;
+    const uint256 digest{Hash(pk->second)};
+    if (!std::equal(digest.begin(), digest.end(), leaf->second.begin(), leaf->second.end())) return false;
+
+    // The Schnorr companion is Litecoin-specific and uses the BIP174 proprietary namespace.
+    const std::vector<unsigned char> identifier{'l', 't', 'c', '-', 'p', 'q'};
+    auto xonly = input.m_proprietary.end();
+    auto cosig = input.m_proprietary.end();
+    for (auto it = input.m_proprietary.begin(); it != input.m_proprietary.end(); ++it) {
+        if (it->identifier != identifier) continue;
+        if (it->key.size() != identifier.size() + 3) return false;
+        if (it->subtype == 1) xonly = it;
+        else if (it->subtype == 2) cosig = it;
+        else return false;
+    }
+    const bool hybrid{xonly != input.m_proprietary.end()};
+    if (hybrid != (cosig != input.m_proprietary.end())) return false;
+    if (hybrid && (xonly->value.size() != 32 || cosig->value.size() != 64)) return false;
+
+    auto& stack = input.final_script_witness.stack;
+    stack.push_back(sig->second);
+    stack.push_back(pk->second);
+    stack.back().insert(stack.back().begin(), suite | (hybrid ? regtest_pq::HYBRID : 0));
+    if (hybrid) {
+        stack.push_back(cosig->value);
+        stack.push_back(xonly->value);
+    }
+    if (!PSBTInputSignedAndVerified(psbt, index, &txdata)) {
+        stack.clear();
+        return false;
+    }
+    input.unknown.erase(pk);
+    input.unknown.erase(sig);
+    input.unknown.erase(leaf);
+    if (hybrid) {
+        input.m_proprietary.erase(xonly);
+        input.m_proprietary.erase(cosig);
+    }
+    return true;
+}
+#endif
+
 bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index, const PrecomputedTransactionData* txdata, int sighash,  SignatureData* out_sigdata, bool finalize)
 {
     PSBTInput& input = psbt.inputs.at(index);
@@ -725,6 +812,12 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
     } else {
         return false;
     }
+
+#ifdef ENABLE_REGTEST_PQ
+    if (IsRegtestPQOutput(utxo.scriptPubKey)) {
+        return finalize && txdata && FinalizeRegtestPQInput(psbt, index, *txdata);
+    }
+#endif
 
     sigdata.witness = false;
     bool sig_complete;

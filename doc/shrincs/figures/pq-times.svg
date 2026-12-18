@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="723" viewBox="0 0 1120 723" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Verification time across nine cases</title>
+<desc id="description">SQIsign takes several milliseconds. The other measured verifiers take less than one millisecond.</desc>
+<rect x="0" y="0" width="1120" height="723" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Verification time across nine cases</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">One thread  /  The dot marks the median of 21 batch means. The line spans the full range.</text>
+<text x="44" y="151" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Signing mode</text>
+<text x="310" y="151" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Time per check in microseconds, log scale</text>
+<text x="1074" y="151" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Median (µs)</text>
+<path d="M310.0 174 V634" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="310.0" y="666" font-size="20" fill="#415a74" text-anchor="middle" font-weight="400">10</text>
+<path d="M485.0 174 V634" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="485.0" y="666" font-size="20" fill="#415a74" text-anchor="middle" font-weight="400">100</text>
+<path d="M660.0 174 V634" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="660.0" y="666" font-size="20" fill="#415a74" text-anchor="middle" font-weight="400">1,000</text>
+<path d="M835.0 174 V634" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="835.0" y="666" font-size="20" fill="#415a74" text-anchor="middle" font-weight="400">10,000</text>
+<text x="44" y="205" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I</text>
+<path d="M801.58 198 H809.24 M801.58 190 v16 M809.24 190 v16" stroke="#245db7" stroke-width="3" fill="none"/>
+<circle cx="805.28" cy="198" r="8" fill="#245db7" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="205" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">6,763.200</text>
+<text x="44" y="256" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I + Schnorr</text>
+<path d="M800.13 249 H810.2 M800.13 241 v16 M810.2 241 v16" stroke="#007467" stroke-width="3" fill="none"/>
+<circle cx="802.49" cy="249" r="8" fill="#007467" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="256" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">6,520.000</text>
+<text x="44" y="307" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS depth 1</text>
+<path d="M438.74 300 H465.95 M438.74 292 v16 M465.95 292 v16" stroke="#415a74" stroke-width="3" fill="none"/>
+<circle cx="440.7" cy="300" r="8" fill="#415a74" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="307" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">55.832</text>
+<text x="44" y="358" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS depth 9</text>
+<path d="M443.89 351 H448.67 M443.89 343 v16 M448.67 343 v16" stroke="#415a74" stroke-width="3" fill="none"/>
+<circle cx="445.69" cy="351" r="8" fill="#415a74" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="358" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">59.619</text>
+<text x="44" y="409" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512</text>
+<path d="M416.86 402 H426.48 M416.86 394 v16 M426.48 394 v16" stroke="#245db7" stroke-width="3" fill="none"/>
+<circle cx="418.58" cy="402" r="8" fill="#245db7" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="409" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">41.731</text>
+<text x="44" y="460" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512 + Schnorr</text>
+<path d="M467.11 453 H485.33 M467.11 445 v16 M485.33 445 v16" stroke="#007467" stroke-width="3" fill="none"/>
+<circle cx="470.53" cy="453" r="8" fill="#007467" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="460" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">82.668</text>
+<text x="44" y="511" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44</text>
+<path d="M467.34 504 H474.5 M467.34 496 v16 M474.5 496 v16" stroke="#245db7" stroke-width="3" fill="none"/>
+<circle cx="469.89" cy="504" r="8" fill="#245db7" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="511" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">81.971</text>
+<text x="44" y="562" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44 + Schnorr</text>
+<path d="M497.16 555 H508.56 M497.16 547 v16 M508.56 547 v16" stroke="#007467" stroke-width="3" fill="none"/>
+<circle cx="499.92" cy="555" r="8" fill="#007467" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="562" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">121.693</text>
+<text x="44" y="613" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS stateless</text>
+<path d="M578.21 606 H595.15 M578.21 598 v16 M595.15 598 v16" stroke="#415a74" stroke-width="3" fill="none"/>
+<circle cx="580.63" cy="606" r="8" fill="#415a74" stroke="white" stroke-width="1.5"/>
+<text x="1074" y="613" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">351.936</text>
+<text x="44" y="702" font-size="18" fill="#122d4e" text-anchor="start" font-weight="400">Each major step represents a tenfold increase in time. Measurements exclude script and transaction hashing.</text>
+</svg>

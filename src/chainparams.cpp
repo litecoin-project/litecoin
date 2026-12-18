@@ -10,6 +10,7 @@
 #include <deploymentinfo.h>
 #include <hash.h> // for signet block challenge hash
 #include <script/interpreter.h>
+#include <script/regtest_pq.h>
 #include <util/string.h>
 #include <util/system.h>
 
@@ -406,6 +407,8 @@ class CRegTestParams : public CChainParams {
 public:
     explicit CRegTestParams(const ArgsManager& args) {
         strNetworkID =  CBaseChainParams::REGTEST;
+        consensus.regtest_pq = args.GetBoolArg("-regtestpq", false);
+        consensus.regtest_shrincs = args.GetBoolArg("-regtestshrincs", false);
         consensus.signet_blocks = false;
         consensus.signet_challenge.clear();
         consensus.nSubsidyHalvingInterval = 150;
@@ -588,6 +591,13 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const std::string& chain)
 {
+    if (args.GetBoolArg("-regtestpq", false)) {
+        if (chain != CBaseChainParams::REGTEST) throw std::runtime_error("-regtestpq requires -regtest");
+        regtest_pq::Initialize();
+    }
+    if (chain != CBaseChainParams::REGTEST && args.GetBoolArg("-regtestshrincs", false)) {
+        throw std::runtime_error("-regtestshrincs requires -regtest");
+    }
     if (chain == CBaseChainParams::MAIN) {
         return std::unique_ptr<CChainParams>(new CMainParams());
     } else if (chain == CBaseChainParams::TESTNET) {

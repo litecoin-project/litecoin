@@ -114,6 +114,8 @@ BASE_SCRIPTS = [
     'mempool_updatefromblock.py',
     'wallet_dump.py --legacy-wallet',
     'feature_taproot.py',
+    'feature_pq.py',
+    'feature_shrincs.py',
     'rpc_signer.py',
     'wallet_signer.py --descriptors',
     # vv Tests less than 60s vv

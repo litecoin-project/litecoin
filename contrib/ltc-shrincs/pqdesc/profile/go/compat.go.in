@@ -1,0 +1,91 @@
+// Copyright (c) 2026 The Litecoin Core developers
+// Gaussian thresholds from the Falcon Project (c) 2017-2019, MIT license.
+// See the accompanying COPYING. This file is added only to a temporary test build.
+
+package fndsa
+
+import "math/bits"
+
+// The submission sampler uses two independent degree-1024 draws per coefficient.
+var falconThresholds = [...]uint64{
+	1283868770400643928, 6416574995475331444, 4078260278032692663,
+	2353523259288686585, 1227179971273316331, 575931623374121527,
+	242543240509105209, 91437049221049666, 30799446349977173,
+	9255276791179340, 2478152334826140, 590642893610164,
+	125206034929641, 23590435911403, 3948334035941,
+	586753615614, 77391054539, 9056793210,
+	940121950, 86539696, 7062824,
+	510971, 32764, 1862, 94, 4, 0,
+}
+
+func falconDraw(r *shake256prng) int {
+	const low = (1 << 63) - 1
+	a, b := r.next_u64(), r.next_u64()&low
+	_, zero := bits.Sub64(a&low, falconThresholds[0], 0)
+	magnitude := uint64(1)
+	for _, cut := range falconThresholds[1:] {
+		_, below := bits.Sub64(b, cut, 0)
+		magnitude += below
+	}
+	sign := int(a >> 63)
+	return int(magnitude*(1-zero)) * (1 - 2*sign)
+}
+
+// Resample only the final coefficient when the sum is even.
+func falconPoly(r *shake256prng, f []int8) {
+	parity := 0
+	for i := range f {
+		for {
+			x := falconDraw(r) + falconDraw(r)
+			if i == len(f)-1 && parity == (x&1) {
+				continue
+			}
+			f[i] = int8(x)
+			parity ^= x & 1
+			break
+		}
+	}
+}
+
+// FalconWidth keeps the stock sampler and solver but consumes the entire input.
+func FalconWidth(seed [48]byte) []byte {
+	const n = 512
+	var f, g, F, G [n]int8
+	var mq [2 * n]uint16
+	keygen_inner(9, seed[:], f[:], g[:], F[:], G[:], make([]uint32, 6*n), make([]fxr, 5*n/2), mq[:])
+	_, pk := encode_keypair(9, f[:], g[:], F[:], G[:], mq[:])
+	return pk
+}
+
+// FalconProfile compares the native solver with the submission reduction schedule.
+func FalconProfile(seed [48]byte, compatibility bool) ([]byte, []byte) {
+	const logn, n = 9, 512
+	var f, g, F, G [n]int8
+	var tmp [6 * n]uint32
+	var fx [5 * n / 2]fxr
+	var mq [2 * n]uint16
+	solve := solve_NTRU
+	if compatibility {
+		solve = legacy_solve_NTRU
+	}
+	r := newSHAKE256prng(seed[:])
+	for {
+		falconPoly(r, f[:])
+		falconPoly(r, g[:])
+		norm := 0
+		for i := range f {
+			x, y := int(f[i]), int(g[i])
+			if x <= -32 || x >= 32 || y <= -32 || y >= 32 {
+				norm = 16823
+				break
+			}
+			norm += x*x + y*y
+		}
+		if norm >= 16823 || !mqpoly_is_invertible(logn, f[:], mq[:]) ||
+			!check_ortho_norm(logn, f[:], g[:], fx[:]) ||
+			!solve(logn, f[:], g[:], F[:], G[:], tmp[:], fx[:]) {
+			continue
+		}
+		return encode_keypair(logn, f[:], g[:], F[:], G[:], mq[:])
+	}
+}

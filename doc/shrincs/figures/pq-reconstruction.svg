@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="490" viewBox="0 0 1120 490" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Falcon public-key reconstruction has a node cost</title>
+<desc id="description">The compact proof saves 14 to 16 percent of transaction bytes. Median block connection rises from 8.52 to 13.65 milliseconds with one verifier thread.</desc>
+<rect x="0" y="0" width="1120" height="490" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Falcon public-key reconstruction has a node cost</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Six independent-key transaction shapes  /  48 paired blocks per thread setting</text>
+<text x="42" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Independent inputs</text>
+<text x="360" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Full key</text>
+<text x="700" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Recovered key</text>
+<text x="42" y="195" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">1</text>
+<rect x="357" y="178" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="178" width="6.95747" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="178" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="178" width="5.99266" height="18" rx="0" fill="#007467"/>
+<text x="642" y="195" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">512</text>
+<text x="1074" y="195" font-size="19" fill="#007467" text-anchor="end" font-weight="700">441</text>
+<text x="42" y="236" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">2</text>
+<rect x="357" y="219" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="219" width="13.1811" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="219" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="219" width="11.2515" height="18" rx="0" fill="#007467"/>
+<text x="642" y="236" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">970</text>
+<text x="1074" y="236" font-size="19" fill="#007467" text-anchor="end" font-weight="700">828</text>
+<text x="42" y="277" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">4</text>
+<rect x="357" y="260" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="260" width="25.6421" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="260" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="260" width="21.7964" height="18" rx="0" fill="#007467"/>
+<text x="642" y="277" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">1,887</text>
+<text x="1074" y="277" font-size="19" fill="#007467" text-anchor="end" font-weight="700">1,604</text>
+<text x="42" y="318" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">8</text>
+<rect x="357" y="301" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="301" width="50.5503" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="301" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="301" width="43.8103" height="18" rx="0" fill="#007467"/>
+<text x="642" y="318" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">3,720</text>
+<text x="1074" y="318" font-size="19" fill="#007467" text-anchor="end" font-weight="700">3,224</text>
+<text x="42" y="359" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">16</text>
+<rect x="357" y="342" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="342" width="100.367" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="342" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="342" width="84.9844" height="18" rx="0" fill="#007467"/>
+<text x="642" y="359" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">7,386</text>
+<text x="1074" y="359" font-size="19" fill="#007467" text-anchor="end" font-weight="700">6,254</text>
+<text x="42" y="400" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">32</text>
+<rect x="357" y="383" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="357" y="383" width="200" height="18" rx="0" fill="#245db7"/>
+<rect x="697" y="383" width="200" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="697" y="383" width="171.192" height="18" rx="0" fill="#007467"/>
+<text x="642" y="400" font-size="19" fill="#245db7" text-anchor="end" font-weight="700">14,718</text>
+<text x="1074" y="400" font-size="19" fill="#007467" text-anchor="end" font-weight="700">12,598</text>
+<text x="42" y="447" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Block connection medians</text>
+<text x="360" y="447" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">1 thread: 8.52 to 13.65 ms</text>
+<text x="700" y="447" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">4 threads: 3.50 to 5.01 ms</text>
+</svg>

@@ -525,6 +525,10 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/coinselection.cpp \
   $(BITCOIN_CORE_H)
 
+if ENABLE_REGTEST_PQ
+libbitcoin_wallet_a_SOURCES += wallet/regtestpq.cpp wallet/regtestpq.h wallet/rpc/regtestpq.cpp
+endif
+
 if USE_SQLITE
 libbitcoin_wallet_a_SOURCES += wallet/sqlite.cpp
 endif
@@ -579,6 +583,8 @@ crypto_libbitcoin_crypto_base_la_SOURCES = \
   crypto/sha3.h \
   crypto/sha512.cpp \
   crypto/sha512.h \
+  crypto/shrincs.cpp \
+  crypto/shrincs.h \
   crypto/siphash.cpp \
   crypto/siphash.h \
   libmw/src/crypto/Hasher.cpp
@@ -647,6 +653,9 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
   script/bitcoinconsensus.cpp \
   script/interpreter.cpp \
   script/interpreter.h \
+  script/regtest_falcon.h \
+  script/regtest_pq.cpp \
+  script/regtest_pq.h \
   script/script.cpp \
   script/script.h \
   script/script_error.cpp \

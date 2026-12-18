@@ -17,6 +17,10 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#ifdef ENABLE_REGTEST_PQ
+#include <chainparams.h>
+#include <qt/regtestpqdialog.h>
+#endif
 
 #include <interfaces/node.h>
 #include <node/interface_ui.h>
@@ -40,6 +44,14 @@ WalletView::WalletView(WalletModel* wallet_model, const PlatformStyle* _platform
     // Create tabs
     overviewPage = new OverviewPage(platformStyle);
     overviewPage->setWalletModel(walletModel);
+#ifdef ENABLE_REGTEST_PQ
+    if (Params().GetConsensus().regtest_pq) {
+        auto* hybrid = new QPushButton(tr("Regtest hybrid wallet…"), overviewPage);
+        hybrid->setObjectName("openRegtestPQ");
+        overviewPage->layout()->addWidget(hybrid);
+        connect(hybrid, &QPushButton::clicked, this, [this] { ShowRegtestPQDialog(walletModel, this); });
+    }
+#endif
 
     transactionsPage = new QWidget(this);
     QVBoxLayout *vbox = new QVBoxLayout();

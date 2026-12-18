@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="416" viewBox="0 0 1120 416" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">The cost of losing signing history</title>
+<desc id="description">SHRINCS rises from 245 to 1,552 vB after a restore. Both hybrid sizes stay constant.</desc>
+<rect x="0" y="0" width="1120" height="416" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">The cost of losing signing history</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">One input and one output   /   Payment size in virtual bytes on Litecoin regtest</text>
+<rect x="44" y="126" width="19" height="19" rx="0" fill="#245db7"/>
+<text x="72" y="143" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">First payment</text>
+<rect x="361" y="126" width="19" height="19" rx="0" fill="#007467"/>
+<text x="389" y="143" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">After backup restore</text>
+<text x="44" y="208" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">SHRINCS</text>
+<rect x="318" y="175" width="102" height="22" rx="3" fill="#245db7"/>
+<text x="432" y="193" font-size="21" fill="#245db7" text-anchor="start" font-weight="700">245</text>
+<rect x="318" y="205" width="645" height="22" rx="3" fill="#007467"/>
+<text x="975" y="223" font-size="21" fill="#007467" text-anchor="start" font-weight="700">1,552</text>
+<text x="44" y="283" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512 + Schnorr</text>
+<rect x="318" y="250" width="213" height="22" rx="3" fill="#245db7"/>
+<text x="543" y="268" font-size="21" fill="#245db7" text-anchor="start" font-weight="700">512</text>
+<rect x="318" y="280" width="213" height="22" rx="3" fill="#007467"/>
+<text x="543" y="298" font-size="21" fill="#007467" text-anchor="start" font-weight="700">512</text>
+<text x="44" y="358" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44 + Schnorr</text>
+<rect x="318" y="325" width="438" height="22" rx="3" fill="#245db7"/>
+<text x="768" y="343" font-size="21" fill="#245db7" text-anchor="start" font-weight="700">1,054</text>
+<rect x="318" y="355" width="438" height="22" rx="3" fill="#007467"/>
+<text x="768" y="373" font-size="21" fill="#007467" text-anchor="start" font-weight="700">1,054</text>
+</svg>

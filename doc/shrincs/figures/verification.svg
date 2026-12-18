@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="526" viewBox="0 0 1120 526" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Time to verify one SHRINCS signature</title>
+<desc id="description">The bars show the median of 21 batch means. Whiskers cover the full range of batch means.</desc>
+<rect x="0" y="0" width="1120" height="526" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Time to verify one SHRINCS signature</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Measured  /  Intel Xeon E3-1245 v5  ·  MSVC x64  ·  standard SHA-256  ·  one thread</text>
+<text x="44" y="158" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Signature</text>
+<text x="252" y="158" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Microseconds per verification</text>
+<text x="850" y="158" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Median (µs)</text>
+<text x="1074" y="158" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Min to max (µs)</text>
+<path d="M252 180 V394" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="252" y="421" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">0</text>
+<path d="M372 180 V394" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="372" y="421" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">200</text>
+<path d="M492 180 V394" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="492" y="421" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">400</text>
+<path d="M612 180 V394" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="612" y="421" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">600</text>
+<path d="M732 180 V394" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="732" y="421" font-size="18" fill="#415a74" text-anchor="middle" font-weight="400">800</text>
+<text x="44" y="221" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Stateful · 548 B</text>
+<rect x="252" y="203" width="65.1222" height="22" rx="0" fill="#245db7"/>
+<path d="M316.23 214 H327.05 M316.23 198 v32 M327.05 198 v32" stroke="#122d4e" stroke-width="2.5" fill="none"/>
+<text x="850" y="221" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">108.537</text>
+<text x="1074" y="221" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">107.047 – 125.091</text>
+<text x="44" y="294" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Stateful · 677 B</text>
+<rect x="252" y="276" width="67.5492" height="22" rx="0" fill="#245db7"/>
+<path d="M318.23 287 H333.06 M318.23 271 v32 M333.06 271 v32" stroke="#122d4e" stroke-width="2.5" fill="none"/>
+<text x="850" y="294" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">112.582</text>
+<text x="1074" y="294" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">110.387 – 135.106</text>
+<text x="44" y="367" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Stateless · 5,777 B</text>
+<rect x="252" y="349" width="406.057" height="22" rx="0" fill="#245db7"/>
+<path d="M651.88 360 H686.36 M651.88 344 v32 M686.36 344 v32" stroke="#122d4e" stroke-width="2.5" fill="none"/>
+<text x="850" y="367" font-size="21" fill="#122d4e" text-anchor="end" font-weight="700">676.762</text>
+<text x="1074" y="367" font-size="20" fill="#415a74" text-anchor="end" font-weight="400">666.474 – 723.939</text>
+<text x="44" y="465" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Each fixed, valid signature had 100 warmup checks, then 21 batches of 250 verifications.</text>
+<text x="44" y="496" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">Bars show the median of the batch means. Whiskers show their full range.</text>
+</svg>

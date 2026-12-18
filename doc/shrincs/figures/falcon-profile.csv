@@ -1,0 +1,4 @@
+set,backups,paths,stock_go,width_only,sampler,before_rounding_fix,go,bouncy_castle,liboqs,confirmed,size_vB
+development,64,4096,0,0,3838,4096,4096,4096,4096,12288,512
+validation,64,4096,0,0,3835,4093,4096,4096,4096,12288,512
+both,128,8192,0,0,7673,8189,8192,8192,8192,24576,512
