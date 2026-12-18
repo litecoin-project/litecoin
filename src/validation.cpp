@@ -381,6 +381,57 @@ static bool CheckMWEBInputsForMempoolReorg(const CTransaction& tx, const CTxMemP
     return true;
 }
 
+/**
+ * CTxMemPool::UpdateTransactionsFromBlock() relies on every in-mempool ancestor
+ * of a resurrected transaction having been resurrected with it. An outpoint
+ * commits to its parent's txid, so canonical transactions taken from a block
+ * always satisfy that. MWEB transactions need not:
+ *
+ * - An output ID does not commit to the transaction that creates the output. A
+ *   transaction that stayed in the mempool can re-create an output that a
+ *   disconnected block spent. It would become the parent of the resurrected
+ *   spender, although that spender takes the output from the chain.
+ * - A kernel commits to neither inputs nor outputs. The transaction cached for
+ *   a disconnected kernel can be a variant that the block never contained and
+ *   that spends an output of an unconfirmed transaction.
+ *
+ * The ancestor and descendant totals then come out too low, or two transactions
+ * become each other's parent, and a later removal fails an assertion.
+ *
+ * Make the mempool parents of tx fit that assumption before tx is resurrected.
+ * A parent that re-creates an output which is unspent on chain cannot be mined
+ * while that output exists, so it is removed with its descendants and tx spends
+ * the chain's output. Any other parent that was not resurrected is one that tx
+ * can only be mined after; it stays, and tx must not be resurrected.
+ *
+ * @param[in] resurrected  The transactions resurrected so far in this reorg.
+ * @return whether tx may be resurrected.
+ */
+static bool ResolveMempoolParentsForReorg(const CTransaction& tx, CTxMemPool& pool, const CCoinsViewCache& coins_tip, const std::set<uint256>& resurrected) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, pool.cs)
+{
+    AssertLockHeld(::cs_main);
+    AssertLockHeld(pool.cs);
+
+    bool resurrect{true};
+    for (const AnyInput& input : tx.GetInputs()) {
+        const std::optional<CTxMemPool::txiter> parent = pool.GetIter(input.GetID());
+        if (!parent || resurrected.count((*parent)->GetTx().GetHash()) != 0) continue;
+
+        // Removing the parent invalidates the iterator; keep the transaction alive.
+        const CTransactionRef parent_tx = (*parent)->GetSharedTx();
+        if (input.IsMWEB() && coins_tip.HaveCoin(input.GetID())) {
+            LogPrint(BCLog::MEMPOOL, "%s: removing %s, which re-creates MWEB output %s that is unspent on chain again\n",
+                __func__, parent_tx->GetHash().ToString(), input.ToMWEB().ToHex());
+            pool.removeRecursive(*parent_tx, MemPoolRemovalReason::REORG);
+        } else {
+            LogPrint(BCLog::MEMPOOL, "%s: not restoring %s, which spends mempool transaction %s that was not restored with it\n",
+                __func__, tx.GetHash().ToString(), parent_tx->GetHash().ToString());
+            resurrect = false;
+        }
+    }
+    return resurrect;
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -390,12 +441,14 @@ void Chainstate::MaybeUpdateMempoolForReorg(
     AssertLockHeld(cs_main);
     AssertLockHeld(m_mempool->cs);
     std::vector<uint256> vHashUpdate;
+    std::set<uint256> resurrected;
     // Reverse insertion order preserves block order for canonical transactions,
     // but cached MWEB transactions (including full hybrids) need their parents
     // restored first, regardless of kernel order.
     for (const auto& tx : GetDisconnectedTransactionsInDependencyOrder(disconnectpool)) {
         // ignore validation errors in resurrected transactions
         if (!fAddToMempool || tx->IsCoinBase() || tx->IsHogEx() ||
+            !ResolveMempoolParentsForReorg(*tx, *m_mempool, CoinsTip(), resurrected) ||
             AcceptToMemoryPool(*this, tx, GetTime(),
                 /*bypass_limits=*/true, /*test_accept=*/false).m_result_type !=
                     MempoolAcceptResult::ResultType::VALID) {
@@ -404,6 +457,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
             m_mempool->removeRecursive(*tx, MemPoolRemovalReason::REORG);
         } else if (m_mempool->exists(GenTxid::Txid(tx->GetHash()))) {
             vHashUpdate.push_back(tx->GetHash());
+            resurrected.insert(tx->GetHash());
         }
     }
     disconnectpool.queuedTx.clear();

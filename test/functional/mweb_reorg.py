@@ -8,6 +8,7 @@ Test re-org scenarios with a mempool that contains transactions
 that create or spend (directly or indirectly) MWEB outputs.
 """
 
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, from_hex
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal
 
@@ -28,6 +29,7 @@ class MWEBReorgTest(LitecoinTestFramework):
     def run_test(self):
         self.basic_reorg_test()
         self.multiple_blocks_reorg_test()
+        self.recreated_output_reorg_test()
 
     def basic_reorg_test(self):
         self.log.info("Create all pre-MWEB blocks")
@@ -76,6 +78,76 @@ class MWEBReorgTest(LitecoinTestFramework):
         # reconnect the nodes and have node0 mine 1 block, forcing a reorg on node1
         self.connect_nodes(0, 1)
         self.generate(node0, 1, sync_fun=self.sync_all)
+
+    # ANT-2026-IRBUQE79: an MWEB output ID does not commit to the transaction
+    # that creates it, so a mempool transaction can re-create an output that a
+    # mined transaction spent. A reorg that disconnects the spend used to
+    # restore it as a child of the copy with miscounted ancestors, and the node
+    # aborted. The copy must be evicted and the spend restored on its own.
+    def recreated_output_reorg_test(self):
+        node0 = self.nodes[0]
+        node1 = self.nodes[1]
+        fee = 100000
+
+        self.log.info("Fund node1 with two coins and peg the first one in with pegin_tx")
+        node0.sendtoaddress(node1.getnewaddress(), 10)
+        coin_txid = node0.sendtoaddress(node1.getnewaddress(), 20)
+        self.generate(node0, 1)
+        coin = next(utxo for utxo in node1.listunspent() if utxo['txid'] == coin_txid)
+        node1.lockunspent(False, [{'txid': coin['txid'], 'vout': coin['vout']}])
+        pegin_txid = node1.sendtoaddress(node1.getnewaddress(address_type='mweb'), 1)
+        pegin_tx = from_hex(CTransaction(), node1.getrawtransaction(pegin_txid))
+        assert pegin_tx.mweb_tx is not None
+        pegin_json = node1.getrawtransaction(pegin_txid, True)
+        pegin_output_ids = sorted(vout['output_id'] for vout in pegin_json['vout'] if 'output_id' in vout)
+        pegin_n = next(vout['n'] for vout in pegin_json['vout']
+                       if 'scriptPubKey' in vout and vout['scriptPubKey']['type'] == 'witness_mweb_pegin')
+        self.generate(node1, 1)
+
+        self.log.info("Spend all outputs of pegin_tx in spend_tx, and mine it with parent_tx in a block that node0 does not see")
+        self.disconnect_nodes(0, 1)
+        mweb_amount = pegin_json['vkern'][0]['pegin'] - pegin_json['vkern'][0]['fee']
+        spend_txid = node1.sendtoaddress(address=node1.getnewaddress(address_type='mweb'), amount=mweb_amount, subtractfeefromamount=True)
+        spend_tx = from_hex(CTransaction(), node1.getrawtransaction(spend_txid))
+        assert_equal(sorted(mweb_input.output_id.to_hex() for mweb_input in spend_tx.mweb_tx.body.mweb_inputs), pegin_output_ids)
+        node1.lockunspent(True, [{'txid': coin['txid'], 'vout': coin['vout']}])
+
+        parent_tx = CTransaction()
+        parent_tx.vin = [CTxIn(COutPoint(int(coin['txid'], 16), coin['vout']))]
+        parent_tx.vout = [CTxOut(int(coin['amount'] * COIN) - fee, bytes.fromhex(coin['scriptPubKey']))]
+        parent_txid = node1.sendrawtransaction(node1.signrawtransactionwithwallet(parent_tx.serialize().hex())['hex'])
+        self.generate(node1, 1, sync_fun=self.no_op)
+        assert_equal(node1.getrawmempool(), [])
+
+        self.log.info("Create the outputs of pegin_tx again in recreate_tx, which spends parent_tx with a relative lock of one block")
+        pegin_out = pegin_tx.vout[pegin_n]
+        recreate_tx = CTransaction()
+        recreate_tx.nVersion = 2
+        recreate_tx.vin = [CTxIn(COutPoint(int(parent_txid, 16), 0), nSequence=1)]
+        recreate_tx.vout = [pegin_out, CTxOut(parent_tx.vout[0].nValue - pegin_out.nValue - fee, parent_tx.vout[0].scriptPubKey)]
+        recreate_tx = from_hex(CTransaction(), node1.signrawtransactionwithwallet(recreate_tx.serialize().hex())['hex'])
+        recreate_tx.mweb_tx = pegin_tx.mweb_tx
+        recreate_txid = node1.sendrawtransaction(recreate_tx.serialize().hex())
+        assert_equal(node1.getrawmempool(), [recreate_txid])
+        recreate_json = node1.getrawtransaction(recreate_txid, True)
+        assert_equal(sorted(vout['output_id'] for vout in recreate_json['vout'] if 'output_id' in vout), pegin_output_ids)
+
+        self.log.info("Reorg node1 to a longer chain without spend_tx and parent_tx")
+        self.generate(node0, 2, sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+
+        self.log.info("spend_tx and parent_tx should be back in the mempool without recreate_tx")
+        assert_equal(set(node1.getrawmempool()), {spend_txid, parent_txid})
+        assert_equal(node1.getmempoolentry(spend_txid)['depends'], [])
+        assert_equal(node1.getmempoolentry(spend_txid)['ancestorcount'], 1)
+        assert_equal(node1.getmempoolentry(parent_txid)['descendantcount'], 1)
+
+        self.log.info("Both should be mined in the next block")
+        block_hash = self.generate(node1, 1)[0]
+        assert_equal(node1.getrawmempool(), [])
+        assert parent_txid in node1.getblock(block_hash)['tx']
+        assert_equal(node1.gettransaction(spend_txid)['confirmations'], 1)
 
 
 if __name__ == '__main__':

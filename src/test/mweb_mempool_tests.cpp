@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <coins.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
@@ -13,6 +14,8 @@
 #include <mw/models/tx/MutableTx.h>
 #include <mw/node/CoinsView.h>
 #include <policy/policy.h>
+#include <pow.h>
+#include <primitives/block.h>
 #include <script/standard.h>
 #include <test/util/mining.h>
 #include <test/util/script.h>
@@ -30,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -78,6 +82,25 @@ test::Tx WithExtraKernel(const test::Tx& tx, const std::optional<int32_t> lock_h
     return test::Tx{mw::Transaction::Create(
         Blinds(original->GetKernelOffset()).Sub(blind).Total(), original->GetStealthOffset(),
         original->GetInputs(), original->GetOutputs(), std::move(kernels)), tx.GetOutputs()};
+}
+
+// Kernels do not commit to outputs, so an output can be swapped for another of
+// the same value from the same sender by rebalancing the kernel offset alone.
+test::Tx WithOutputReplaced(const test::Tx& tx, const size_t index, const test::TxOutput& replacement)
+{
+    const auto& original = tx.GetTransaction();
+    auto outputs = tx.GetOutputs();
+    BOOST_REQUIRE_EQUAL(outputs.at(index).GetAmount(), replacement.GetAmount());
+    const BlindingFactor kernel_offset = Blinds(original->GetKernelOffset())
+        .Add(replacement.GetBlind())
+        .Sub(outputs[index].GetBlind())
+        .Total();
+    outputs[index] = replacement;
+    std::vector<mw::Output> mweb_outputs;
+    for (const auto& output : outputs) mweb_outputs.push_back(output.GetOutput());
+    return test::Tx{mw::Transaction::Create(
+        kernel_offset, original->GetStealthOffset(),
+        original->GetInputs(), std::move(mweb_outputs), original->GetKernels()), outputs};
 }
 
 /**
@@ -151,6 +174,45 @@ public:
                    const std::vector<PegOutCoin>& pegouts = {}) const
     {
         return Spend(std::vector<test::TxOutput>{input}, fee, pegouts);
+    }
+
+    // Spend into outputs of exactly the given amounts; the inputs must cover them and the fee.
+    test::Tx SpendTo(const std::vector<test::TxOutput>& inputs, const std::vector<CAmount>& amounts,
+                     const CAmount fee = MWEB_FEE) const
+    {
+        test::TxBuilder builder;
+        for (const auto& input : inputs) {
+            builder.AddInput(input.GetAmount(), OutputKey(input), input.GetBlind(), input.GetOutputID());
+        }
+        for (const CAmount amount : amounts) builder.AddOutput(amount, m_sender_key, m_address);
+        builder.AddPlainKernel(fee);
+        return builder.Build();
+    }
+
+    // Kernels do not commit to inputs either: anyone can add a zero-value
+    // input of their own to a transaction by rebalancing its two offsets.
+    test::Tx WithExtraInput(const test::Tx& tx, const test::TxOutput& input) const
+    {
+        BOOST_REQUIRE_EQUAL(input.GetAmount(), 0U);
+        const auto& original = tx.GetTransaction();
+        const SecretKey input_key = SecretKey::Random();
+        const SecretKey output_key = OutputKey(input);
+        auto inputs = original->GetInputs();
+        inputs.push_back(mw::Input::Create(input.GetOutputID(), input.GetCommitment(), input_key, output_key));
+        return test::Tx{mw::Transaction::Create(
+            Blinds(original->GetKernelOffset()).Sub(input.GetBlind()).Total(),
+            Blinds(original->GetStealthOffset()).Sub(output_key).Add(input_key).Total(),
+            std::move(inputs), original->GetOutputs(), original->GetKernels()), tx.GetOutputs()};
+    }
+
+    // Seed a canonical coin and spend it, paying CANONICAL_FEE, into one output of the given amount.
+    CTransactionRef FundCanonical(const CAmount amount)
+    {
+        LOCK(cs_main);
+        const COutPoint coin{InsecureRand256(), 0};
+        m_coins.AddCoin(coin,
+            Coin{CTxOut{amount + CANONICAL_FEE, P2WSH_OP_TRUE}, m_node.chainman->ActiveChain().Height(), false}, false);
+        return CanonicalSpend(coin, amount);
     }
 
     test::Tx FundMWEB()
@@ -311,6 +373,17 @@ public:
         // Keep this anchor block: height-zero canonical undo entries have legacy
         // metadata semantics and cannot restore the synthetic genesis HogAddr.
         MineBlock(m_node, P2WSH_OP_TRUE);
+    }
+
+    // Mine a block assembled earlier, whatever the mempool has come to hold since.
+    void MinePrepared(const std::shared_ptr<CBlock>& block)
+    {
+        while (!CheckProofOfWork(block->GetPoWHash(), block->nBits, Params().GetConsensus())) {
+            ++block->nNonce;
+            BOOST_REQUIRE(block->nNonce != 0);
+        }
+        BOOST_REQUIRE(m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
+        BOOST_REQUIRE(WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()) == block->GetHash());
     }
 
     void InvalidateTip()
@@ -1208,6 +1281,171 @@ BOOST_AUTO_TEST_CASE(reorg_cache_miss_removes_orphaned_mweb_descendants)
     CheckPool({});
     BOOST_CHECK(m_view->HasCoin(funding.GetOutputs().front().GetOutputID()));
     BOOST_CHECK(!m_view->HasCoin(parent_mweb.GetOutputs().front().GetOutputID()));
+}
+
+// ANT-2026-IRBUQE79: an output ID does not commit to its creating transaction, so a mempool transaction can re-create
+// an output that a mined transaction spent. Disconnecting that block puts the output back on chain. The copy must then
+// be evicted rather than become the restored spender's parent: it also descends from a transaction restored with the
+// spender, so the totals would miss the spender and removing the pair for its now-unmet relative lock aborted the node.
+BOOST_AUTO_TEST_CASE(reorg_evicts_recreated_output_before_restoring_its_spender)
+{
+    const auto funding = FundMWEB();
+    PrepareMining();
+    const auto& original = funding.GetOutputs().front();
+    const CAmount pegin_amount = original.GetAmount() + MWEB_FEE;
+    const auto spender = MakeTransactionRef(WithMWEB(Spend(original)));
+    const auto funder = FundCanonical(pegin_amount + CANONICAL_FEE);
+    Accept(spender);
+    Accept(funder, CANONICAL_FEE);
+    MineBlock(m_node, P2WSH_OP_TRUE);
+    CheckPool({});
+    CheckCached(spender);
+    BOOST_CHECK(!m_view->HasCoin(original.GetOutputID()));
+
+    // The copy pegs in from the canonical transaction mined with the spender,
+    // under a relative lock that only holds while that transaction is confirmed.
+    CMutableTransaction copy = WithMWEB(WithOutputReplaced(Pegin(pegin_amount), 0, original));
+    copy.vin.front().prevout = COutPoint{funder->GetHash(), 0};
+    copy.vin.front().nSequence = 1;
+    const auto recreation = MakeTransactionRef(copy);
+    BOOST_REQUIRE(recreation->mweb_tx.GetOutputIDs().count(original.GetOutputID()) == 1);
+    Accept(recreation, CANONICAL_FEE + MWEB_FEE);
+    CheckPool({recreation});
+
+    InvalidateTip();
+    BOOST_CHECK(m_view->HasCoin(original.GetOutputID()));
+    const auto restored_funder = m_pool.get(funder->GetHash());
+    BOOST_REQUIRE(restored_funder);
+    CheckPool({restored_funder, spender});
+    CheckGraph(funder, {funder}, {funder});
+    CheckGraph(spender, {spender}, {spender});
+}
+
+// ANT-2026-IRBUQE79: the copy of a spent output can itself spend an output of the mined spender. Restoring the spender
+// beneath it would make each transaction the other's parent, which no later removal survives. The copy is evicted, and
+// the restored spender takes the output from the chain again.
+BOOST_AUTO_TEST_CASE(reorg_evicts_recreated_output_that_spends_its_restored_spender)
+{
+    const auto funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+    PrepareMining();
+    const auto& original = funding.GetOutputs().front();
+    const auto spender_mweb = Spend(original);
+    const auto spender = MakeTransactionRef(WithMWEB(spender_mweb));
+    Accept(spender);
+    MineBlock(m_node, P2WSH_OP_TRUE);
+    CheckPool({});
+    CheckCached(spender);
+
+    const std::vector<test::TxOutput> inputs{spender_mweb.GetOutputs().front(), second_funding.GetOutputs().front()};
+    const CAmount change = inputs[0].GetAmount() + inputs[1].GetAmount() - original.GetAmount() - MWEB_FEE;
+    const auto recreation = MakeTransactionRef(WithMWEB(
+        WithOutputReplaced(SpendTo(inputs, {CAmount(original.GetAmount()), change}), 0, original)));
+    Accept(recreation);
+    CheckPool({recreation});
+
+    InvalidateTip();
+    BOOST_CHECK(m_view->HasCoin(original.GetOutputID()));
+    CheckPool({spender});
+    CheckGraph(spender, {spender}, {spender});
+}
+
+// ANT-2026-IRBUQE79: a block counts a mempool transaction as mined by its kernels alone, so the cached transaction can
+// be a variant the block never contained, one that also spends an output of a still-unconfirmed parent. Disconnecting
+// the block must not restore that variant beneath a parent that never left the mempool: a child of the mined payment
+// would be counted under the variant but not under the parent. The variant and the child are dropped; the parent stays.
+BOOST_AUTO_TEST_CASE(reorg_does_not_restore_unmined_variant_beneath_mempool_parent)
+{
+    const auto parent_funding = FundMWEB();
+    const auto payment_funding = FundMWEB();
+    PrepareMining();
+
+    // The block is assembled around the payment as its sender made it.
+    const auto payment_mweb = Spend(payment_funding.GetOutputs().front());
+    const auto payment = MakeTransactionRef(WithMWEB(payment_mweb));
+    Accept(payment);
+    const auto block = PrepareBlock(m_node, P2WSH_OP_TRUE);
+    Remove(payment);
+    CheckPool({});
+
+    // This node instead holds a variant with the same kernel and outputs,
+    // which also spends a zero-value output of an unconfirmed transaction.
+    const auto parent_mweb = SpendTo({parent_funding.GetOutputs().front()}, {0, FUNDING_AMOUNT - MWEB_FEE});
+    const auto parent = MakeTransactionRef(WithMWEB(parent_mweb));
+    const auto variant = MakeTransactionRef(WithMWEB(WithExtraInput(payment_mweb, parent_mweb.GetOutputs().front())));
+    BOOST_REQUIRE(variant->mweb_tx.GetKernelIDs() == payment->mweb_tx.GetKernelIDs());
+    BOOST_REQUIRE(variant->GetHash() != payment->GetHash());
+    Accept(parent);
+    Accept(variant);
+    CheckGraph(variant, {parent, variant}, {variant});
+
+    MinePrepared(block);
+    CheckPool({parent});
+    CheckCached(variant);
+    const auto child = MakeTransactionRef(WithMWEB(Spend(payment_mweb.GetOutputs().front())));
+    Accept(child);
+    CheckPool({parent, child});
+
+    InvalidateTip();
+    CheckPool({parent});
+    CheckGraph(parent, {parent}, {parent});
+    BOOST_CHECK(!m_view->HasCoin(payment_mweb.GetOutputs().front().GetOutputID()));
+}
+
+// ANT-2026-IRBUQE79: the unmined variant can also hang beneath a canonical parent. Two peg-ins can carry one MWEB body
+// with different funding, and a peg-in evicted by a reorg is cached like a mined one. When a block mining the other
+// peg-in is disconnected, the cached peg-in must not be restored beneath the unconfirmed transaction that funds it, so
+// the check has to cover canonical inputs as well as MWEB inputs.
+BOOST_AUTO_TEST_CASE(reorg_does_not_restore_unmined_pegin_beneath_canonical_mempool_parent)
+{
+    PrepareMining();
+    const auto locked_funder = FundCanonical(COIN);
+    Accept(locked_funder, CANONICAL_FEE);
+    MineBlock(m_node, P2WSH_OP_TRUE);
+    CheckPool({});
+
+    // The peg-in spends an unconfirmed transaction and, under a relative lock, a confirmed one.
+    const auto funder = FundCanonical(FUNDING_AMOUNT - COIN + CANONICAL_FEE);
+    const auto pegin_mweb = Pegin();
+    CMutableTransaction mutable_pegin = WithMWEB(pegin_mweb);
+    mutable_pegin.vin.front().prevout = COutPoint{funder->GetHash(), 0};
+    mutable_pegin.vin.emplace_back(COutPoint{locked_funder->GetHash(), 0});
+    mutable_pegin.vin.back().nSequence = 1;
+    mutable_pegin.vin.back().scriptWitness.stack = {WITNESS_STACK_ELEM_OP_TRUE};
+    const auto pegin = MakeTransactionRef(mutable_pegin);
+    Accept(funder, CANONICAL_FEE);
+    Accept(pegin, CANONICAL_FEE + MWEB_FEE);
+    CheckGraph(pegin, {funder, pegin}, {pegin});
+
+    // Disconnecting the locked input's block evicts the peg-in into the reorg cache.
+    InvalidateTip();
+    const auto restored_locked_funder = m_pool.get(locked_funder->GetHash());
+    BOOST_REQUIRE(restored_locked_funder);
+    CheckPool({funder, restored_locked_funder});
+    CheckCached(pegin);
+
+    // Confirm the locked input again, then mine the same MWEB body under
+    // different funding while the first funding transaction stays unconfirmed.
+    Remove(funder);
+    // A different coinbase keeps this block from repeating the one just invalidated.
+    MineBlock(m_node, CScript{} << OP_TRUE);
+    CheckPool({});
+    const auto other_pegin = FundPegin(pegin_mweb);
+    BOOST_REQUIRE(other_pegin->GetHash() != pegin->GetHash());
+    Accept(other_pegin, CANONICAL_FEE + MWEB_FEE);
+    const auto block = PrepareBlock(m_node, P2WSH_OP_TRUE);
+    Remove(other_pegin);
+    Accept(funder, CANONICAL_FEE);
+    MinePrepared(block);
+    CheckPool({funder});
+    CheckCached(pegin);
+    const auto child = MakeTransactionRef(WithMWEB(Spend(pegin_mweb.GetOutputs().front())));
+    Accept(child);
+    CheckPool({funder, child});
+
+    InvalidateTip();
+    CheckPool({funder});
+    CheckGraph(funder, {funder}, {funder});
 }
 
 // A standard transaction at the relay weight limit is accepted; adding another valid kernel makes it too large.
