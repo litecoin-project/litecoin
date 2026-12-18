@@ -35,8 +35,6 @@ std::optional<OutputType> ParseOutputType(const std::string& type)
         return OutputType::BECH32M;
     } else if (type == OUTPUT_TYPE_STRING_MWEB) {
         return OutputType::MWEB;
-    } else if (type == OUTPUT_TYPE_STRING_UNKNOWN) {
-        return OutputType::UNKNOWN;
     }
     return std::nullopt;
 }
