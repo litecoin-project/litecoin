@@ -204,6 +204,15 @@ struct QueuedBlock {
     std::unique_ptr<PartiallyDownloadedBlock> partialBlock;
 };
 
+/** A getcfilters request that has filters left to send. */
+struct CFiltersRequest {
+    BlockFilterType m_filter_type;
+    /** Height of the next block to send the filter of */
+    int m_next_height;
+    /** Last block to send the filter of */
+    const CBlockIndex* m_stop_index;
+};
+
 /**
  * Data structure for an individual peer. This struct is not protected by
  * cs_main since it does not contain validation-critical data.
@@ -389,6 +398,11 @@ struct Peer {
     Mutex m_getdata_requests_mutex;
     /** Work queue of items requested by this peer **/
     std::deque<CInv> m_getdata_requests GUARDED_BY(m_getdata_requests_mutex);
+
+    /** Protects m_cfilters_request **/
+    Mutex m_cfilters_request_mutex;
+    /** The getcfilters request of this peer that we have not sent all filters for yet, if any **/
+    std::optional<CFiltersRequest> m_cfilters_request GUARDED_BY(m_cfilters_request_mutex);
 
     /** Time of the last getheaders message to this peer */
     NodeClock::time_point m_last_getheaders_timestamp{};
@@ -1075,6 +1089,20 @@ private:
                                    const uint256& stop_hash, uint32_t max_height_diff,
                                    const CBlockIndex*& stop_index,
                                    BlockFilterIndex*& filter_index);
+
+    /**
+     * Send the filters of a peer's pending getcfilters request, for as long as
+     * the peer's send buffer has room for them.
+     *
+     * A request can cover MAX_GETCFILTERS_SIZE filters, and the size of a
+     * filter is up to whoever fills the block. Filters that do not fit in the
+     * send buffer are sent by later calls, once the peer has read the ones
+     * sent before.
+     *
+     * @param[in]   node            The node that sent the request
+     * @param[in]   peer            The peer that sent the request
+     */
+    void SendCFilters(CNode& node, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(peer.m_cfilters_request_mutex);
 
     /**
      * Handle a cfilters request.
@@ -3550,6 +3578,35 @@ bool PeerManagerImpl::PrepareBlockFilterRequest(CNode& node, Peer& peer,
     return true;
 }
 
+void PeerManagerImpl::SendCFilters(CNode& node, Peer& peer)
+{
+    AssertLockHeld(peer.m_cfilters_request_mutex);
+
+    while (peer.m_cfilters_request && !node.fPauseSend) {
+        CFiltersRequest& request = *peer.m_cfilters_request;
+        const CBlockIndex* block_index = request.m_stop_index->GetAncestor(request.m_next_height);
+        BlockFilterIndex* filter_index = GetBlockFilterIndex(request.m_filter_type);
+
+        BlockFilter filter;
+        if (!filter_index || !filter_index->LookupFilter(block_index, filter)) {
+            LogPrint(BCLog::NET, "Failed to find block filter in index: filter_type=%s, block_hash=%s\n",
+                         BlockFilterTypeName(request.m_filter_type), block_index->GetBlockHash().ToString());
+            peer.m_cfilters_request = std::nullopt;
+            return;
+        }
+
+        CSerializedNetMsg msg = CNetMsgMaker(node.GetCommonVersion())
+            .Make(NetMsgType::CFILTER, filter);
+        m_connman.PushMessage(&node, std::move(msg));
+
+        if (block_index == request.m_stop_index) {
+            peer.m_cfilters_request = std::nullopt;
+        } else {
+            ++request.m_next_height;
+        }
+    }
+}
+
 void PeerManagerImpl::ProcessGetCFilters(CNode& node,Peer& peer, CDataStream& vRecv)
 {
     uint8_t filter_type_ser;
@@ -3567,18 +3624,18 @@ void PeerManagerImpl::ProcessGetCFilters(CNode& node,Peer& peer, CDataStream& vR
         return;
     }
 
-    std::vector<BlockFilter> filters;
-    if (!filter_index->LookupFilterRange(start_height, stop_index, filters)) {
+    // The index holds the filters of a block's ancestors before it holds the
+    // block's own. Do not start on a range that it cannot serve all of.
+    uint256 stop_filter_header;
+    if (!filter_index->LookupFilterHeader(stop_index, stop_filter_header)) {
         LogPrint(BCLog::NET, "Failed to find block filter in index: filter_type=%s, start_height=%d, stop_hash=%s\n",
                      BlockFilterTypeName(filter_type), start_height, stop_hash.ToString());
         return;
     }
 
-    for (const auto& filter : filters) {
-        CSerializedNetMsg msg = CNetMsgMaker(node.GetCommonVersion())
-            .Make(NetMsgType::CFILTER, filter);
-        m_connman.PushMessage(&node, std::move(msg));
-    }
+    LOCK(peer.m_cfilters_request_mutex);
+    peer.m_cfilters_request = CFiltersRequest{filter_type, static_cast<int>(start_height), stop_index};
+    SendCFilters(node, peer);
 }
 
 void PeerManagerImpl::ProcessGetCFHeaders(CNode& node, Peer& peer, CDataStream& vRecv)
@@ -5449,6 +5506,13 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
     }
 
     {
+        LOCK(peer->m_cfilters_request_mutex);
+        if (peer->m_cfilters_request) {
+            SendCFilters(*pfrom, *peer);
+        }
+    }
+
+    {
         LOCK2(cs_main, g_cs_orphans);
         if (!peer->m_orphan_work_set.empty()) {
             ProcessOrphanTx(peer->m_orphan_work_set);
@@ -5463,6 +5527,13 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
     {
         LOCK(peer->m_getdata_requests_mutex);
         if (!peer->m_getdata_requests.empty()) return true;
+    }
+
+    // Do not take another request from the peer while filters it asked for
+    // are waiting for room in its send buffer.
+    {
+        LOCK(peer->m_cfilters_request_mutex);
+        if (peer->m_cfilters_request) return true;
     }
 
     {
