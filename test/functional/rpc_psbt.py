@@ -618,6 +618,30 @@ class PSBTTest(BitcoinTestFramework):
                 break
         assert shuffled
 
+        # joinpsbts must preserve each input's nSequence. It previously reset every
+        # input to SEQUENCE_FINAL, which dropped RBF signalling and disabled nLockTime
+        # (a tx with every input final is final at any height/time).
+        seq_addr1 = self.nodes[0].getnewaddress()
+        seq_addr2 = self.nodes[0].getnewaddress()
+        seq_txid1 = self.nodes[0].sendtoaddress(seq_addr1, 5)
+        seq_txid2 = self.nodes[0].sendtoaddress(seq_addr2, 5)
+        seq_blockhash = self.generate(self.nodes[0], 6)[0]
+        seq_vout1 = find_output(self.nodes[0], seq_txid1, 5, blockhash=seq_blockhash)
+        seq_vout2 = find_output(self.nodes[0], seq_txid2, 5, blockhash=seq_blockhash)
+        seq_locktime = self.nodes[0].getblockcount() + 100
+        seq_psbt1 = self.nodes[0].createpsbt(inputs=[{"txid": seq_txid1, "vout": seq_vout1, "sequence": 0xfffffffd}], outputs={self.nodes[0].getnewaddress(): Decimal('4.999')}, locktime=seq_locktime, psbt_version=0)
+        seq_psbt2 = self.nodes[0].createpsbt(inputs=[{"txid": seq_txid2, "vout": seq_vout2, "sequence": 0xfffffffd}], outputs={self.nodes[0].getnewaddress(): Decimal('4.999')}, locktime=seq_locktime, psbt_version=0)
+        # Sanity: each input signals RBF (0xfffffffd) and carries the locktime before joining.
+        for seq_psbt in (seq_psbt1, seq_psbt2):
+            seq_before = self.nodes[0].decodepsbt(seq_psbt)['tx']
+            assert_equal(seq_before['vin'][0]['sequence'], 0xfffffffd)
+            assert_equal(seq_before['locktime'], seq_locktime)
+        seq_joined = self.nodes[0].decodepsbt(self.nodes[0].joinpsbts([seq_psbt1, seq_psbt2]))['tx']
+        assert_equal(len(seq_joined['vin']), 2)
+        for seq_vin in seq_joined['vin']:
+            assert_equal(seq_vin['sequence'], 0xfffffffd)
+        assert_equal(seq_joined['locktime'], seq_locktime)
+
         # Newly created PSBT needs UTXOs and updating
         addr = self.nodes[1].getnewaddress("", "p2sh-segwit")
         txid = self.nodes[0].sendtoaddress(addr, 7)
