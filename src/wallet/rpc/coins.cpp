@@ -45,16 +45,15 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
         addresses.emplace_back(dest);
     }
 
-    // Filter by own scripts only
-    std::set<CScript> output_scripts;
+    // Filter by own addresses only
+    std::set<CTxDestination> target_addresses;
     for (const auto& address : addresses) {
         if (wallet.IsMine(GenericAddress(address))) {
-            auto output_script{GetScriptForDestination(address)};
-            output_scripts.insert(output_script);
+            target_addresses.insert(address);
         }
     }
 
-    if (output_scripts.empty()) {
+    if (target_addresses.empty()) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Address not found in wallet");
     }
 
@@ -71,16 +70,39 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
         const CWalletTx& wtx = wtx_pair.second;
         int depth{wallet.GetTxDepthInMainChain(wtx)};
         if (depth < min_depth
-            // Coinbase with less than 1 confirmation is no longer in the main chain
-            || (wtx.IsCoinBase() && (depth < 1))
+            // Coinbase and HogEx transactions with less than 1 confirmation are no longer in the main chain
+            || ((wtx.IsCoinBase() || wtx.IsHogEx()) && (depth < 1))
             || (wallet.IsTxImmature(wtx) && !include_immature_coinbase))
         {
             continue;
         }
 
-        for (const CTxOut& txout : wtx.tx->vout) {
-            if (output_scripts.count(txout.scriptPubKey) > 0) {
-                amount += txout.nValue;
+        for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
+            if (output_id.IsMWEB() && !wallet.IsMWEBOutputCreditOwner(wtx, output_id.ToMWEB())) {
+                continue;
+            }
+            if (IsHogExPegoutCoveredByWalletTx(wallet, wtx, output_id, min_depth)) {
+                continue;
+            }
+
+            CTxDestination address;
+            if (!wallet.ExtractOutputDestination(wtx, output_id, address)) {
+                continue;
+            }
+
+            if (target_addresses.count(address) > 0) {
+                amount += wallet.GetValue(wtx, output_id);
+            }
+        }
+
+        for (const PegOutCoin& pegout : wtx.tx->mweb_tx.GetPegOuts()) {
+            CTxDestination address;
+            if (!ExtractDestination(pegout.GetScriptPubKey(), address)) {
+                continue;
+            }
+
+            if (target_addresses.count(address) > 0) {
+                amount += pegout.GetAmount();
             }
         }
     }
