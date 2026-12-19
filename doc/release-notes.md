@@ -55,6 +55,9 @@ Notable Changes
 MWEB wallets and transactions
 ----------------------------
 
+- On regtest, MWEB addresses now use the `rmweb` prefix instead of `tmweb`.
+  Update regtest fixtures and clients that generate MWEB addresses. Mainnet
+  (`ltcmweb`) and testnet (`tmweb`) prefixes are unchanged.
 - Descriptor wallets support `mweb(...)` descriptors for spending and
   watch-only use. See the [MWEB descriptor documentation](mweb/mweb-descriptors.md).
 - Wallet RPCs support MWEB coin control, transaction funding and signing, and
