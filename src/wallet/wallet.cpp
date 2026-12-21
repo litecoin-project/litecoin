@@ -4162,8 +4162,8 @@ int CWallet::GetTxBlocksToMaturity(const CWalletTx& wtx) const
     if (!wtx.IsCoinBase() && !wtx.IsHogEx()) {
         return 0;
     }
-    int chain_depth = GetTxDepthInMainChain(wtx);
-    assert(chain_depth >= 0); // coinbase tx should not be conflicted
+    // A HogEx spends the previous one, so unlike a coinbase it can be conflicted by a reorg.
+    const int chain_depth = std::max(0, GetTxDepthInMainChain(wtx));
     // chain_depth returns 1 for the current block, so we need to wait until chain_depth is 1 + maturity
     if (wtx.IsCoinBase()) {
         return std::max(0, (COINBASE_MATURITY + 1) - chain_depth);

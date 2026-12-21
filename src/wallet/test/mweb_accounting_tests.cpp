@@ -4,6 +4,7 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <consensus/consensus.h>
 #include <interfaces/chain.h>
 #include <key.h>
 #include <key_io.h>
@@ -763,6 +764,51 @@ BOOST_AUTO_TEST_CASE(HogExSuppressesOnlyKnownPegoutDuplicates)
     BOOST_CHECK(unknown_history[0].type == WalletTxRecord::RecvWithAddress);
     BOOST_CHECK_EQUAL(unknown_history[0].credit, PEGOUT_AMOUNT + 1);
     BOOST_CHECK_EQUAL(unknown_history[0].address, EncodeDestination(receive_address));
+}
+
+// A HogEx spends the previous one, so unlike a coinbase a reorg can leave it conflicted. Its maturity is then that of
+// a transaction with no confirmations, and balance and history queries leave it out instead of aborting the node.
+BOOST_AUTO_TEST_CASE(ConflictedHogExIsImmatureInsteadOfAborting)
+{
+    static constexpr CAmount PEGOUT_AMOUNT{5'000'000};
+    const CScript receive_script = GetScriptForDestination(NewLTCAddress());
+    const auto add_hogex = [&](const uint32_t lock_time, const TxState& state) -> CWalletTx& {
+        CMutableTransaction hogex;
+        hogex.m_hogEx = true;
+        hogex.nLockTime = lock_time;
+        hogex.vout.emplace_back(PEGOUT_AMOUNT, receive_script);
+        CWalletTx& wtx = AddWalletTx(std::move(hogex), state);
+        wtx.pegout_indices = {{mw::Hash::ValueOf(lock_time), 0}};
+        BOOST_REQUIRE(wtx.IsHogEx());
+        return wtx;
+    };
+
+    CWalletTx& confirming = add_hogex(1, Confirmed());
+    CWalletTx& mature = add_hogex(2, Confirmed(PEGOUT_MATURITY + 1));
+    const Balance balance_before = GetBalance(m_wallet);
+    BOOST_CHECK_EQUAL(balance_before.m_mine_trusted, PEGOUT_AMOUNT);
+    BOOST_CHECK_EQUAL(balance_before.m_mine_immature, PEGOUT_AMOUNT);
+
+    CWalletTx& conflicted = add_hogex(3, TxStateConflicted{TipHash(), TipHeight()});
+    {
+        LOCK(m_wallet.cs_wallet);
+        BOOST_CHECK_EQUAL(m_wallet.GetTxDepthInMainChain(conflicted), -1);
+        BOOST_CHECK_EQUAL(m_wallet.GetTxBlocksToMaturity(conflicted), PEGOUT_MATURITY + 1);
+        BOOST_CHECK(m_wallet.IsTxImmature(conflicted));
+        BOOST_CHECK_EQUAL(m_wallet.GetTxBlocksToMaturity(confirming), PEGOUT_MATURITY);
+        BOOST_CHECK_EQUAL(m_wallet.GetTxBlocksToMaturity(mature), 0);
+    }
+
+    const Balance balance_after = GetBalance(m_wallet);
+    BOOST_CHECK_EQUAL(balance_after.m_mine_trusted, balance_before.m_mine_trusted);
+    BOOST_CHECK_EQUAL(balance_after.m_mine_immature, balance_before.m_mine_immature);
+    BOOST_CHECK_EQUAL(balance_after.m_mine_untrusted_pending, balance_before.m_mine_untrusted_pending);
+
+    std::vector<WalletTxRecord> history = GetHistory(conflicted);
+    BOOST_REQUIRE_EQUAL(history.size(), 1U);
+    UpdateStatus(history[0]);
+    BOOST_CHECK(history[0].status.status == TxRecordStatus::NotAccepted);
+    BOOST_CHECK(!history[0].status.countsForBalance);
 }
 
 // Upgrading an ID-only receive to the full MWEB transaction preserves one balance and one history row.
