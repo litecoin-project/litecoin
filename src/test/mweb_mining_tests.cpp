@@ -15,6 +15,8 @@
 #include <script/standard.h>
 #include <test/util/setup_common.h>
 #include <txmempool.h>
+#include <util/rbf.h>
+#include <util/system.h>
 #include <util/time.h>
 #include <validation.h>
 
@@ -152,6 +154,47 @@ struct MWEBMiningSetup : public TestChain100Setup {
         return outputs;
     }
 
+    CBlockIndex* Tip() { return WITH_LOCK(cs_main, return ::ChainActive().Tip()); }
+
+    //! Goes back to the block before `block` and leaves it, and those on top of it, aside.
+    void SetAside(CBlockIndex* block)
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE(InvalidateBlock(state, Params(), block));
+        BOOST_REQUIRE(Tip() == block->pprev);
+    }
+
+    //! Mines blocks without transactions and sets them aside. Returns the first one.
+    CBlockIndex* OtherBranch(int blocks)
+    {
+        BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 0U);
+        CBlockIndex* first = nullptr;
+        for (int i = 0; i < blocks; ++i) {
+            Mine();
+            if (!first) first = Tip();
+        }
+        SetAside(first);
+        return first;
+    }
+
+    //! Connects a branch that was set aside.
+    void Connect(CBlockIndex* first)
+    {
+        WITH_LOCK(cs_main, ResetBlockFailureFlags(first));
+        BlockValidationState state;
+        BOOST_REQUIRE(ActivateBestChain(state, Params()));
+        BOOST_REQUIRE(Tip()->GetAncestor(first->nHeight) == first);
+    }
+
+    //! The same where blocks are replaced, as when a longer branch of another miner arrives.
+    void Reorganise(CBlockIndex* first)
+    {
+        const CBlockIndex* before = Tip();
+        Connect(first);
+        BOOST_REQUIRE(Tip()->GetAncestor(before->nHeight) != before);
+        CheckPool();
+    }
+
     //! The counts and sums that an entry keeps of its ancestors, or of its descendants, with itself.
     struct Package {
         uint64_t count{0}, size{0};
@@ -240,6 +283,44 @@ struct MWEBMiningSetup : public TestChain100Setup {
         CTransactionRef grandchild;
         for (CAmount fee = 10 * FEE; !grandchild || !(grandchild->GetHash() < child->GetHash()); ++fee) grandchild = Spend(child, 0, fee);
         BOOST_REQUIRE_EQUAL(Accept(grandchild).ToString(), "Valid");
+        Mine();
+        BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+    }
+
+    // After a block has spent an output, the mempool can take a transaction that creates the same output again. When the block
+    // is replaced, the transaction that spent the output comes back, and the other one goes. The output had been in the chain
+    // before, or (`spent_where_created`) the same block had created it.
+    void OutputCreatedAgain(bool spent_where_created)
+    {
+        // As on the main network. The mempool's check of itself would end the program at the first wrong number.
+        WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+        const std::vector<test::TxOutput> coins = MineCoins(3);
+        CBlockIndex* other_branch = OtherBranch(2);
+
+        test::TxOutput shared = coins[0];
+        std::vector<CTransactionRef> confirmed;
+        if (spent_where_created) {
+            shared = NewOutput(COIN - FEE);
+            confirmed.push_back(MWEBOnly(Move({coins[0]}, {shared}).GetTransaction()));
+        }
+        confirmed.push_back(MWEBOnly(Move({shared}, {NewOutput(shared.GetAmount() - FEE)}).GetTransaction()));
+        const test::TxOutput next = NewOutput(COIN - FEE);
+        confirmed.push_back(MWEBOnly(Move({coins[1]}, {next}).GetTransaction()));
+        for (const CTransactionRef& tx : confirmed) BOOST_REQUIRE_EQUAL(Accept(tx).ToString(), "Valid");
+        Mine();
+        BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 0U);
+
+        // It spends an output of the block, so it is a descendant of what comes back, and the parent of it by its output.
+        const CTransactionRef again = MWEBOnly(Move({next, coins[2]}, {shared, NewOutput(2 * COIN - 2 * FEE - shared.GetAmount())}).GetTransaction());
+        BOOST_REQUIRE_EQUAL(Accept(again).ToString(), "Valid");
+
+        Reorganise(other_branch);
+        BOOST_CHECK(!InPool(again));
+        for (const CTransactionRef& tx : confirmed) BOOST_CHECK(InPool(tx));
+        BOOST_CHECK_EQUAL(m_node.mempool->size(), confirmed.size());
+
+        // As long as the output or its creator is there, no other transaction may create it.
+        BOOST_CHECK_EQUAL(Accept(again).GetRejectReason(), spent_where_created ? "mweb-output-already-in-mempool" : "mweb-output-already-known");
         Mine();
         BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
     }
@@ -351,6 +432,209 @@ BOOST_AUTO_TEST_CASE(child_of_a_transaction_with_the_same_kernel)
 
     for (const CTransactionRef& tx : {parent, pegin, known_here}) BOOST_REQUIRE_EQUAL(Accept(tx).ToString(), "Valid");
     ConfirmOutputOfAnotherTransaction(block, {output}, 2);
+}
+
+// The next cases are about reorganisations. Neither an MWEB output nor a kernel names the transaction it belongs to: two
+// valid transactions can have the same one, one after the other or on different nodes. The transactions of a replaced
+// block come back to the mempool all the same, with the right counts of ancestors and descendants. The node stops when
+// such a count goes below zero.
+
+BOOST_AUTO_TEST_CASE(reorg_output_of_the_chain_created_again) { OutputCreatedAgain(false); }
+
+BOOST_AUTO_TEST_CASE(reorg_output_of_the_block_created_again) { OutputCreatedAgain(true); }
+
+// A block confirms a kernel that this node knows from another transaction. The node can't tell from the kernel that the
+// block does not have its transaction. When the block is replaced, that one must not come back below a transaction that
+// had stayed in the mempool.
+BOOST_AUTO_TEST_CASE(reorg_kernel_of_another_transaction)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    const std::vector<test::TxOutput> coins = MineCoins(2);
+    CBlockIndex* other_branch = OtherBranch(2);
+
+    const PlainKernel kernel;
+    const test::TxOutput first = NewOutput(COIN - FEE), second = NewOutput(COIN - 2 * FEE);
+    const CTransactionRef parent = MWEBOnly(Move({coins[0]}, {first}).GetTransaction());
+    const CTransactionRef stays = MWEBOnly(Move({first}, {second}).GetTransaction());
+    const CTransactionRef known_here = MWEBOnly(Move({second}, {NewOutput(COIN - 3 * FEE)}, kernel).GetTransaction());
+    const CTransactionRef in_the_block = MWEBOnly(Move({coins[1]}, {NewOutput(COIN - FEE)}, kernel).GetTransaction());
+
+    // The miner of the block has the parent and the one that this node never gets.
+    BOOST_REQUIRE_EQUAL(Accept(parent).ToString(), "Valid");
+    BOOST_REQUIRE_EQUAL(Accept(in_the_block).ToString(), "Valid");
+    const CBlock block = Template();
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->removeRecursive(*in_the_block, MemPoolRemovalReason::EXPIRY));
+    BOOST_REQUIRE_EQUAL(Accept(stays).ToString(), "Valid");
+    BOOST_REQUIRE_EQUAL(Accept(known_here).ToString(), "Valid");
+    Mine(block);
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 1U);
+    BOOST_REQUIRE(InPool(stays));
+
+    Reorganise(other_branch);
+    BOOST_CHECK(InPool(parent));
+    BOOST_CHECK(InPool(stays));
+    BOOST_CHECK(!InPool(known_here));
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->removeRecursive(*stays, MemPoolRemovalReason::EXPIRY));
+    CheckPool();
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+}
+
+// After a block has confirmed a transaction, the mempool can take another one with the same kernel, and without a
+// transparent part the two have the same hash. When the block is replaced, its transaction comes back and the other one
+// goes. A transaction that spends an output of the first one stays.
+BOOST_AUTO_TEST_CASE(reorg_kernel_used_again)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    const std::vector<test::TxOutput> coins = MineCoins(2);
+    CBlockIndex* other_branch = OtherBranch(2);
+
+    const PlainKernel kernel;
+    const test::TxOutput output = NewOutput(COIN - FEE);
+    const CTransactionRef confirmed = MWEBOnly(Move({coins[0]}, {output}, kernel).GetTransaction());
+    BOOST_REQUIRE_EQUAL(Accept(confirmed).ToString(), "Valid");
+    Mine();
+    const CTransactionRef child = MWEBOnly(Move({output}, {NewOutput(COIN - 2 * FEE)}).GetTransaction());
+    BOOST_REQUIRE_EQUAL(Accept(child).ToString(), "Valid");
+    const CTransactionRef other = MWEBOnly(Move({coins[1]}, {NewOutput(COIN - FEE)}, kernel).GetTransaction());
+    BOOST_REQUIRE(other->GetHash() == confirmed->GetHash());
+    BOOST_REQUIRE_EQUAL(Accept(other).ToString(), "Valid");
+
+    Reorganise(other_branch);
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 2U);
+    BOOST_CHECK(InPool(child));
+    const CTransactionRef back = m_node.mempool->get(confirmed->GetHash());
+    BOOST_REQUIRE(back);
+    BOOST_CHECK(back->mweb_tx.GetSpentIDs().count(coins[0].GetOutputID()) == 1);
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+}
+
+// Two blocks are replaced. The first creates an output and spends it, the second creates it again. Only one of the two
+// creators can come back. That the other one can't is no reason to remove the transaction that spends the output, and
+// one that spends its transparent output: without its parent no block could hold it.
+BOOST_AUTO_TEST_CASE(reorg_output_created_twice)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    const std::vector<test::TxOutput> coins = MineCoins(3);
+    CBlockIndex* other_branch = OtherBranch(3);
+
+    const test::TxOutput shared = NewOutput(COIN - FEE);
+    const CTransactionRef creator = MWEBOnly(Move({coins[0]}, {shared}).GetTransaction());
+    const test::Tx with_pegin = MoveWithPegin({shared}, {NewOutput(shared.GetAmount() + COIN)}, COIN);
+    const CTransactionRef spender = Spend(m_coinbase_txns.at(1), 0, FEE, &with_pegin, COIN);
+    BOOST_REQUIRE_EQUAL(Accept(creator).ToString(), "Valid");
+    BOOST_REQUIRE_EQUAL(Accept(spender).ToString(), "Valid");
+    Mine();
+    const CTransactionRef again = MWEBOnly(Move({coins[1], coins[2]}, {shared, NewOutput(COIN)}).GetTransaction());
+    BOOST_REQUIRE_EQUAL(Accept(again).ToString(), "Valid");
+    Mine();
+    const CTransactionRef child = Spend(spender, 0, FEE);
+    BOOST_REQUIRE_EQUAL(Accept(child).ToString(), "Valid");
+
+    Reorganise(other_branch);
+    BOOST_CHECK(InPool(spender));
+    BOOST_CHECK(InPool(child));
+    BOOST_CHECK(InPool(creator) != InPool(again));
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 3U);
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+}
+
+// The same with a second creator that spends another output of the transaction in between. Only the first creator can come
+// back, and it has to come first, whatever the order of the hashes is. That order is another one in each of the groups.
+BOOST_AUTO_TEST_CASE(reorg_output_created_twice_in_a_row)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    constexpr int GROUPS{10};
+    const std::vector<test::TxOutput> coins = MineCoins(2 * GROUPS);
+    CBlockIndex* other_branch = OtherBranch(3);
+
+    std::vector<CTransactionRef> first_block, second_block, unconfirmed;
+    for (int i = 0; i < GROUPS; ++i) {
+        const test::TxOutput shared = NewOutput(COIN - FEE), one = NewOutput(COIN / 2), two = NewOutput(COIN / 2 - 2 * FEE);
+        first_block.push_back(MWEBOnly(Move({coins[2 * i]}, {shared}).GetTransaction()));
+        first_block.push_back(MWEBOnly(Move({shared}, {one, two}).GetTransaction()));
+        second_block.push_back(MWEBOnly(Move({one, coins[2 * i + 1]}, {shared, NewOutput(COIN / 2)}).GetTransaction()));
+        unconfirmed.push_back(MWEBOnly(Move({two}, {NewOutput(COIN / 2 - 3 * FEE)}).GetTransaction()));
+    }
+    for (const CTransactionRef& tx : first_block) BOOST_REQUIRE_EQUAL(Accept(tx).ToString(), "Valid");
+    Mine();
+    for (const CTransactionRef& tx : second_block) BOOST_REQUIRE_EQUAL(Accept(tx).ToString(), "Valid");
+    Mine();
+    for (const CTransactionRef& tx : unconfirmed) BOOST_REQUIRE_EQUAL(Accept(tx).ToString(), "Valid");
+
+    Reorganise(other_branch);
+    for (const CTransactionRef& tx : first_block) BOOST_CHECK(InPool(tx));
+    for (const CTransactionRef& tx : second_block) BOOST_CHECK(!InPool(tx));
+    for (const CTransactionRef& tx : unconfirmed) BOOST_CHECK(InPool(tx));
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+}
+
+// The block has a transaction with the MWEB part that this node knows from another one, which spends a coin that a third
+// transaction of the block spends. With -mempoolreplacement=1 the one that is known here can replace the third one when both
+// come back. What spends the replaced one's output has to go then: no block could hold it.
+BOOST_AUTO_TEST_CASE(reorg_one_replaces_another)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    gArgs.ForceSetArg("-mempoolreplacement", "1");
+    MineCoins(1);
+    CBlockIndex* other_branch = OtherBranch(2);
+
+    const test::Tx with_pegin = MoveWithPegin({}, {NewOutput(COIN)}, COIN);
+    // The rule for replacements counts the MWEB weight as virtual bytes, so this one needs a much higher fee.
+    const CTransactionRef known_here = Spend(m_coinbase_txns.at(1), 0, 50 * FEE, &with_pegin, COIN);
+    const CTransactionRef same_kernel = Spend(m_coinbase_txns.at(2), 0, FEE, &with_pegin, COIN);
+    CMutableTransaction replaceable(*Spend(m_coinbase_txns.at(1), 0, FEE));
+    replaceable.vin[0].nSequence = MAX_BIP125_RBF_SEQUENCE;
+    const CTransactionRef replaced = Sign(replaceable);
+    const CBlock block = BlockOf({replaced, same_kernel});
+
+    BOOST_REQUIRE_EQUAL(Accept(known_here).ToString(), "Valid");
+    Mine();
+    SetAside(Tip());
+    BOOST_REQUIRE(InPool(known_here));
+    Mine(block);
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 0U);
+    const CTransactionRef child = Spend(replaced, 0, FEE);
+    BOOST_REQUIRE_EQUAL(Accept(child).ToString(), "Valid");
+
+    Reorganise(other_branch);
+    BOOST_CHECK(InPool(known_here));
+    BOOST_CHECK(!InPool(replaced));
+    BOOST_CHECK(!InPool(child));
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+}
+
+// Two branches often have the same transactions. One that is confirmed on both sides does not come back, and what spends
+// its outputs stays in the mempool.
+BOOST_AUTO_TEST_CASE(reorg_with_the_same_transaction)
+{
+    WITH_LOCK(m_node.mempool->cs, m_node.mempool->setSanityCheck(0));
+    const std::vector<test::TxOutput> coins = MineCoins(1);
+    const test::TxOutput output = NewOutput(COIN - FEE);
+    const CTransactionRef on_both_sides = MWEBOnly(Move({coins[0]}, {output}).GetTransaction());
+    BOOST_REQUIRE_EQUAL(Accept(on_both_sides).ToString(), "Valid");
+    Mine();
+    CBlockIndex* branch = Tip();
+    SetAside(branch);
+    BOOST_REQUIRE(InPool(on_both_sides));
+    Mine();
+    CBlockIndex* other_branch = Tip();
+    Mine();
+    SetAside(other_branch);
+    Connect(branch);
+    BOOST_REQUIRE_EQUAL(m_node.mempool->size(), 0U);
+
+    const CTransactionRef child = MWEBOnly(Move({output}, {NewOutput(COIN - 2 * FEE)}).GetTransaction());
+    BOOST_REQUIRE_EQUAL(Accept(child).ToString(), "Valid");
+    Reorganise(other_branch);
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 1U);
+    BOOST_CHECK(InPool(child));
+    Mine();
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
