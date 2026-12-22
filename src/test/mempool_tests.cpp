@@ -765,6 +765,71 @@ BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockCutThroughAlternativeChild)
     }
 }
 
+BOOST_AUTO_TEST_CASE(MWEBRemoveForBlockAncestorCounters)
+{
+    // A transaction without MWEB data, two without a transparent part, one with both parts that spends the outputs of the
+    // first and of the last of them, and its child.
+    const test::Tx funding = test::Tx::CreatePegIn(10'000);
+    const test::Tx first = test::TxBuilder()
+        .AddInput(funding.GetOutputs().front())
+        .AddOutput(9'000)
+        .AddPlainKernel(1'000)
+        .Build();
+    const test::Tx second = test::TxBuilder()
+        .AddInput(first.GetOutputs().front())
+        .AddOutput(8'000)
+        .AddPlainKernel(1'000)
+        .Build();
+    const test::Tx third = test::TxBuilder()
+        .AddInput(second.GetOutputs().front())
+        .AddOutput(7'000)
+        .AddPlainKernel(1'000)
+        .Build();
+    CMutableTransaction transparent;
+    transparent.vin.emplace_back(COutPoint{uint256S("01"), 0});
+    transparent.vout.emplace_back(1'000, CScript{} << OP_TRUE);
+    CMutableTransaction both_parts;
+    both_parts.vin.emplace_back(COutPoint{transparent.GetHash(), 0});
+    both_parts.vout.emplace_back(1'000, CScript{} << OP_TRUE);
+    CMutableTransaction block_tx = both_parts;
+    both_parts.mweb_tx = MWEB::Tx{third.GetTransaction()};
+    CMutableTransaction child;
+    child.vin.emplace_back(COutPoint{both_parts.GetHash(), 0});
+    child.vout.emplace_back(1'000, CScript{} << OP_TRUE);
+
+    // The block lists the first, and the one with both parts without its MWEB part. The kernels name the other three.
+    CBlock block = BuildMWEBBlock(Aggregation::Aggregate({
+        first.GetTransaction(),
+        second.GetTransaction(),
+        third.GetTransaction()
+    }));
+    block.vtx.push_back(MakeTransactionRef(transparent));
+    block.vtx.push_back(MakeTransactionRef(block_tx));
+    BOOST_REQUIRE(block.vtx.back()->GetHash() == both_parts.GetHash());
+
+    CTxMemPool pool;
+    LOCK2(cs_main, pool.cs);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(entry.Fee(500).FromTx(transparent));
+    pool.addUnchecked(entry.Fee(100).FromTx(WrapMWEBTx(first.GetTransaction())));
+    pool.addUnchecked(entry.Fee(200).FromTx(WrapMWEBTx(second.GetTransaction())));
+    pool.addUnchecked(entry.Fee(300).FromTx(MakeTransactionRef(both_parts)));
+    pool.addUnchecked(entry.Fee(400).FromTx(child));
+    const auto it = pool.mapTx.find(child.GetHash());
+    BOOST_REQUIRE(it != pool.mapTx.end());
+    BOOST_REQUIRE_EQUAL(it->GetCountWithAncestors(), 5U);
+    BOOST_REQUIRE_EQUAL(it->GetModFeesWithAncestors(), 1'500);
+
+    // The block confirms all but the child, which has no unconfirmed ancestor then.
+    pool.removeForBlock(block, 1, nullptr);
+    BOOST_CHECK_EQUAL(pool.size(), 1U);
+    BOOST_CHECK_EQUAL(it->GetCountWithAncestors(), 1U);
+    BOOST_CHECK_EQUAL(it->GetSizeWithAncestors(), it->GetTxSize());
+    BOOST_CHECK_EQUAL(it->GetModFeesWithAncestors(), 400);
+    BOOST_CHECK_EQUAL(it->GetSigOpCostWithAncestors(), it->GetSigOpCost());
+    BOOST_CHECK_EQUAL(it->GetMWEBWeightWithAncestors(), it->GetMWEBWeight());
+}
+
 template<typename name>
 static void CheckSort(CTxMemPool &pool, std::vector<std::string> &sortedOrder) EXCLUSIVE_LOCKS_REQUIRED(pool.cs)
 {

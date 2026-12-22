@@ -73,6 +73,16 @@ TxBuilder& TxBuilder::AddOutput(
     return *this;
 }
 
+TxBuilder& TxBuilder::AddOutput(const TxOutput& output, const SecretKey& sender_privkey)
+{
+    m_kernelOffset.Add(output.GetBlind());
+    m_stealthOffset.Add(sender_privkey);
+
+    m_outputs.push_back(output);
+    m_amount -= (int64_t)output.GetAmount();
+    return *this;
+}
+
 TxBuilder& TxBuilder::AddPlainKernel(const CAmount fee, const bool add_stealth_excess, const boost::optional<int32_t>& lock_height)
 {
     BlindingFactor kernel_excess = BlindingFactor::Random();
@@ -96,6 +106,14 @@ TxBuilder& TxBuilder::AddPlainKernel(const CAmount fee, const bool add_stealth_e
 
     m_kernels.push_back(std::move(kernel));
     m_amount -= fee;
+    return *this;
+}
+
+TxBuilder& TxBuilder::AddPlainKernel(const Kernel& kernel, const BlindingFactor& kernel_excess)
+{
+    m_kernelOffset.Sub(kernel_excess);
+    m_kernels.push_back(kernel);
+    m_amount -= kernel.GetFee();
     return *this;
 }
 

@@ -39,8 +39,13 @@ public:
         const SecretKey& receiver_scan_key,
         const SecretKey& receiver_spend_key
     );
-    
+
+    // An output that was made before, byte for byte, with the key it was made with. It doesn't name its transaction.
+    TxBuilder& AddOutput(const TxOutput& output, const SecretKey& sender_privkey);
+
     TxBuilder& AddPlainKernel(const CAmount fee, const bool add_stealth_excess = false, const boost::optional<int32_t>& lock_height = boost::none);
+    // A plain kernel that was made before, byte for byte, with its excess key. It doesn't name its transaction.
+    TxBuilder& AddPlainKernel(const Kernel& kernel, const BlindingFactor& kernel_excess);
     TxBuilder& AddPeginKernel(const CAmount amount, const boost::optional<CAmount>& fee = boost::none, const bool add_stealth_excess = false);
     TxBuilder& AddPegoutKernel(const CAmount amount, const CAmount fee, const bool add_stealth_excess = false);
 
