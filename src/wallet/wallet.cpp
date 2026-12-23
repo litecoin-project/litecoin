@@ -510,8 +510,15 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 if (!crypter.Encrypt(_vMasterKey, pMasterKey.second.vchCryptedKey))
                     return false;
                 WalletBatch(*database).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-                if (fWasLocked)
+                if (fWasLocked) {
                     Lock();
+                } else {
+                    // Lock() above took the spend secret out of the MWEB keychain, and Unlock(_vMasterKey) does not put it
+                    // back (the passphrase overload of Unlock() does). The wallet stays unlocked and derives MWEB keys
+                    // from that secret, for an MWEB address or when it tops up its key pool, so load the keychain again.
+                    auto mweb_spk_man = GetScriptPubKeyMan(OutputType::MWEB, false);
+                    if (mweb_spk_man) mweb_spk_man->LoadMWEBKeychain();
+                }
                 return true;
             }
         }
