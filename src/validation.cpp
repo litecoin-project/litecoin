@@ -654,6 +654,20 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "mweb-before-activation");
     }
 
+    // Reject spends of frozen MWEB outputs before verifying signatures and
+    // range proofs. Consensus::CheckTxInputs enforces the same rule later.
+    if (tx.HasMWEBTx()) {
+        const auto& consensus_params = args.m_chainparams.GetConsensus();
+        for (const Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            for (const uint256& frozen_output_id : consensus_params.frozen_mweb_output_ids) {
+                if (uint256(input.GetOutputID().vec()) == frozen_output_id) {
+                    return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-frozen-mweb-output",
+                        strprintf("%s: spends frozen MWEB output %s", __func__, input.GetOutputID().ToHex()));
+                }
+            }
+        }
+    }
+
     // MWEB: Reject oversized MWEB transactions under relay policy *before* the
     // expensive signature/rangeproof verification in MWEB::Node::CheckTransactionMWEB.
     // The consensus limits allow a single tx to carry a whole block's worth of
