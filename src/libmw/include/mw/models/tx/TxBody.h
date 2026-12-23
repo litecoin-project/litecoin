@@ -100,9 +100,26 @@ public:
     //
     // Serialization/Deserialization
     //
+    struct KernelPegoutLimitFormatter
+    {
+        size_t m_pegout_budget{mw::MAX_BLOCK_PEGOUTS};
+
+        template <typename Stream>
+        void Ser(Stream& s, const mw::Kernel& kernel)
+        {
+            s << kernel;
+        }
+
+        template <typename Stream>
+        void Unser(Stream& s, mw::Kernel& kernel)
+        {
+            kernel.Unserialize(s, m_pegout_budget);
+        }
+    };
+
     IMPL_SERIALIZABLE(TxBody, obj)
     {
-        READWRITE(obj.m_inputs, obj.m_outputs, obj.m_kernels);
+        READWRITE(obj.m_inputs, obj.m_outputs, Using<VectorFormatter<KernelPegoutLimitFormatter>>(obj.m_kernels));
     }
 
     /// <summary>

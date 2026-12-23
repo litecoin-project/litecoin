@@ -83,10 +83,11 @@ struct PrefilledTransaction {
 };
 
 /** Formatter for a vector of PrefilledTransaction that bounds the witness
- * stack items accepted across the vector (see MAX_WITNESS_ITEMS_PER_TX). */
+ * stack items and MWEB peg-outs accepted across the vector. */
 struct PrefilledTransactionLimitFormatter
 {
     size_t m_witness_items{0};
+    size_t m_mweb_pegouts{0};
 
     template<typename Stream>
     void Ser(Stream& s, const PrefilledTransaction& prefilled) { s << prefilled; }
@@ -98,6 +99,10 @@ struct PrefilledTransactionLimitFormatter
         m_witness_items += CountWitnessItems(*prefilled.tx);
         if (m_witness_items > MAX_WITNESS_ITEMS_PER_TX) {
             throw std::ios_base::failure("Too many witness items");
+        }
+        m_mweb_pegouts += CountMWEBPegouts(*prefilled.tx);
+        if (m_mweb_pegouts > mw::MAX_BLOCK_PEGOUTS) {
+            throw std::ios_base::failure("Too many MWEB pegouts");
         }
     }
 };

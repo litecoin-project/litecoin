@@ -3,6 +3,7 @@
 #include <mw/common/Macros.h>
 #include <mw/common/Traits.h>
 #include <mw/consensus/Amount.h>
+#include <mw/consensus/Params.h>
 #include <mw/crypto/Hasher.h>
 #include <mw/models/crypto/BlindingFactor.h>
 #include <mw/models/crypto/Commitment.h>
@@ -206,6 +207,13 @@ public:
     template <typename Stream>
     void Unserialize(Stream& s)
     {
+        size_t pegout_budget{mw::MAX_BLOCK_PEGOUTS};
+        Unserialize(s, pegout_budget);
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s, size_t& pegout_budget)
+    {
         s >> m_features;
 
         if (m_features & FEE_FEATURE_BIT) {
@@ -217,7 +225,23 @@ public:
         }
 
         if (m_features & PEGOUT_FEATURE_BIT) {
-            s >> m_pegouts;
+            const uint64_t num_pegouts = ReadCompactSize(s);
+            if (num_pegouts > pegout_budget) {
+                throw std::ios_base::failure("Too many MWEB pegouts");
+            }
+            pegout_budget -= num_pegouts;
+            m_pegouts.clear();
+            size_t allocated = 0;
+            while (allocated < num_pegouts) {
+                // Mirror VectorFormatter::Unser: never allocate more than a 5 MiB
+                // batch ahead of the data actually in the stream.
+                allocated = std::min<size_t>(num_pegouts, std::max<size_t>(allocated + MAX_VECTOR_ALLOCATE / sizeof(PegOutCoin), 2 * allocated));
+                m_pegouts.reserve(allocated);
+                while (m_pegouts.size() < allocated) {
+                    m_pegouts.emplace_back();
+                    s >> m_pegouts.back();
+                }
+            }
         }
 
         if (m_features & HEIGHT_LOCK_FEATURE_BIT) {

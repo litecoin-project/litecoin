@@ -386,16 +386,31 @@ size_t CountWitnessItems(const TxType& tx)
     return items;
 }
 
+/** Number of MWEB peg-outs carried by a transaction, across all kernels. */
+template<typename TxType>
+size_t CountMWEBPegouts(const TxType& tx)
+{
+    if (tx.mweb_tx.IsNull()) {
+        return 0;
+    }
+    size_t pegouts{0};
+    for (const mw::Kernel& kernel : tx.mweb_tx.m_transaction->GetKernels()) {
+        pegouts += kernel.GetPegOuts().size();
+    }
+    return pegouts;
+}
+
 /**
  * Formatter wrapping a transaction formatter that bounds the total number of
- * witness stack items across the vector being deserialized. A VectorFormatter
- * reuses one formatter object for every element, so the running total covers
- * the whole vector (e.g. all transactions of a block).
+ * witness stack items and MWEB peg-outs across the vector being deserialized.
+ * A VectorFormatter reuses one formatter object for every element, so the
+ * running totals cover the whole vector (e.g. all transactions of a block).
  */
 template <typename TxFormatter>
 struct TxWitnessLimitFormatter
 {
     size_t m_witness_items{0};
+    size_t m_mweb_pegouts{0};
     TxFormatter m_formatter;
 
     template<typename Stream, typename TxType>
@@ -408,6 +423,10 @@ struct TxWitnessLimitFormatter
         m_witness_items += CountWitnessItems(*tx);
         if (m_witness_items > MAX_WITNESS_ITEMS_PER_TX) {
             throw std::ios_base::failure("Too many witness items");
+        }
+        m_mweb_pegouts += CountMWEBPegouts(*tx);
+        if (m_mweb_pegouts > mw::MAX_BLOCK_PEGOUTS) {
+            throw std::ios_base::failure("Too many MWEB pegouts");
         }
     }
 };

@@ -362,6 +362,104 @@ BOOST_AUTO_TEST_CASE(witness_item_budget_spans_inputs)
     RejectTransaction(Bytes(stream), "Too many witness items");
 }
 
+// MAIL-2026-PEGOUT-OOM: a kernel declaring more peg-outs than can fit within
+// MAX_BLOCK_WEIGHT is rejected before allocating, both standalone and inside a tx.
+BOOST_AUTO_TEST_CASE(mweb_kernel_pegout_count_is_bounded)
+{
+    CDataStream kernel_stream(SER_NETWORK, PROTOCOL_VERSION);
+    kernel_stream << uint8_t{mw::Kernel::PEGOUT_FEATURE_BIT};
+    WriteCompactSize(kernel_stream, mw::MAX_BLOCK_PEGOUTS + 1);
+    mw::Kernel decoded_kernel;
+    BOOST_CHECK_EXCEPTION(kernel_stream >> decoded_kernel, std::ios_base::failure, [](const auto& error) {
+        return std::string(error.what()).find("Too many MWEB pegouts") != std::string::npos;
+    });
+
+    CDataStream tx_stream(SER_NETWORK, PROTOCOL_VERSION);
+    tx_stream << int32_t{2} << uint8_t{0} << uint8_t{8} << std::vector<CTxIn>{} << std::vector<CTxOut>{};
+    // OptionalPtr present marker + kernel_offset + stealth_offset + 0 inputs + 0 outputs + 1 kernel.
+    tx_stream << uint8_t{1} << BlindingFactor{} << BlindingFactor{};
+    WriteCompactSize(tx_stream, 0);
+    WriteCompactSize(tx_stream, 0);
+    WriteCompactSize(tx_stream, 1);
+    tx_stream << uint8_t{mw::Kernel::PEGOUT_FEATURE_BIT};
+    WriteCompactSize(tx_stream, mw::MAX_BLOCK_PEGOUTS + 1);
+    RejectTransaction(Bytes(tx_stream), "Too many MWEB pegouts");
+}
+
+// MAIL-2026-PEGOUT-OOM: the MWEB peg-out deserialization budget spans all kernels
+// in a TxBody so splitting peg-outs across kernels cannot bypass MAX_BLOCK_PEGOUTS.
+BOOST_AUTO_TEST_CASE(mweb_pegout_budget_spans_kernels)
+{
+    const mw::Kernel first_kernel = mw::Kernel::Create(
+        BlindingFactor::Random(),
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        {PegOutCoin{1, CScript() << OP_TRUE}, PegOutCoin{2, CScript() << OP_TRUE}},
+        std::nullopt,
+        {}
+    );
+
+    CDataStream tx_stream(SER_NETWORK, PROTOCOL_VERSION);
+    tx_stream << int32_t{2} << uint8_t{0} << uint8_t{8} << std::vector<CTxIn>{} << std::vector<CTxOut>{};
+    tx_stream << uint8_t{1} << BlindingFactor{} << BlindingFactor{};
+    WriteCompactSize(tx_stream, 0);
+    WriteCompactSize(tx_stream, 0);
+    WriteCompactSize(tx_stream, 2);
+    tx_stream << first_kernel;
+    // Second kernel claims MAX_BLOCK_PEGOUTS - 1 peg-outs; combined with the 2 in
+    // first_kernel this exceeds MAX_BLOCK_PEGOUTS by 1 and fails before allocating.
+    tx_stream << uint8_t{mw::Kernel::PEGOUT_FEATURE_BIT};
+    WriteCompactSize(tx_stream, mw::MAX_BLOCK_PEGOUTS - 1);
+    RejectTransaction(Bytes(tx_stream), "Too many MWEB pegouts");
+}
+
+// MAIL-2026-PEGOUT-OOM: the MWEB peg-out deserialization budget also spans all
+// transactions in a block so attached MWEB payloads across vtx cannot amplify memory.
+BOOST_AUTO_TEST_CASE(block_mweb_pegout_budget_spans_transactions)
+{
+    const auto make_pegout_tx = [](const size_t num_pegouts) {
+        std::vector<PegOutCoin> pegouts;
+        pegouts.reserve(num_pegouts);
+        const CScript script = CScript() << OP_TRUE;
+        for (size_t i = 0; i < num_pegouts; ++i) {
+            pegouts.emplace_back(1, script);
+        }
+        mw::Kernel kernel(
+            mw::Kernel::PEGOUT_FEATURE_BIT,
+            std::nullopt,
+            std::nullopt,
+            std::move(pegouts),
+            std::nullopt,
+            std::nullopt,
+            {},
+            Commitment{},
+            Signature{}
+        );
+        CMutableTransaction mtx;
+        mtx.mweb_tx = mw::MutableTx::From(*mw::Transaction::Create(
+            BlindingFactor{}, BlindingFactor{}, {}, {}, {std::move(kernel)}));
+        return MakeTransactionRef(mtx);
+    };
+
+    const size_t first_count = 100'000;
+    const size_t at_limit_second = mw::MAX_BLOCK_PEGOUTS - first_count;
+    const CTransactionRef first_tx = make_pegout_tx(first_count);
+
+    CBlock at_limit;
+    at_limit.vtx = {first_tx, make_pegout_tx(at_limit_second)};
+    const CBlock decoded_at_limit = Decode<CBlock>(Encode(at_limit));
+    BOOST_CHECK_EQUAL(decoded_at_limit.vtx.size(), 2U);
+
+    CBlock over_limit;
+    over_limit.vtx = {first_tx, make_pegout_tx(at_limit_second + 1)};
+    CDataStream stream(Encode(over_limit), SER_NETWORK, PROTOCOL_VERSION);
+    CBlock decoded_over_limit;
+    BOOST_CHECK_EXCEPTION(stream >> decoded_over_limit, std::ios_base::failure, [](const auto& error) {
+        return std::string(error.what()).find("Too many MWEB pegouts") != std::string::npos;
+    });
+}
+
 // An absent MWEB payload denotes HogEx only when the transaction has at least one canonical output.
 BOOST_AUTO_TEST_CASE(hogex_without_outputs_is_rejected)
 {

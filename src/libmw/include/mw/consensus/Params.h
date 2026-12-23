@@ -27,6 +27,9 @@ static constexpr size_t MAX_NUM_INPUTS = 50'000;
 static constexpr size_t INPUT_BYTES = 196;
 
 static constexpr std::size_t MAX_BLOCK_WEIGHT = 200'000; // Nodes won't accept blocks over this weight
+// Every peg-out carries a non-empty scriptPubKey, so each costs at least 1 weight unit
+// on top of BASE_KERNEL_WEIGHT for the kernel carrying it.
+static constexpr std::size_t MAX_BLOCK_PEGOUTS = MAX_BLOCK_WEIGHT - BASE_KERNEL_WEIGHT;
 static constexpr std::size_t MAX_MINE_WEIGHT = 20'000; // Miners won't create blocks over this weight. Non-consensus
 static constexpr size_t MAX_BLOCK_BYTES = 180 + (3 * 5) +                  // 180 bytes per header and 5 bytes each for input, output, and kernel vec size
                                          (MAX_NUM_INPUTS * INPUT_BYTES) + // 50k inputs at 196 bytes each (ignoring extradata)
