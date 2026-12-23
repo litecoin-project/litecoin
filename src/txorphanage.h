@@ -70,7 +70,7 @@ protected:
         int64_t nTimeExpire;
         size_t list_pos;
         //! The first input found missing when the transaction was last validated.
-        std::optional<AnyOutputID> first_missing_input;
+        std::optional<AnyOutputID> first_missing_input{};
     };
 
     /** Map from txid to orphan transaction record. Limited by
