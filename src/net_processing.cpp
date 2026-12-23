@@ -1474,6 +1474,16 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     // If the peer reorganized, our previous pindexLastCommonBlock may not be an ancestor
     // of its current tip anymore. Go back enough to fix that.
     state->pindexLastCommonBlock = LastCommonAncestor(state->pindexLastCommonBlock, state->pindexBestKnownBlock);
+
+    // Data outside the active chain may have been discarded since it was
+    // counted as downloaded. Rewind below any such gap. Blocks in the active
+    // chain need no download even when pruned.
+    for (const CBlockIndex* pindex = state->pindexLastCommonBlock; pindex && !m_chainman.ActiveChain().Contains(pindex); pindex = pindex->pprev) {
+        if (!(pindex->nStatus & BLOCK_HAVE_DATA)) {
+            state->pindexLastCommonBlock = pindex->pprev;
+        }
+    }
+
     if (state->pindexLastCommonBlock == state->pindexBestKnownBlock)
         return;
 
@@ -1515,7 +1525,9 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
                 return;
             }
             if (pindex->nStatus & BLOCK_HAVE_DATA || m_chainman.ActiveChain().Contains(pindex)) {
-                if (pindex->HaveTxsDownloaded())
+                // Transaction metadata survives discarded MWEB data, including
+                // on descendants. Only advance over a contiguous stored prefix.
+                if (pindex->HaveTxsDownloaded() && pindex->pprev == state->pindexLastCommonBlock)
                     state->pindexLastCommonBlock = pindex;
             } else if (!IsBlockRequested(pindex->GetBlockHash())) {
                 // The block is not already downloaded, and not yet in flight.
@@ -3729,9 +3741,13 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
     if (new_block) {
         node.m_last_block_time = GetTime<std::chrono::seconds>();
         // The block may have arrived from a different peer than one we requested
-        // it from. It is now stored, so no parallel request should remain live.
+        // it from. Its data must still be stored before clearing parallel requests,
+        // since ConnectTip may discard a mutated MWEB body after AcceptBlock.
         LOCK(cs_main);
-        RemoveBlockRequest(block->GetHash(), std::nullopt);
+        const CBlockIndex* pindex = m_chainman.m_blockman.LookupBlockIndex(block->GetHash());
+        if (pindex->nStatus & BLOCK_HAVE_DATA) {
+            RemoveBlockRequest(block->GetHash(), std::nullopt);
+        }
     } else if (source_recorded) {
         // This copy was not stored, so the source recorded for it has nothing
         // left to answer for. A source left by an earlier delivery is kept: it
@@ -4979,12 +4995,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // compact blocks with less work than our tip, it is safe to treat
             // reconstructed compact blocks as having been requested.
             ProcessBlock(pfrom, pblock, /*force_processing=*/true, /*min_pow_checked=*/true, source_recorded);
-            LOCK(cs_main); // hold cs_main for CBlockIndex::IsValid()
-            if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS)) {
+            LOCK(cs_main);
+            if (pindex->nStatus & BLOCK_HAVE_DATA) {
                 // Clear download state for this block, which is in
                 // process from some other peer.  We do this after calling
-                // ProcessNewBlock so that a malleated cmpctblock announcement
-                // can't be used to interfere with block relay.
+                // ProcessNewBlock and require stored data, since transaction
+                // validity survives discarding a mutated MWEB body.
                 RemoveBlockRequest(pblock->GetHash(), std::nullopt);
             }
         }

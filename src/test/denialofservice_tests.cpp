@@ -40,7 +40,137 @@ static CService ip(uint32_t i)
     return CService(CNetAddr(s), Params().GetDefaultPort());
 }
 
+// Exercise download scheduling with an in-memory block index and a peer with no socket.
+struct BlockDownloadTestingSetup : RegTestingSetup {
+    CNode peer{0, nullptr, CAddress{ip(0xa0b0c001), NODE_NONE}, 0, 0, CAddress{}, "",
+               ConnectionType::OUTBOUND_FULL_RELAY, false};
+    std::vector<CBlockIndex*> blocks;
+
+    BlockDownloadTestingSetup()
+    {
+        {
+            LOCK(cs_main);
+            CBlockIndex* prev = m_node.chainman->ActiveChain().Tip();
+            for (int i = 0; i < 4; ++i) {
+                CBlockHeader header;
+                header.hashPrevBlock = prev->GetBlockHash();
+                header.hashMerkleRoot = InsecureRand256();
+                header.nTime = prev->nTime + 1;
+                header.nBits = prev->nBits;
+                auto* index = m_node.chainman->m_blockman.AddToBlockIndex(header, m_node.chainman->m_best_header);
+                index->RaiseValidity(BLOCK_VALID_TRANSACTIONS);
+                index->nStatus |= BLOCK_HAVE_DATA;
+                index->nTx = 1;
+                index->nChainTx = prev->nChainTx + 1;
+                blocks.push_back(index);
+                prev = index;
+            }
+        }
+        auto& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+        const auto services = ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MWEB);
+        connman.Handshake(peer, true, services, services, PROTOCOL_VERSION, true);
+    }
+
+    ~BlockDownloadTestingSetup()
+    {
+        m_node.peerman->FinalizeNode(peer);
+    }
+
+    void AnnounceTip()
+    {
+        CDataStream inv{SER_NETWORK, PROTOCOL_VERSION};
+        inv << std::vector<CInv>{CInv{MSG_BLOCK, blocks.back()->GetBlockHash()}};
+        m_node.peerman->ProcessMessage(peer, NetMsgType::INV, inv, GetTime<std::chrono::microseconds>(), std::atomic<bool>{false});
+    }
+
+    void DiscardData()
+    {
+        LOCK(cs_main);
+        // Model EraseBlockData(..., preserve_tx_metadata=true) at two separate gaps.
+        for (auto* index : {blocks[0], blocks[2]}) {
+            index->nStatus &= ~BLOCK_HAVE_DATA;
+            index->nStatus |= BLOCK_DISCARDED_MUTATED_DATA;
+            BOOST_CHECK(index->HaveTxsDownloaded());
+        }
+    }
+
+    CNodeStateStats DownloadStats()
+    {
+        {
+            LOCK(peer.cs_sendProcessing);
+            BOOST_CHECK(m_node.peerman->SendMessages(&peer));
+        }
+        CNodeStateStats stats;
+        BOOST_REQUIRE(m_node.peerman->GetNodeStateStats(peer.GetId(), stats));
+        return stats;
+    }
+};
+
 BOOST_FIXTURE_TEST_SUITE(denialofservice_tests, TestingSetup)
+
+// Stored descendants must not move the common block above either missing ancestor.
+BOOST_FIXTURE_TEST_CASE(block_download_missing_ancestor, BlockDownloadTestingSetup)
+{
+    DiscardData();
+    AnnounceTip();
+    const auto stats = DownloadStats();
+    BOOST_CHECK_EQUAL(stats.nCommonHeight, 0);
+    const std::vector<int> expected{1, 3};
+    BOOST_CHECK_EQUAL_COLLECTIONS(stats.vHeightInFlight.begin(), stats.vHeightInFlight.end(), expected.begin(), expected.end());
+}
+
+// Data discarded after a peer was counted as synced must be requested again.
+BOOST_FIXTURE_TEST_CASE(block_download_discarded_common, BlockDownloadTestingSetup)
+{
+    AnnounceTip();
+    const auto stored = DownloadStats();
+    BOOST_CHECK_EQUAL(stored.nCommonHeight, 4);
+    BOOST_CHECK(stored.vHeightInFlight.empty());
+
+    DiscardData();
+    const auto discarded = DownloadStats();
+    BOOST_CHECK_EQUAL(discarded.nCommonHeight, 0);
+    const std::vector<int> expected{1, 3};
+    BOOST_CHECK_EQUAL_COLLECTIONS(discarded.vHeightInFlight.begin(), discarded.vHeightInFlight.end(), expected.begin(), expected.end());
+}
+
+// Ordinary header-only blocks must be requested after the contiguous stored prefix.
+BOOST_FIXTURE_TEST_CASE(block_download_stored_prefix, BlockDownloadTestingSetup)
+{
+    {
+        LOCK(cs_main);
+        auto* tip = blocks.back();
+        tip->nStatus &= ~BLOCK_HAVE_DATA;
+        tip->nStatus = (tip->nStatus & ~BLOCK_VALID_MASK) | BLOCK_VALID_TREE;
+        tip->nTx = tip->nChainTx = 0;
+    }
+    AnnounceTip();
+    const auto stats = DownloadStats();
+    BOOST_CHECK_EQUAL(stats.nCommonHeight, 3);
+    const std::vector<int> expected{4};
+    BOOST_CHECK_EQUAL_COLLECTIONS(stats.vHeightInFlight.begin(), stats.vHeightInFlight.end(), expected.begin(), expected.end());
+}
+
+// Pruned active-chain ancestors must not be fetched again when following a stored successor.
+BOOST_FIXTURE_TEST_CASE(block_download_pruned_active_chain, BlockDownloadTestingSetup)
+{
+    auto& chain = m_node.chainman->ActiveChain();
+    CBlockIndex* original_tip;
+    {
+        LOCK(cs_main);
+        original_tip = chain.Tip();
+        chain.SetTip(*blocks[2]);
+        for (int i = 0; i < 3; ++i) blocks[i]->nStatus &= ~BLOCK_HAVE_DATA;
+    }
+    AnnounceTip();
+    const auto stats = DownloadStats();
+    BOOST_CHECK_EQUAL(stats.nCommonHeight, 4);
+    BOOST_CHECK(stats.vHeightInFlight.empty());
+    {
+        LOCK(cs_main);
+        chain.SetTip(*original_tip);
+    }
+}
 
 // Test eviction of an outbound peer whose chain never advances
 // Mock a node connection, and use mocktime to simulate a peer
