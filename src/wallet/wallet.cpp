@@ -1649,6 +1649,17 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     for (const Output& output : block.mweb_block.m_block->GetOutputs()) {
         if (!mweb_wallet->RewindOutput(output, mweb_coin)) continue;
 
+        // The key of the coin's address is used now, as it is when a transaction pays the wallet
+        // (AddToWalletIfInvolvingMe()): the key pool moves past it and is topped up. A wallet restored from its seed
+        // finds its later coins only so, while a rescan goes through the blocks, and does not hand out an address
+        // that has received a coin.
+        StealthAddress coin_address;
+        if (mweb_wallet->GetStealthAddress(mweb_coin, coin_address)) {
+            for (const auto& spk_man_pair : m_spk_managers) {
+                spk_man_pair.second->MarkUnusedAddresses(coin_address);
+            }
+        }
+
         // An output that no fully mined wallet transaction accounts for is
         // recorded from the block itself. A stored transaction that merely
         // shares its ID is not confirmed by it.
