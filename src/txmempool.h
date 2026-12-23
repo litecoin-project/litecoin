@@ -156,6 +156,9 @@ public:
     void UpdateDescendantState(int64_t modifySize, CAmount modifyFee, int64_t modifyCount, int64_t modifyMWEBWeight);
     // Adjusts the ancestor state
     void UpdateAncestorState(int64_t modifySize, CAmount modifyFee, int64_t modifyCount, int64_t modifySigOps, int64_t modifyMWEBWeight);
+    // Replace cached totals after recomputing the remaining dependency graph.
+    void SetDescendantState(uint64_t size, CAmount fees, uint64_t count, uint64_t mweb_weight);
+    void SetAncestorState(uint64_t size, CAmount fees, uint64_t count, int64_t sigops, uint64_t mweb_weight);
     // Updates the modified fees with descendants/ancestors.
     void UpdateModifiedFee(CAmount fee_diff);
     // Update the LockPoints after a reorg
@@ -775,11 +778,9 @@ public:
     setEntries GetIterSet(const std::set<uint256>& hashes) const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /** Remove a set of transactions from the mempool.
-     *  If a transaction is in this set, then all in-mempool descendants must
-     *  also be in the set, unless this transaction is being removed for being
-     *  in a block.
-     *  Set updateDescendants to true when removing a tx that was in a block, so
-     *  that any in-mempool descendants have their ancestor state updated.
+     *  Set updateDescendants to true if descendants can remain, as when a
+     *  block confirms the transaction or preserves outputs of a conflicting
+     *  MWEB transaction. Otherwise all descendants must also be in the set.
      */
     void RemoveStaged(setEntries& stage, bool updateDescendants, MemPoolRemovalReason reason) EXCLUSIVE_LOCKS_REQUIRED(cs);
 

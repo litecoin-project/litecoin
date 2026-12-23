@@ -300,15 +300,25 @@ public:
         BOOST_CHECK_EQUAL(entry->GetCountWithAncestors(), ancestors.size());
         BOOST_CHECK_EQUAL(entry->GetCountWithDescendants(), descendants.size());
         uint64_t ancestor_weight{0}, descendant_weight{0};
+        uint64_t ancestor_size{0}, descendant_size{0};
+        int64_t ancestor_sigops{0};
         CAmount ancestor_fees{0}, descendant_fees{0};
         for (const auto& ancestor : ancestors) {
+            const auto ancestor_entry = m_pool.mapTx.find(ancestor->GetHash());
             ancestor_weight += ancestor->mweb_tx.GetMWEBWeight();
-            ancestor_fees += m_pool.mapTx.find(ancestor->GetHash())->GetModifiedFee();
+            ancestor_fees += ancestor_entry->GetModifiedFee();
+            ancestor_size += ancestor_entry->GetTxSize();
+            ancestor_sigops += ancestor_entry->GetSigOpCost();
         }
         for (const auto& descendant : descendants) {
+            const auto descendant_entry = m_pool.mapTx.find(descendant->GetHash());
             descendant_weight += descendant->mweb_tx.GetMWEBWeight();
-            descendant_fees += m_pool.mapTx.find(descendant->GetHash())->GetModifiedFee();
+            descendant_fees += descendant_entry->GetModifiedFee();
+            descendant_size += descendant_entry->GetTxSize();
         }
+        BOOST_CHECK_EQUAL(entry->GetSizeWithAncestors(), ancestor_size);
+        BOOST_CHECK_EQUAL(entry->GetSizeWithDescendants(), descendant_size);
+        BOOST_CHECK_EQUAL(entry->GetSigOpCostWithAncestors(), ancestor_sigops);
         BOOST_CHECK_EQUAL(entry->GetMWEBWeightWithAncestors(), ancestor_weight);
         BOOST_CHECK_EQUAL(entry->GetMWEBWeightWithDescendants(), descendant_weight);
         BOOST_CHECK_EQUAL(entry->GetModFeesWithAncestors(), ancestor_fees);
@@ -319,6 +329,19 @@ public:
     {
         LOCK(m_pool.cs);
         m_pool.removeRecursive(*tx, reason);
+    }
+
+    // Exercise removal accounting independently of block construction and chainstate.
+    void RemoveEntries(const std::vector<CTransactionRef>& transactions, const MemPoolRemovalReason reason = MemPoolRemovalReason::BLOCK)
+    {
+        LOCK2(cs_main, m_pool.cs);
+        CTxMemPool::setEntries entries;
+        for (const auto& tx : transactions) {
+            const auto entry = m_pool.mapTx.find(tx->GetHash());
+            BOOST_REQUIRE(entry != m_pool.mapTx.end());
+            entries.insert(entry);
+        }
+        m_pool.RemoveStaged(entries, /*updateDescendants=*/true, reason);
     }
 
     // Apply coins and deliver the block fields consumed by removeForBlock.
@@ -929,6 +952,81 @@ BOOST_AUTO_TEST_CASE(mined_parent_leaves_unmined_child)
     CheckGraph(child, {child}, {child});
     CheckCached(parent);
     BOOST_CHECK(m_view->HasCoin(parent_mweb.GetOutputs().front().GetOutputID()));
+}
+
+// Removing a prefix parents first leaves only the unmined child's own totals.
+BOOST_AUTO_TEST_CASE(removal_parent_first_preserves_graph_totals)
+{
+    const auto root_mweb = Pegin();
+    const auto middle_mweb = Spend(root_mweb.GetOutputs().front());
+    const auto root = FundPegin(root_mweb);
+    const auto middle = MakeTransactionRef(WithMWEB(middle_mweb));
+    const auto child = MakeTransactionRef(WithMWEB(Spend(middle_mweb.GetOutputs().front())));
+    Accept(root, CANONICAL_FEE + MWEB_FEE);
+    Accept(middle);
+    Accept(child);
+
+    RemoveEntries({root});
+    CheckGraph(middle, {middle}, {middle, child});
+    CheckGraph(child, {middle, child}, {child});
+    RemoveEntries({middle});
+    CheckGraph(child, {child}, {child});
+}
+
+// Removing the same prefix children first must not leave detached ancestors in the child's cached totals.
+BOOST_AUTO_TEST_CASE(removal_child_first_preserves_graph_totals)
+{
+    const auto root_mweb = Pegin();
+    const auto middle_mweb = Spend(root_mweb.GetOutputs().front());
+    const auto root = FundPegin(root_mweb);
+    const auto middle = MakeTransactionRef(WithMWEB(middle_mweb));
+    const auto child = MakeTransactionRef(WithMWEB(Spend(middle_mweb.GetOutputs().front())));
+    Accept(root, CANONICAL_FEE + MWEB_FEE);
+    Accept(middle);
+    Accept(child);
+
+    RemoveEntries({middle});
+    CheckGraph(root, {root}, {root});
+    CheckGraph(child, {child}, {child});
+    RemoveEntries({root});
+    CheckGraph(child, {child}, {child});
+}
+
+// A single or batched removal must recompute both sides of a severed path while preserving alternate paths and fee deltas.
+BOOST_AUTO_TEST_CASE(removal_preserves_alternate_ancestor_paths)
+{
+    for (const auto reason : {MemPoolRemovalReason::BLOCK, MemPoolRemovalReason::CONFLICT}) {
+        for (const bool batch : {false, true}) {
+            m_pool.clear();
+            const auto detached_mweb = Pegin();
+            const auto linked_mweb = Spend({FundMWEB().GetOutputs().front()}, MWEB_FEE, {}, 3);
+            const auto bridge_mweb = Spend({detached_mweb.GetOutputs().front(), linked_mweb.GetOutputs()[0]});
+            const auto child_mweb = Spend({bridge_mweb.GetOutputs().front(), linked_mweb.GetOutputs()[1]});
+            const auto grandchild_mweb = Spend({child_mweb.GetOutputs().front(), linked_mweb.GetOutputs()[2]});
+            const auto detached = FundPegin(detached_mweb);
+            const auto linked = MakeTransactionRef(WithMWEB(linked_mweb));
+            const auto bridge = MakeTransactionRef(WithMWEB(bridge_mweb));
+            const auto child = MakeTransactionRef(WithMWEB(child_mweb));
+            const auto grandchild = MakeTransactionRef(WithMWEB(grandchild_mweb));
+            Accept(detached, CANONICAL_FEE + MWEB_FEE);
+            for (const auto& tx : {linked, bridge, child, grandchild}) {
+                Accept(tx);
+            }
+            m_pool.PrioritiseTransaction(linked->GetHash(), MWEB_FEE);
+            CheckGraph(grandchild, {detached, linked, bridge, child, grandchild}, {grandchild});
+
+            RemoveEntries(batch ? std::vector<CTransactionRef>{bridge, child} : std::vector<CTransactionRef>{bridge}, reason);
+            CheckGraph(detached, {detached}, {detached});
+            if (batch) {
+                CheckGraph(linked, {linked}, {linked, grandchild});
+                CheckGraph(grandchild, {linked, grandchild}, {grandchild});
+            } else {
+                CheckGraph(linked, {linked}, {linked, child, grandchild});
+                CheckGraph(child, {linked, child}, {child, grandchild});
+                CheckGraph(grandchild, {linked, child, grandchild}, {grandchild});
+            }
+        }
+    }
 }
 
 // A mined hybrid arrives stripped of MWEB data, but removal caches the full original transaction for a later reorg.

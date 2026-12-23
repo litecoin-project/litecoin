@@ -360,6 +360,7 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
     // For each entry, walk back all ancestors and decrement size associated with this
     // transaction
     const uint64_t nNoLimit = std::numeric_limits<uint64_t>::max();
+    setEntries detachedAncestors, detachedDescendants;
     if (updateDescendants) {
         // updateDescendants should be true whenever we're not recursively
         // removing a tx and all its descendants, eg when a transaction is
@@ -378,6 +379,33 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
             for (txiter dit : setDescendants) {
                 mapTx.modify(dit, [=](CTxMemPoolEntry& e){ e.UpdateAncestorState(modifySize, modifyFee, -1, modifySigOps, modifyMWEBWeight); });
             }
+
+            // MWEB kernel matching can remove a transaction before its parents,
+            // or match a different version whose parents are not in the block.
+            // Its remaining ancestors and descendants lose any dependency path
+            // through it, which subtracting only the entry itself cannot track.
+            if (removeIt->GetMemPoolParentsConst().empty()) {
+                continue;
+            }
+            setEntries ancestors;
+            std::string dummy;
+            CalculateMemPoolAncestors(*removeIt, ancestors, nNoLimit, nNoLimit, nNoLimit, nNoLimit, dummy, false);
+            setEntries remainingAncestors, remainingDescendants;
+            for (txiter ancestor : ancestors) {
+                if (!entriesToRemove.count(ancestor)) {
+                    remainingAncestors.insert(ancestor);
+                }
+            }
+            for (txiter descendant : setDescendants) {
+                if (!entriesToRemove.count(descendant)) {
+                    remainingDescendants.insert(descendant);
+                }
+            }
+            if (remainingAncestors.empty() || remainingDescendants.empty()) {
+                continue;
+            }
+            detachedAncestors.insert(remainingAncestors.begin(), remainingAncestors.end());
+            detachedDescendants.insert(remainingDescendants.begin(), remainingDescendants.end());
         }
     }
     for (txiter removeIt : entriesToRemove) {
@@ -414,6 +442,45 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
     for (txiter removeIt : entriesToRemove) {
         UpdateChildrenForRemoval(removeIt);
     }
+
+    // Recompute after all links to removed entries have been severed. An
+    // alternate path may still connect an ancestor and descendant, so blindly
+    // subtracting all former ancestors would also give incorrect totals.
+    for (txiter it : detachedDescendants) {
+        setEntries ancestors;
+        std::string dummy;
+        CalculateMemPoolAncestors(*it, ancestors, nNoLimit, nNoLimit, nNoLimit, nNoLimit, dummy, false);
+        uint64_t size = it->GetTxSize();
+        CAmount fees = it->GetModifiedFee();
+        int64_t sigops = it->GetSigOpCost();
+        uint64_t mweb_weight = it->GetMWEBWeight();
+        for (txiter ancestor : ancestors) {
+            size += ancestor->GetTxSize();
+            fees = SaturatingAdd(fees, ancestor->GetModifiedFee());
+            sigops += ancestor->GetSigOpCost();
+            mweb_weight += ancestor->GetMWEBWeight();
+        }
+        const uint64_t count = ancestors.size() + 1;
+        mapTx.modify(it, [=](CTxMemPoolEntry& e) {
+            e.SetAncestorState(size, fees, count, sigops, mweb_weight);
+        });
+    }
+    for (txiter it : detachedAncestors) {
+        setEntries descendants;
+        CalculateDescendants(it, descendants); // includes the entry itself
+        uint64_t size = 0;
+        CAmount fees = 0;
+        uint64_t mweb_weight = 0;
+        for (txiter descendant : descendants) {
+            size += descendant->GetTxSize();
+            fees = SaturatingAdd(fees, descendant->GetModifiedFee());
+            mweb_weight += descendant->GetMWEBWeight();
+        }
+        const uint64_t count = descendants.size();
+        mapTx.modify(it, [=](CTxMemPoolEntry& e) {
+            e.SetDescendantState(size, fees, count, mweb_weight);
+        });
+    }
 }
 
 void CTxMemPoolEntry::UpdateDescendantState(int64_t modifySize, CAmount modifyFee, int64_t modifyCount, int64_t modifyMWEBWeight)
@@ -438,6 +505,26 @@ void CTxMemPoolEntry::UpdateAncestorState(int64_t modifySize, CAmount modifyFee,
     assert(int(nSigOpCostWithAncestors) >= 0);
     nMWEBWeightWithAncestors += modifyMWEBWeight;
     assert(int64_t(nMWEBWeightWithAncestors) >= 0);
+}
+
+void CTxMemPoolEntry::SetDescendantState(uint64_t size, CAmount fees, uint64_t count, uint64_t mweb_weight)
+{
+    assert(count > 0);
+    nSizeWithDescendants = size;
+    nModFeesWithDescendants = fees;
+    nCountWithDescendants = count;
+    nMWEBWeightWithDescendants = mweb_weight;
+}
+
+void CTxMemPoolEntry::SetAncestorState(uint64_t size, CAmount fees, uint64_t count, int64_t sigops, uint64_t mweb_weight)
+{
+    assert(count > 0);
+    assert(sigops >= 0);
+    nSizeWithAncestors = size;
+    nModFeesWithAncestors = fees;
+    nCountWithAncestors = count;
+    nSigOpCostWithAncestors = sigops;
+    nMWEBWeightWithAncestors = mweb_weight;
 }
 
 void RecentMWEBTxCache::Put(const mw::Hash& kernel_id, const CTransactionRef& tx)

@@ -340,6 +340,49 @@ class MWEBMempoolTest(LitecoinTestFramework):
         # TODO: Test when mweb_tx is no longer valid
         # TODO: Test when attempting to spend an immature pegout
         
+    # Mining a wallet payment chain must leave an unmined child with exact totals and a usable block template.
+    def test_mined_chain_preserves_child_accounting(self):
+        self.stop_nodes()
+        self.start_nodes()
+        self.connect_all_nodes_to_node0(sync_mempools=False)
+        source, _, node = self.nodes
+        node.createwallet(wallet_name='mweb_removal_chain', descriptors=self.options.descriptors)
+        wallet = node.get_wallet_rpc('mweb_removal_chain')
+
+        self.log.info("Fund a wallet with one confirmed MWEB coin")
+        address = wallet.getnewaddress(address_type='mweb')
+        source.sendtoaddress(address, Decimal('5'))
+        self.generate(source, 1)
+        assert_equal(len(wallet.listunspent(addresses=[address])), 1)
+
+        self.log.info("Relay 24 chained wallet payments, then keep their child on one node")
+        recipient = source.getnewaddress(address_type='mweb')
+        # Leave room for one unmined child within the default 25-ancestor limit.
+        chain = [wallet.sendtoaddress(recipient, Decimal('0.01')) for _ in range(24)]
+        self.sync_mempools()
+        assert_equal(node.getmempoolentry(chain[-1])['ancestorcount'], len(chain))
+        self.disconnect_all_nodes()
+        child = wallet.sendtoaddress(recipient, Decimal('0.01'))
+        assert_equal(node.getmempoolentry(child)['depends'], [chain[-1]])
+        assert_equal(node.getmempoolentry(child)['ancestorcount'], len(chain) + 1)
+
+        self.log.info("Mine the known prefix and reconnect the node holding its child")
+        self.generate(source, 1, sync_fun=self.no_op)
+        self.connect_all_nodes_to_node0(sync_mempools=False)
+        assert_equal(node.getrawmempool(), [child])
+        entry = node.getmempoolentry(child)
+        assert_equal(entry['depends'], [])
+        assert_equal(entry['ancestorcount'], 1)
+        assert_equal(entry['ancestorsize'], entry['vsize'])
+        assert_equal(entry['ancestormwebweight'], entry['mwebweight'])
+        assert_equal(entry['fees']['ancestor'], entry['fees']['modified'])
+
+        self.log.info("Build a template and mine the remaining child")
+        node.getblocktemplate({'rules': ['segwit', 'mweb']})
+        self.generate(node, 1)
+        assert_equal(node.getrawmempool(), [])
+        assert_equal(wallet.gettransaction(child)['confirmations'], 1)
+
     def run_test(self):
         self.log.info("Setup MWEB chain")
         self.setup_mweb_chain(self.nodes[0])
@@ -360,6 +403,7 @@ class MWEBMempoolTest(LitecoinTestFramework):
         self.test_mweb_block_conflict_removal()
         self.test_mweb_aggregation()
         self.test_reorg()
+        self.test_mined_chain_preserves_child_accounting()
 
         # TODO: Test with orphaned MWEB txs
 
