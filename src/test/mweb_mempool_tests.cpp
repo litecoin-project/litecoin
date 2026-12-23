@@ -13,6 +13,7 @@
 #include <mw/crypto/PublicKeys.h>
 #include <mw/models/tx/MutableTx.h>
 #include <mw/node/CoinsView.h>
+#include <policy/packages.h>
 #include <policy/policy.h>
 #include <pow.h>
 #include <primitives/block.h>
@@ -1967,6 +1968,157 @@ BOOST_AUTO_TEST_CASE(failed_package_discards_temporary_mweb_coins)
     const auto retry = SubmitPackage({parent, valid_child});
     BOOST_REQUIRE_MESSAGE(retry.m_state.IsValid(), retry.m_state.ToString());
     CheckPool({parent, valid_child});
+}
+
+// MAIL-2026-PACKAGE-MWEB: two package parents that create the same MWEB output ID must be
+// rejected as a package conflict rather than admitted together and corrupting mapTxOutputs_MWEB.
+BOOST_AUTO_TEST_CASE(package_rejects_duplicate_mweb_output_ids)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+    const auto first_mweb = Spend(first_funding.GetOutputs().front(), 0);
+    const auto first = MakeTransactionRef(WithMWEB(first_mweb));
+    const auto& shared_output = first_mweb.GetOutputs().front();
+
+    // Build a second zero-fee parent from a distinct coin that creates the same MWEB output ID.
+    const auto second_mweb = WithOutputReplaced(Spend(second_funding.GetOutputs().front(), 0), 0, shared_output);
+    BOOST_REQUIRE(!second_mweb.GetTransaction()->Validate());
+    const auto second = MakeTransactionRef(WithMWEB(second_mweb));
+    BOOST_REQUIRE(first->GetHash() != second->GetHash());
+    BOOST_REQUIRE(first->mweb_tx.GetOutputIDs() == second->mweb_tx.GetOutputIDs());
+
+    // A fee-paying child spending the shared output satisfies child-with-parents for both parents.
+    const auto child = MakeTransactionRef(WithMWEB(Spend(shared_output)));
+    const auto independent = FundPegin(Pegin());
+    Accept(independent, CANONICAL_FEE + MWEB_FEE);
+
+    const auto dry_run = SubmitPackage({first, second, child}, /*test_accept=*/true);
+    BOOST_CHECK(dry_run.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(dry_run.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(dry_run.m_tx_results.empty());
+
+    const auto submitted = SubmitPackage({first, second, child});
+    BOOST_CHECK(submitted.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(submitted.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(submitted.m_tx_results.empty());
+
+    // Fee-paying transactions sharing an MWEB output ID must also be rejected on dry run.
+    const auto paid_first_mweb = Spend(first_funding.GetOutputs().front());
+    const auto paid_first = MakeTransactionRef(WithMWEB(paid_first_mweb));
+    const auto paid_second_mweb = WithOutputReplaced(Spend(second_funding.GetOutputs().front()), 0, paid_first_mweb.GetOutputs().front());
+    BOOST_REQUIRE(!paid_second_mweb.GetTransaction()->Validate());
+    const auto paid_second = MakeTransactionRef(WithMWEB(paid_second_mweb));
+    const auto paid_dry_run = SubmitPackage({paid_first, paid_second}, /*test_accept=*/true);
+    BOOST_CHECK(paid_dry_run.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(paid_dry_run.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(paid_dry_run.m_tx_results.empty());
+    CheckPool({independent});
+}
+
+// MAIL-2026-PACKAGE-MWEB: two package transactions that carry the same MWEB kernel ID must be
+// rejected as a package conflict in both parent-child and sibling-parent topologies rather than
+// admitted together and corrupting mapTxKernels_MWEB.
+BOOST_AUTO_TEST_CASE(package_rejects_duplicate_mweb_kernel_ids)
+{
+    const auto first_funding = FundMWEB();
+    const auto second_funding = FundMWEB();
+
+    const auto shared_blind = BlindingFactor::Random();
+    const auto shared_kernel = mw::Kernel::Create(shared_blind, std::nullopt, 0, std::nullopt, {}, std::nullopt, {});
+    const auto with_shared_kernel = [&](const test::Tx& tx) {
+        const auto& original = tx.GetTransaction();
+        auto kernels = original->GetKernels();
+        kernels.push_back(shared_kernel);
+        return test::Tx{mw::Transaction::Create(
+            Blinds(original->GetKernelOffset()).Sub(shared_blind).Total(), original->GetStealthOffset(),
+            original->GetInputs(), original->GetOutputs(), std::move(kernels)), tx.GetOutputs()};
+    };
+
+    const auto independent = FundPegin(Pegin());
+    Accept(independent, CANONICAL_FEE + MWEB_FEE);
+
+    // Parent and child sharing an MWEB kernel ID.
+    const auto parent_mweb = with_shared_kernel(Spend(first_funding.GetOutputs().front(), 0));
+    const auto child_mweb = with_shared_kernel(Spend(parent_mweb.GetOutputs().front()));
+    BOOST_REQUIRE(!parent_mweb.GetTransaction()->Validate());
+    BOOST_REQUIRE(!child_mweb.GetTransaction()->Validate());
+    const auto parent = MakeTransactionRef(WithMWEB(parent_mweb));
+    const auto child = MakeTransactionRef(WithMWEB(child_mweb));
+
+    const auto parent_child_dry_run = SubmitPackage({parent, child}, /*test_accept=*/true);
+    BOOST_CHECK(parent_child_dry_run.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(parent_child_dry_run.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(parent_child_dry_run.m_tx_results.empty());
+
+    const auto parent_child_submitted = SubmitPackage({parent, child});
+    BOOST_CHECK(parent_child_submitted.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(parent_child_submitted.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(parent_child_submitted.m_tx_results.empty());
+    CheckPool({independent});
+
+    // Two sibling parents sharing an MWEB kernel ID under a joining child.
+    const auto sibling_mweb = with_shared_kernel(Spend(second_funding.GetOutputs().front(), 0));
+    BOOST_REQUIRE(!sibling_mweb.GetTransaction()->Validate());
+    const auto sibling = MakeTransactionRef(WithMWEB(sibling_mweb));
+    const auto join_child = MakeTransactionRef(WithMWEB(Spend({parent_mweb.GetOutputs().front(), sibling_mweb.GetOutputs().front()})));
+
+    const auto siblings_dry_run = SubmitPackage({parent, sibling, join_child}, /*test_accept=*/true);
+    BOOST_CHECK(siblings_dry_run.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(siblings_dry_run.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(siblings_dry_run.m_tx_results.empty());
+
+    const auto siblings_submitted = SubmitPackage({parent, sibling, join_child});
+    BOOST_CHECK(siblings_submitted.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(siblings_submitted.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(siblings_submitted.m_tx_results.empty());
+
+    // Fee-paying transactions sharing an MWEB kernel ID must also be rejected on dry run.
+    const auto paid_first_mweb = with_shared_kernel(Spend(first_funding.GetOutputs().front()));
+    const auto paid_second_mweb = with_shared_kernel(Spend(second_funding.GetOutputs().front()));
+    BOOST_REQUIRE(!paid_first_mweb.GetTransaction()->Validate());
+    BOOST_REQUIRE(!paid_second_mweb.GetTransaction()->Validate());
+    const auto paid_dry_run = SubmitPackage({MakeTransactionRef(WithMWEB(paid_first_mweb)),
+        MakeTransactionRef(WithMWEB(paid_second_mweb))}, /*test_accept=*/true);
+    BOOST_CHECK(paid_dry_run.m_state.GetResult() == PackageValidationResult::PCKG_POLICY);
+    BOOST_CHECK_EQUAL(paid_dry_run.m_state.GetRejectReason(), "conflict-in-package");
+    BOOST_CHECK(paid_dry_run.m_tx_results.empty());
+    CheckPool({independent});
+}
+
+// Duplicate MWEB outputs or kernels inside a single transaction must not be misclassified as a
+// cross-transaction package conflict; CheckPackage leaves them for per-transaction validation.
+BOOST_AUTO_TEST_CASE(package_check_defers_intra_tx_mweb_duplicates)
+{
+    const auto funding = FundMWEB();
+    const auto base = Spend(funding.GetOutputs().front());
+    const auto& original = base.GetTransaction();
+
+    auto dup_outputs = original->GetOutputs();
+    dup_outputs.push_back(dup_outputs.front());
+    const auto tx_dup_outputs = MakeTransactionRef(WithMWEB(test::Tx{
+        mw::Transaction::Create(original->GetKernelOffset(), original->GetStealthOffset(),
+            original->GetInputs(), std::move(dup_outputs), original->GetKernels()),
+        {}}));
+
+    PackageValidationState dup_output_state;
+    BOOST_CHECK(CheckPackage({tx_dup_outputs}, dup_output_state));
+    const auto dup_output_result = SubmitPackage({tx_dup_outputs}, /*test_accept=*/true);
+    BOOST_CHECK(dup_output_result.m_state.GetResult() == PackageValidationResult::PCKG_TX);
+    BOOST_CHECK_EQUAL(dup_output_result.m_state.GetRejectReason(), "transaction failed");
+
+    auto dup_kernels = original->GetKernels();
+    dup_kernels.push_back(dup_kernels.front());
+    const auto tx_dup_kernels = MakeTransactionRef(WithMWEB(test::Tx{
+        mw::Transaction::Create(original->GetKernelOffset(), original->GetStealthOffset(),
+            original->GetInputs(), original->GetOutputs(), std::move(dup_kernels)),
+        {}}));
+
+    PackageValidationState dup_kernel_state;
+    BOOST_CHECK(CheckPackage({tx_dup_kernels}, dup_kernel_state));
+    const auto dup_kernel_result = SubmitPackage({tx_dup_kernels}, /*test_accept=*/true);
+    BOOST_CHECK(dup_kernel_result.m_state.GetResult() == PackageValidationResult::PCKG_TX);
+    BOOST_CHECK_EQUAL(dup_kernel_result.m_state.GetRejectReason(), "transaction failed");
+    CheckPool({});
 }
 
 BOOST_AUTO_TEST_SUITE_END()

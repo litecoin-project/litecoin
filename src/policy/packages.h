@@ -40,7 +40,7 @@ enum class PackageValidationResult {
 };
 
 /** A package is an ordered list of transactions. The transactions cannot conflict with (spend the
- * same inputs as) one another. */
+ * same inputs as, or share MWEB output or kernel IDs with) one another. */
 using Package = std::vector<CTransactionRef>;
 
 class PackageValidationState : public ValidationState<PackageValidationResult> {};
@@ -49,7 +49,7 @@ class PackageValidationState : public ValidationState<PackageValidationResult> {
  * 1. The number of transactions cannot exceed MAX_PACKAGE_COUNT.
  * 2. The total virtual size cannot exceed MAX_PACKAGE_SIZE.
  * 3. If any dependencies exist between transactions, parents must appear before children.
- * 4. Transactions cannot conflict, i.e., spend the same inputs.
+ * 4. Transactions cannot conflict, i.e., spend the same inputs or share MWEB output or kernel IDs.
  */
 bool CheckPackage(const Package& txns, PackageValidationState& state);
 

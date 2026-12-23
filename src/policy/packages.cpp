@@ -52,8 +52,11 @@ bool CheckPackage(const Package& txns, PackageValidationState& state)
         }
     }
 
-    // Don't allow any conflicting transactions, i.e. spending the same inputs, in a package.
+    // Don't allow any conflicting transactions, i.e. spending the same inputs or sharing
+    // MWEB output or kernel IDs, in a package.
     std::unordered_set<AnyOutputID, SaltedOutputIDHasher> inputs_seen;
+    std::unordered_set<mw::Hash, SaltedMWHashHasher> mweb_outputs_seen;
+    std::unordered_set<mw::Hash, SaltedMWHashHasher> mweb_kernels_seen;
     for (const auto& tx : txns) {
         std::vector<AnyInput> inputs = tx->GetInputs();
         for (const AnyInput& input : inputs) {
@@ -62,11 +65,33 @@ bool CheckPackage(const Package& txns, PackageValidationState& state)
                 return state.Invalid(PackageValidationResult::PCKG_POLICY, "conflict-in-package");
             }
         }
-        // Batch-add all the inputs for a tx at a time. If we added them 1 at a time, we could
-        // catch duplicate inputs within a single tx.  This is a more severe, consensus error,
-        // and we want to report that from CheckTransaction instead.
+        if (tx->HasMWEBTx()) {
+            for (const mw::Output& output : tx->mweb_tx.m_transaction->GetOutputs()) {
+                if (mweb_outputs_seen.find(output.GetOutputID()) != mweb_outputs_seen.end()) {
+                    // This MWEB output is also created by another tx in the package.
+                    return state.Invalid(PackageValidationResult::PCKG_POLICY, "conflict-in-package");
+                }
+            }
+            for (const mw::Kernel& kernel : tx->mweb_tx.m_transaction->GetKernels()) {
+                if (mweb_kernels_seen.find(kernel.GetKernelID()) != mweb_kernels_seen.end()) {
+                    // This MWEB kernel is also present in another tx in the package.
+                    return state.Invalid(PackageValidationResult::PCKG_POLICY, "conflict-in-package");
+                }
+            }
+        }
+        // Batch-add all inputs, MWEB outputs, and MWEB kernels for a tx at a time. If we added
+        // them 1 at a time, we could catch duplicates within a single tx. This is a more severe,
+        // consensus error, and we want to report that from per-transaction validation instead.
         for (const AnyInput& input : inputs) {
             inputs_seen.insert(input.GetID());
+        }
+        if (tx->HasMWEBTx()) {
+            for (const mw::Output& output : tx->mweb_tx.m_transaction->GetOutputs()) {
+                mweb_outputs_seen.insert(output.GetOutputID());
+            }
+            for (const mw::Kernel& kernel : tx->mweb_tx.m_transaction->GetKernels()) {
+                mweb_kernels_seen.insert(kernel.GetKernelID());
+            }
         }
     }
     return true;
