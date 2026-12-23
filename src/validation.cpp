@@ -3750,13 +3750,26 @@ bool IsBlockMutated(const CBlock& block, const Consensus::Params& consensusParam
         return true;
     }
 
-    // The MWEB extension block, the HogEx marker and any attached MWEB
-    // transaction data are not committed by the block hash either; they are
-    // tied to it through the HogEx transaction and the committed MWEB header.
-    // MWEB::Node::ContextualCheckBlock classifies exactly the failures of
-    // those uncommitted bytes as BLOCK_MUTATED; its BLOCK_CONSENSUS failures
-    // all concern data the block hash commits to, which a relaying peer
-    // cannot alter, so they are left for block validation to attribute.
+    // MWEB transaction data attached to a transaction of the block is covered
+    // neither by the txid nor, for the coinbase, by the witness commitment,
+    // and a block may not hold any (MWEB::Node::CheckBlock). A copy that has
+    // some is refused here, so that only its sender is blamed: CheckBlock()
+    // would refuse it later, and the peer blamed then is the one recorded for
+    // the block's hash, which is the sender of the right copy if that one is
+    // stored but not connected yet.
+    BlockValidationState attached_state;
+    if (!MWEB::Node::CheckBlock(block, attached_state)) {
+        LogPrint(BCLog::VALIDATION, "Caught mutated block: %s\n", attached_state.ToString());
+        return true;
+    }
+
+    // The MWEB extension block and the HogEx marker are not committed by the
+    // block hash either; they are tied to it through the HogEx transaction and
+    // the committed MWEB header. MWEB::Node::ContextualCheckBlock classifies
+    // exactly the failures of those uncommitted bytes as BLOCK_MUTATED; its
+    // BLOCK_CONSENSUS failures all concern data the block hash commits to,
+    // which a relaying peer cannot alter, so they are left for block
+    // validation to attribute.
     BlockValidationState mweb_state;
     if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, prev_block, mweb_state) &&
         mweb_state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {

@@ -4,6 +4,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """A connect-time MWEB mutation is blamed on the peer that supplied the body.
 
+A copy of a stored block with MWEB data attached to one of its transactions
+has the block's hash, txids and witness commitment. Such data is not allowed in
+a block, so the copy is refused as soon as it arrives, and only its sender is
+blamed: not the honest peer whose body of the block is stored.
+
 An MWEB body is not committed by the block hash, and some of its mutations
 (a swapped input commitment, say) pass the stateless accept-time checks and
 are only rejected when the block connects to the MWEB UTXO set
@@ -22,7 +27,7 @@ body is not.
 import copy
 
 from test_framework.ltc_util import setup_mweb_chain
-from test_framework.messages import CBlock, CBlockHeader, FromHex, msg_block, msg_headers
+from test_framework.messages import CBlock, CBlockHeader, FromHex, MWEBKernel, MWEBTransaction, msg_block, msg_headers
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -66,6 +71,25 @@ class MWEBP2PMutatedBlockAttributionTest(BitcoinTestFramework):
         assert_equal(len(spender0.listunspent(addresses=[spender0_addr])), 1)
         assert_equal(len(spender1.listunspent(addresses=[spender1_addr])), 1)
         return miner, spender0, spender1
+
+    def with_attached_mweb_data(self, block):
+        """Return a copy of the block with the same hash whose coinbase carries MWEB transaction data."""
+        kernel = MWEBKernel()
+        kernel.excess = int.from_bytes(b"\x08" + b"\x11" * 32, "little")
+        kernel.signature = int.from_bytes(b"\x22" * 64, "little")
+        kernel.rehash()
+        mweb_tx = MWEBTransaction()
+        mweb_tx.body.kernels = [kernel]
+        mweb_tx.rehash()
+        attached = copy.deepcopy(block)
+        attached.vtx[0].mweb_tx = mweb_tx
+        attached.vtx[0].rehash()
+        attached.rehash()
+        original_coinbase = copy.deepcopy(block.vtx[0])
+        original_coinbase.rehash()
+        assert_equal(attached.sha256, block.sha256)
+        assert_equal(attached.vtx[0].sha256, original_coinbase.sha256)
+        return attached
 
     def swap_input_commitments(self, valid_block):
         """Return a copy of the block with the same hash whose MWEB input commitments are swapped."""
@@ -119,6 +143,16 @@ class MWEBP2PMutatedBlockAttributionTest(BitcoinTestFramework):
 
         self.log.info("The child is stored but cannot connect while the parent is missing")
         honest_peer.send_and_ping(msg_block(copy.deepcopy(child)))
+        assert_equal(victim.getbestblockhash(), original_tip)
+
+        self.log.info("A copy of the stored child with MWEB data attached to its coinbase is blamed on its sender only")
+        copier = victim.add_p2p_connection(P2PInterface())
+        copier_id = max(peer['id'] for peer in victim.getpeerinfo())
+        with victim.assert_debug_log(expected_msgs=["Received mutated block from peer=%d" % copier_id]):
+            copier.send_message(msg_block(self.with_attached_mweb_data(child)))
+            copier.wait_for_disconnect()
+        honest_peer.sync_with_ping()
+        assert honest_peer.is_connected
         assert_equal(victim.getbestblockhash(), original_tip)
 
         self.log.info("The attacker's connect-failing parent body is stored first")
