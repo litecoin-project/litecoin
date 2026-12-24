@@ -1268,6 +1268,8 @@ BOOST_AUTO_TEST_CASE(update_psbt_output)
     BOOST_CHECK(psbt.outputs[2].hd_keypaths.empty());
 }
 
+// Verify PSBTInput::GetUTXO validates non_witness_utxo hash/index bounds,
+// falls back to witness_utxo, and rejects missing prev_out or MWEB inputs.
 BOOST_AUTO_TEST_CASE(psbt_input_get_utxo)
 {
     CMutableTransaction prev;
@@ -1288,8 +1290,22 @@ BOOST_AUTO_TEST_CASE(psbt_input_get_utxo)
         input.prev_out = 5;
         BOOST_CHECK(!input.GetUTXO(utxo));
 
+        input.prev_out = std::nullopt;
+        BOOST_CHECK(!input.GetUTXO(utxo));
+
         input.prev_out = 0;
         input.prev_txid = uint256::ONE;
+        BOOST_CHECK(!input.GetUTXO(utxo));
+    }
+    // MWEB inputs never resolve a canonical UTXO even if non_witness_utxo is populated.
+    {
+        PSBTInput input(2);
+        input.mweb_output_id = TestHash(9);
+        input.non_witness_utxo = prev_ref;
+        BOOST_CHECK(!input.GetUTXO(utxo));
+
+        input.prev_txid = prev_ref->GetHash();
+        input.prev_out = 0;
         BOOST_CHECK(!input.GetUTXO(utxo));
     }
     // witness_utxo fallback
@@ -1307,6 +1323,66 @@ BOOST_AUTO_TEST_CASE(psbt_input_get_utxo)
         input.prev_txid = uint256::ONE;
         input.prev_out = 0;
         BOOST_CHECK(!input.GetUTXO(utxo));
+    }
+}
+
+// Verify PSBTv2 deserialization rejects MWEB inputs carrying non_witness_utxo
+// regardless of prev_out presence or validity, and that SignPSBTInput safely
+// skips an in-memory MWEB input with non_witness_utxo and empty prev_out.
+BOOST_AUTO_TEST_CASE(v2_mweb_input_rejects_non_witness_utxo)
+{
+    CMutableTransaction prev;
+    prev.nVersion = 2;
+    prev.vin.emplace_back(COutPoint(uint256::ONE, 0));
+    prev.vout.emplace_back(1'000, CScript() << OP_TRUE);
+    const CTransactionRef prev_ref = MakeTransactionRef(prev);
+
+    CDataStream prev_stream(SER_NETWORK, PROTOCOL_VERSION);
+    prev_stream << prev;
+    const std::vector<unsigned char> prev_bytes = ToBytes(prev_stream);
+
+    // MWEB input with non_witness_utxo and omitted prev_out.
+    {
+        RawMap mweb_in = V2MWEBInputMap();
+        mweb_in.push_back(Entry(PSBT_IN_NON_WITNESS_UTXO, prev_bytes));
+        CheckDecodeFails(
+            BuildRawPSBT({V2GlobalMap(1, 1), mweb_in, V2CanonicalOutputMap()}),
+            "Non-witness UTXO is not allowed for MWEB inputs");
+    }
+
+    // MWEB input with non_witness_utxo and out-of-bounds prev_out.
+    {
+        RawMap mweb_in = V2MWEBInputMap();
+        mweb_in.push_back(Entry(PSBT_IN_NON_WITNESS_UTXO, prev_bytes));
+        mweb_in.push_back(Entry(PSBT_IN_OUTPUT_INDEX, Payload(uint32_t{5})));
+        CheckDecodeFails(
+            BuildRawPSBT({V2GlobalMap(1, 1), mweb_in, V2CanonicalOutputMap()}),
+            "Non-witness UTXO is not allowed for MWEB inputs");
+    }
+
+    // MWEB input with non_witness_utxo and matching prev_txid/prev_out.
+    {
+        RawMap mweb_in = V2MWEBInputMap();
+        mweb_in.push_back(Entry(PSBT_IN_NON_WITNESS_UTXO, prev_bytes));
+        mweb_in.push_back(Entry(PSBT_IN_PREVIOUS_TXID, Payload(prev_ref->GetHash())));
+        mweb_in.push_back(Entry(PSBT_IN_OUTPUT_INDEX, Payload(uint32_t{0})));
+        CheckDecodeFails(
+            BuildRawPSBT({V2GlobalMap(1, 1), mweb_in, V2CanonicalOutputMap()}),
+            "Non-witness UTXO is not allowed for MWEB inputs");
+    }
+
+    // Defense-in-depth: SignPSBTInput must return false without dereferencing empty prev_out.
+    {
+        PartiallySignedTransaction psbt;
+        psbt.m_psbt_version = 2;
+        psbt.tx_version = 2;
+        PSBTInput input(2);
+        input.mweb_output_id = TestHash(9);
+        input.non_witness_utxo = prev_ref;
+        psbt.inputs.push_back(std::move(input));
+
+        FlatSigningProvider provider;
+        BOOST_CHECK(!SignPSBTInput(provider, psbt, 0, nullptr));
     }
 }
 

@@ -214,11 +214,13 @@ PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std
     // Fetch previous transactions:
     // First, look in the txindex and the mempool
     for (PSBTInput& psbt_input : psbtx.inputs) {
-        // The `non_witness_utxo` is the whole previous transaction
-        if (psbt_input.non_witness_utxo) continue;
-
         if (psbt_input.IsMWEB()) {
             coins[psbt_input.GetID()]; // Create empty map entry keyed by MWEB output id.
+            continue;
+        }
+
+        // The `non_witness_utxo` is the whole previous transaction
+        if (psbt_input.non_witness_utxo) {
             continue;
         }
 
@@ -1306,13 +1308,14 @@ static RPCHelpMan decodepsbt()
             have_a_utxo = true;
         }
         if (input.non_witness_utxo) {
-            txout = input.non_witness_utxo->vout[*input.prev_out];
+            if (!input.IsMWEB() && input.prev_out.has_value() && *input.prev_out < input.non_witness_utxo->vout.size()) {
+                txout = input.non_witness_utxo->vout[*input.prev_out];
+                have_a_utxo = true;
+            }
 
             UniValue non_wit(UniValue::VOBJ);
             TxToUniv(*input.non_witness_utxo, /*block_hash=*/uint256(), /*entry=*/non_wit, /*include_hex=*/false);
             in.pushKV("non_witness_utxo", std::move(non_wit));
-
-            have_a_utxo = true;
         }
         if (input.IsMWEB()) {
             if (input.mweb_amount.has_value()) {

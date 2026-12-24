@@ -308,8 +308,11 @@ bool PartiallySignedTransaction::AddOutput(const PSBTOutput& psbtout)
 
 bool PSBTInput::GetUTXO(CTxOut& utxo) const
 {
+    if (IsMWEB()) {
+        return false;
+    }
     if (non_witness_utxo) {
-        if (prev_out >= non_witness_utxo->vout.size()) {
+        if (!prev_out.has_value() || *prev_out >= non_witness_utxo->vout.size()) {
             return false;
         }
         if (non_witness_utxo->GetHash() != prev_txid) {
@@ -697,6 +700,10 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
         return true;
     }
 
+    if (input.IsMWEB()) {
+        return false;
+    }
+
     // Fill SignatureData with input info
     SignatureData sigdata;
     input.FillSignatureData(sigdata);
@@ -706,6 +713,9 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
     CTxOut utxo;
 
     if (input.non_witness_utxo) {
+        if (!input.prev_out.has_value()) {
+            return false;
+        }
         // If we're taking our information from a non-witness UTXO, verify that it matches the prevout.
         COutPoint prevout = input.GetOutPoint();
         if (prevout.n >= input.non_witness_utxo->vout.size()) {

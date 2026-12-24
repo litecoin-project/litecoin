@@ -1127,6 +1127,9 @@ struct PSBTInput
                 throw std::ios_base::failure("Previous output's index is required in PSBTv2");
             }
         }
+        if (IsMWEB() && non_witness_utxo) {
+            throw std::ios_base::failure("Non-witness UTXO is not allowed for MWEB inputs");
+        }
     }
 
     template <typename Stream>

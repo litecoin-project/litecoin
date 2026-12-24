@@ -754,7 +754,7 @@ TransactionError LegacyScriptPubKeyMan::FillPSBT(PartiallySignedTransaction& psb
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         PSBTInput& input = psbtx.inputs.at(i);
 
-        if (PSBTInputSigned(input)) {
+        if (input.IsMWEB() || PSBTInputSigned(input)) {
             continue;
         }
 
@@ -765,7 +765,7 @@ TransactionError LegacyScriptPubKeyMan::FillPSBT(PartiallySignedTransaction& psb
 
         // Check non_witness_utxo has specified prevout
         if (input.non_witness_utxo) {
-            if (*input.prev_out >= input.non_witness_utxo->vout.size()) {
+            if (!input.prev_out.has_value() || *input.prev_out >= input.non_witness_utxo->vout.size()) {
                 return TransactionError::MISSING_INPUTS;
             }
         } else if (input.witness_utxo.IsNull()) {
@@ -3003,7 +3003,7 @@ TransactionError DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction&
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         PSBTInput& input = psbtx.inputs.at(i);
 
-        if (PSBTInputSigned(input)) {
+        if (input.IsMWEB() || PSBTInputSigned(input)) {
             continue;
         }
 
@@ -3017,7 +3017,7 @@ TransactionError DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTransaction&
         if (!input.witness_utxo.IsNull()) {
             script = input.witness_utxo.scriptPubKey;
         } else if (input.non_witness_utxo) {
-            if (*input.prev_out >= input.non_witness_utxo->vout.size()) {
+            if (!input.prev_out.has_value() || *input.prev_out >= input.non_witness_utxo->vout.size()) {
                 return TransactionError::MISSING_INPUTS;
             }
             script = input.non_witness_utxo->vout[*input.prev_out].scriptPubKey;

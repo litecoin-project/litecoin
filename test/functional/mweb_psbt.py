@@ -5,24 +5,32 @@
 """Tests PSBT functionality for MWEB transactions."""
 
 from decimal import Decimal
+import struct
 
-from test_framework.messages import COIN, CTxOut
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, ser_compact_size
 from test_framework.psbt import (
     PSBT,
     PSBTMap,
+    PSBT_GLOBAL_INPUT_COUNT,
     PSBT_GLOBAL_MWEB_TX_OFFSET,
     PSBT_GLOBAL_MWEB_TX_STEALTH_OFFSET,
+    PSBT_GLOBAL_OUTPUT_COUNT,
     PSBT_GLOBAL_TX_MODIFIABLE,
+    PSBT_GLOBAL_TX_VERSION,
     PSBT_GLOBAL_UNSIGNED_TX,
+    PSBT_GLOBAL_VERSION,
     PSBT_IN_MWEB_ADDR_DESCRIPTOR,
     PSBT_IN_MWEB_AMOUNT,
     PSBT_IN_MWEB_COMMIT,
     PSBT_IN_MWEB_EXTRA_DATA,
     PSBT_IN_MWEB_FEATURES,
     PSBT_IN_MWEB_INPUT_SIG,
+    PSBT_IN_MWEB_OUTPUT_ID,
     PSBT_IN_MWEB_OUTPUT_PUBKEY,
     PSBT_IN_MWEB_KEY_EXCHANGE_PK,
     PSBT_IN_NON_WITNESS_UTXO,
+    PSBT_IN_OUTPUT_INDEX,
+    PSBT_IN_PREVIOUS_TXID,
     PSBT_IN_WITNESS_UTXO,
     PSBT_KERN_EXTRA_DATA,
     PSBT_KERN_FEATURES,
@@ -786,6 +794,47 @@ class MWEBPsbtTest(LitecoinTestFramework):
             assert_equal(psbt.version, 0)
             psbt.g.map[global_key] = b"\x01" * 32
             assert_raises_rpc_error(-22, f"TX decode failed {error}", self.nodes[0].decodepsbt, psbt.to_base64())
+
+        # PSBTv2 MWEB inputs must not carry PSBT_IN_NON_WITNESS_UTXO, with or
+        # without prev_out/prev_txid.
+        prev_tx = CTransaction()
+        prev_tx.nVersion = 2
+        prev_tx.vin = [CTxIn(COutPoint(1, 0))]
+        prev_tx.vout = [CTxOut(1000, CScript([OP_9]))]
+        prev_tx.rehash()
+        prev_tx_bytes = prev_tx.serialize_with_witness()
+
+        for extra_input_fields in [
+            {},
+            {PSBT_IN_OUTPUT_INDEX: struct.pack("<I", 5)},
+            {
+                PSBT_IN_PREVIOUS_TXID: prev_tx.sha256.to_bytes(32, "little"),
+                PSBT_IN_OUTPUT_INDEX: struct.pack("<I", 0),
+            },
+        ]:
+            in_map = {
+                PSBT_IN_MWEB_OUTPUT_ID: b"\x09" * 32,
+                PSBT_IN_NON_WITNESS_UTXO: prev_tx_bytes,
+                **extra_input_fields,
+            }
+            psbt = PSBT(
+                g=PSBTMap({
+                    PSBT_GLOBAL_TX_VERSION: struct.pack("<i", 2),
+                    PSBT_GLOBAL_INPUT_COUNT: ser_compact_size(1),
+                    PSBT_GLOBAL_OUTPUT_COUNT: ser_compact_size(1),
+                    PSBT_GLOBAL_VERSION: struct.pack("<I", 2),
+                }),
+                i=[PSBTMap(in_map)],
+                o=[PSBTMap({
+                    PSBT_OUT_AMOUNT: struct.pack("<q", 1000),
+                    PSBT_OUT_SCRIPT: bytes(CScript([OP_9])),
+                })],
+            )
+            psbt.version = 2
+            psbt_b64 = psbt.to_base64()
+            expected_err = "TX decode failed Non-witness UTXO is not allowed for MWEB inputs"
+            assert_raises_rpc_error(-22, expected_err, self.nodes[0].decodepsbt, psbt_b64)
+            assert_raises_rpc_error(-22, expected_err, self.nodes[0].utxoupdatepsbt, psbt_b64)
 
 
 if __name__ == '__main__':
