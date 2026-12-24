@@ -306,6 +306,11 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 // it is safe to assume that this input is solvable if input_bytes is greater -1.
                 bool solvable = input_bytes > -1;
                 bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable));
+#ifdef ENABLE_REGTEST_PQ
+                // Only the dedicated migration signer can spend regtest hybrid outputs.
+                const auto& program = txout.scriptPubKey;
+                if (Params().GetConsensus().regtest_pq && program.size() == 34 && program[0] == OP_4 && program[1] == 32) spendable = false;
+#endif
 
                 // Filter by spendable outputs only
                 if (!spendable && only_spendable) continue;

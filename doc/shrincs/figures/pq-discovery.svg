@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="460" viewBox="0 0 1120 460" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Outputs found after restoring the same keys</title>
+<desc id="description">A gap of 20 found two outputs using unspent coins and four using history. Scanning indices zero through 255 found all 16 outputs in this fixture.</desc>
+<rect x="0" y="0" width="1120" height="460" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Outputs found after restoring the same keys</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Two hybrid schemes  /  receive and change  /  16 outputs across 14 scripts</text>
+<text x="42" y="149" font-size="20" fill="#415a74" text-anchor="start" font-weight="700">Search per branch and scheme</text>
+<text x="475" y="149" font-size="20" fill="#415a74" text-anchor="start" font-weight="700">Share of outputs found</text>
+<text x="960" y="149" font-size="20" fill="#415a74" text-anchor="end" font-weight="700">Found</text>
+<text x="1076" y="149" font-size="20" fill="#415a74" text-anchor="end" font-weight="700">Missed</text>
+<text x="42" y="196" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">First 3 indices</text>
+<rect x="475" y="179" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="179" width="45.625" height="20" rx="0" fill="#245db7"/>
+<text x="960" y="197" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">2</text>
+<text x="1076" y="197" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">14</text>
+<text x="42" y="242" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">First 20 indices</text>
+<rect x="475" y="225" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="225" width="45.625" height="20" rx="0" fill="#245db7"/>
+<text x="960" y="243" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">2</text>
+<text x="1076" y="243" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">14</text>
+<text x="42" y="288" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">First 128 indices</text>
+<rect x="475" y="271" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="271" width="228.125" height="20" rx="0" fill="#245db7"/>
+<text x="960" y="289" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">10</text>
+<text x="1076" y="289" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">6</text>
+<text x="42" y="334" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">First 256 indices</text>
+<rect x="475" y="317" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="317" width="365" height="20" rx="0" fill="#007467"/>
+<text x="960" y="335" font-size="23" fill="#007467" text-anchor="end" font-weight="700">16</text>
+<text x="1076" y="335" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">0</text>
+<text x="42" y="380" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Gap of 20 using unspent outputs</text>
+<rect x="475" y="363" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="363" width="45.625" height="20" rx="0" fill="#245db7"/>
+<text x="960" y="381" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">2</text>
+<text x="1076" y="381" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">14</text>
+<text x="42" y="426" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">Gap of 20 using block history</text>
+<rect x="475" y="409" width="365" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="475" y="409" width="91.25" height="20" rx="0" fill="#245db7"/>
+<text x="960" y="427" font-size="23" fill="#245db7" text-anchor="end" font-weight="700">4</text>
+<text x="1076" y="427" font-size="23" fill="#122d4e" text-anchor="end" font-weight="700">12</text>
+</svg>

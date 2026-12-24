@@ -48,6 +48,7 @@ DIST_CONTRIB = \
 	       $(top_srcdir)/test/sanitizer_suppressions/ubsan \
 	       $(top_srcdir)/contrib/linearize/linearize-data.py \
 	       $(top_srcdir)/contrib/linearize/linearize-hashes.py \
+	       $(top_srcdir)/contrib/ltc-shrincs/vectors.json \
 	       $(top_srcdir)/contrib/signet/miner
 
 DIST_SHARE = \

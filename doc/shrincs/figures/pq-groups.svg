@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="460" viewBox="0 0 1120 460" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Eight inputs, one output, different key layouts</title>
+<desc id="description">With one script ML-DSA falls from 8,058 to 1,343 vB and Falcon from 3,720 to 801 vB. With eight different scripts neither scheme saves space.</desc>
+<rect x="0" y="0" width="1120" height="460" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Eight inputs, one output, different key layouts</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Virtual bytes per transaction  /  same scale for both hybrid schemes</text>
+<text x="42" y="149" font-size="20" fill="#415a74" text-anchor="start" font-weight="700">Spending rule and input order</text>
+<text x="440" y="149" font-size="20" fill="#415a74" text-anchor="start" font-weight="700">ML-DSA-44 + Schnorr</text>
+<text x="42" y="201" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">v4   Individual proofs</text>
+<rect x="440" y="184" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="440" y="184" width="214" height="20" rx="0" fill="#245db7"/>
+<text x="738" y="202" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">8,058</text>
+<text x="42" y="254" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">v5   Eight different scripts</text>
+<rect x="440" y="237" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="440" y="237" width="214" height="20" rx="0" fill="#245db7"/>
+<text x="738" y="255" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">8,058</text>
+<text x="42" y="307" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">v5   Two scripts, alternating</text>
+<rect x="440" y="290" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="440" y="290" width="214" height="20" rx="0" fill="#245db7"/>
+<text x="738" y="308" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">8,058</text>
+<text x="42" y="360" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">v5   Two runs of four</text>
+<rect x="440" y="343" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="440" y="343" width="61.1353" height="20" rx="0" fill="#007467"/>
+<text x="738" y="361" font-size="22" fill="#007467" text-anchor="end" font-weight="700">2,302</text>
+<text x="42" y="413" font-size="22" fill="#122d4e" text-anchor="start" font-weight="700">v5   One repeated script</text>
+<rect x="440" y="396" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="440" y="396" width="35.6667" height="20" rx="0" fill="#007467"/>
+<text x="738" y="414" font-size="22" fill="#007467" text-anchor="end" font-weight="700">1,343</text>
+<text x="785" y="149" font-size="20" fill="#415a74" text-anchor="start" font-weight="700">Falcon-padded-512 + Schnorr</text>
+<rect x="785" y="184" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="785" y="184" width="98.7937" height="20" rx="0" fill="#245db7"/>
+<text x="1083" y="202" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">3,720</text>
+<rect x="785" y="237" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="785" y="237" width="98.7937" height="20" rx="0" fill="#245db7"/>
+<text x="1083" y="255" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">3,720</text>
+<rect x="785" y="290" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="785" y="290" width="98.7937" height="20" rx="0" fill="#245db7"/>
+<text x="1083" y="308" font-size="22" fill="#245db7" text-anchor="end" font-weight="700">3,720</text>
+<rect x="785" y="343" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="785" y="343" width="32.347" height="20" rx="0" fill="#007467"/>
+<text x="1083" y="361" font-size="22" fill="#007467" text-anchor="end" font-weight="700">1,218</text>
+<rect x="785" y="396" width="214" height="20" rx="0" fill="#e3ecf4"/>
+<rect x="785" y="396" width="21.2725" height="20" rx="0" fill="#007467"/>
+<text x="1083" y="414" font-size="22" fill="#007467" text-anchor="end" font-weight="700">801</text>
+</svg>

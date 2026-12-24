@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="610" viewBox="0 0 1120 610" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">How much does batching save?</title>
+<desc id="description">For ten recipients the cost per payment is 67.5 vB with a shared input and 239.6 vB with ten inputs.</desc>
+<rect x="0" y="0" width="1120" height="610" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">How much does batching save?</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Model  /  Minimum SHRINCS signatures, one output per recipient and one change output.</text>
+<text x="44" y="151" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Virtual bytes per recipient</text>
+<path d="M95 508.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="514.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">0</text>
+<path d="M95 453.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="459.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">50</text>
+<path d="M95 398.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="404.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">100</text>
+<path d="M95 343.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="349.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">150</text>
+<path d="M95 288.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="294.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">200</text>
+<path d="M95 233.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="239.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">250</text>
+<path d="M95 178.0 H817" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="78" y="184.0" font-size="19" fill="#415a74" text-anchor="end" font-weight="400">300</text>
+<text x="95" y="542" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">1</text>
+<text x="247" y="542" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">5</text>
+<text x="437" y="542" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">10</text>
+<text x="627" y="542" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">15</text>
+<text x="817" y="542" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">20</text>
+<text x="456" y="582" font-size="19" fill="#415a74" text-anchor="middle" font-weight="400">Recipients per transaction</text>
+<circle cx="95" cy="191.2" r="5" fill="#007467"/>
+<circle cx="247" cy="238.5" r="5" fill="#007467"/>
+<circle cx="437" cy="244.44" r="5" fill="#007467"/>
+<text x="437" y="227.44" font-size="22" fill="#007467" text-anchor="middle" font-weight="700">239.6</text>
+<circle cx="627" cy="246.35" r="5" fill="#007467"/>
+<circle cx="817" cy="247.36" r="5" fill="#007467"/>
+<path d="M95 191.2 L133 220.9 L171 230.43 L209 235.47 L247 238.5 L285 240.52 L323 241.8 L361 242.9 L399 243.76 L437 244.44 L475 244.9 L513 245.38 L551 245.78 L589 246.12 L627 246.35 L665 246.61 L703 246.85 L741 247.06 L779 247.18 L817 247.36" stroke="#007467" stroke-width="4" fill="none" stroke-dasharray="10 7"/>
+<text x="846" y="242.36" font-size="21" fill="#007467" text-anchor="start" font-weight="700">One input each</text>
+<text x="846" y="271.36" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">236.95 vB per payment</text>
+<circle cx="95" cy="191.2" r="5" fill="#245db7"/>
+<circle cx="247" cy="406.8" r="5" fill="#245db7"/>
+<circle cx="437" cy="433.75" r="5" fill="#245db7"/>
+<text x="437" y="416.75" font-size="22" fill="#245db7" text-anchor="middle" font-weight="700">67.5</text>
+<circle cx="627" cy="442.73" r="5" fill="#245db7"/>
+<circle cx="817" cy="447.23" r="5" fill="#245db7"/>
+<path d="M95 191.2 L133 325.95 L171 370.87 L209 393.32 L247 406.8 L285 415.78 L323 422.2 L361 427.01 L399 430.76 L437 433.75 L475 436.2 L513 438.24 L551 439.97 L589 441.45 L627 442.73 L665 443.86 L703 444.85 L741 445.73 L779 446.52 L817 447.23" stroke="#245db7" stroke-width="4" fill="none"/>
+<text x="846" y="442.23" font-size="21" fill="#245db7" text-anchor="start" font-weight="700">One shared input</text>
+<text x="846" y="471.23" font-size="19" fill="#415a74" text-anchor="start" font-weight="400">55.25 vB per payment</text>
+</svg>

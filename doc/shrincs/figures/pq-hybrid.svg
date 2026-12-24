@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="478" viewBox="0 0 1120 478" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">Two signatures, one spending condition</title>
+<desc id="description">The node checks the output commitment and requires both signatures on the same spend digest.</desc>
+<rect x="0" y="0" width="1120" height="478" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">Two signatures, one spending condition</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Native witness v4  /  Hybrid mode commits to the suite and both public keys.</text>
+<rect x="44" y="163" width="300" height="204" rx="11" fill="#122d4e"/>
+<rect x="415" y="128" width="300" height="116" rx="11" fill="#f1f6fc"/>
+<rect x="415" y="286" width="300" height="116" rx="11" fill="#f1f6fc"/>
+<rect x="790" y="163" width="286" height="204" rx="11" fill="#122d4e"/>
+<text x="194" y="207" font-size="22" fill="#ffffff" text-anchor="middle" font-weight="700">Committed output</text>
+<text x="194" y="247" font-size="20" fill="#ffffff" text-anchor="middle" font-weight="400">Suite + PQ public key</text>
+<text x="194" y="278" font-size="20" fill="#ffffff" text-anchor="middle" font-weight="400">+ x-only Schnorr key</text>
+<text x="194" y="330" font-size="20" fill="#ffffff" text-anchor="middle" font-weight="400">32-byte tagged hash</text>
+<text x="565" y="179" font-size="23" fill="#245db7" text-anchor="middle" font-weight="700">Post-quantum</text>
+<text x="565" y="212" font-size="19" fill="#122d4e" text-anchor="middle" font-weight="400">Verify selected scheme</text>
+<path d="M344 265 H378 V186 H401" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M413 186 l-13 -8 v16 Z" fill="#415a74"/>
+<path d="M715 186 H750 V265 H775" stroke="#415a74" stroke-width="2" fill="none"/>
+<text x="565" y="337" font-size="23" fill="#007467" text-anchor="middle" font-weight="700">Schnorr</text>
+<text x="565" y="370" font-size="19" fill="#122d4e" text-anchor="middle" font-weight="400">Verify BIP340 signature</text>
+<path d="M344 265 H378 V344 H401" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M413 344 l-13 -8 v16 Z" fill="#415a74"/>
+<path d="M715 344 H750 V265 H775" stroke="#415a74" stroke-width="2" fill="none"/>
+<path d="M788 265 l-13 -8 v16 Z" fill="#415a74"/>
+<text x="933" y="232" font-size="24" fill="#ffffff" text-anchor="middle" font-weight="700">Both must pass</text>
+<text x="933" y="278" font-size="21" fill="#ffffff" text-anchor="middle" font-weight="400">No fallback to a</text>
+<text x="933" y="307" font-size="21" fill="#ffffff" text-anchor="middle" font-weight="400">single signature</text>
+<text x="44" y="451" font-size="20" fill="#415a74" text-anchor="start" font-weight="400">Both signatures cover the same digest. Changing the mode changes the committed output.</text>
+</svg>

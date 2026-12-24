@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="608" viewBox="0 0 1120 608" role="img" aria-labelledby="title description" font-family="Arial, Liberation Sans, sans-serif">
+<title id="title">What limits each block?</title>
+<desc id="description">SQIsign reaches the provisional sigop limit at about 5% of the weight budget. Falcon and ML-DSA fill the weight budget first.</desc>
+<rect x="0" y="0" width="1120" height="608" rx="0" fill="#ffffff"/>
+<rect x="44" y="36" width="7" height="64" rx="0" fill="#245db7"/>
+<text x="70" y="61" font-size="32" fill="#122d4e" text-anchor="start" font-weight="700">What limits each block?</text>
+<text x="70" y="97" font-size="21" fill="#415a74" text-anchor="start" font-weight="400">Six blocks per row  /  Bars show the share of each budget used. Times are medians in milliseconds.</text>
+<text x="42" y="149" font-size="19" fill="#415a74" text-anchor="start" font-weight="700">Spending mode</text>
+<text x="404" y="149" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">Payments</text>
+<text x="935" y="149" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">1 thread</text>
+<text x="1076" y="149" font-size="19" fill="#415a74" text-anchor="end" font-weight="700">4 threads</text>
+<text x="437" y="149" font-size="19" fill="#245db7" text-anchor="start" font-weight="700">Weight</text>
+<text x="636" y="149" font-size="19" fill="#007467" text-anchor="start" font-weight="700">Sigops</text>
+<text x="42" y="195" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Taproot</text>
+<text x="404" y="195" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">9,007</text>
+<rect x="437" y="179" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="179" width="109.998" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="194" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<rect x="636" y="179" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<text x="805" y="194" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">0%</text>
+<text x="935" y="195" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">509.4</text>
+<text x="1076" y="195" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">155.4</text>
+<text x="42" y="242" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44</text>
+<text x="404" y="242" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">971</text>
+<rect x="437" y="226" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="226" width="109.983" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="241" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<rect x="636" y="226" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="226" width="42.724" height="18" rx="0" fill="#007467"/>
+<text x="805" y="241" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">39%</text>
+<text x="935" y="242" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">100.6</text>
+<text x="1076" y="242" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">34.4</text>
+<text x="42" y="289" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">ML-DSA-44 + Schnorr</text>
+<text x="404" y="289" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">948</text>
+<rect x="437" y="273" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="273" width="109.933" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="288" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<rect x="636" y="273" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="273" width="43.0155" height="18" rx="0" fill="#007467"/>
+<text x="805" y="288" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">39%</text>
+<text x="935" y="289" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">135.7</text>
+<text x="1076" y="289" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">37.1</text>
+<text x="42" y="336" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512</text>
+<text x="404" y="336" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">2,051</text>
+<rect x="437" y="320" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="320" width="109.951" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="335" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<rect x="636" y="320" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="320" width="90.244" height="18" rx="0" fill="#007467"/>
+<text x="805" y="335" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">82%</text>
+<text x="935" y="336" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">121.9</text>
+<text x="1076" y="336" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">38.3</text>
+<text x="42" y="383" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Falcon-512 + Schnorr</text>
+<text x="404" y="383" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">1,953</text>
+<rect x="437" y="367" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="367" width="109.962" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="382" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<rect x="636" y="367" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="367" width="88.6174" height="18" rx="0" fill="#007467"/>
+<text x="805" y="382" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">81%</text>
+<text x="935" y="383" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">202.6</text>
+<text x="1076" y="383" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">60.7</text>
+<text x="42" y="430" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I</text>
+<text x="404" y="430" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">312</text>
+<rect x="437" y="414" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="414" width="5.72803" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="429" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">5%</text>
+<rect x="636" y="414" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="414" width="109.824" height="18" rx="0" fill="#007467"/>
+<text x="805" y="429" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<text x="935" y="430" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">2,133.2</text>
+<text x="1076" y="430" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">586.2</text>
+<text x="42" y="477" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">SQIsign I + Schnorr</text>
+<text x="404" y="477" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">311</text>
+<rect x="437" y="461" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="461" width="6.54789" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="476" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">6%</text>
+<rect x="636" y="461" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="461" width="109.9" height="18" rx="0" fill="#007467"/>
+<text x="805" y="476" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<text x="935" y="477" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">2,212.3</text>
+<text x="1076" y="477" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">695.6</text>
+<text x="42" y="524" font-size="20" fill="#122d4e" text-anchor="start" font-weight="700">Mixed</text>
+<text x="404" y="524" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">1,497</text>
+<rect x="437" y="508" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="437" y="508" width="56.4215" height="18" rx="0" fill="#245db7"/>
+<text x="606" y="523" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">51%</text>
+<rect x="636" y="508" width="110" height="18" rx="0" fill="#e3ecf4"/>
+<rect x="636" y="508" width="109.81" height="18" rx="0" fill="#007467"/>
+<text x="805" y="523" font-size="18" fill="#415a74" text-anchor="end" font-weight="400">100%</text>
+<text x="935" y="524" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">1,882.5</text>
+<text x="1076" y="524" font-size="20" fill="#122d4e" text-anchor="end" font-weight="700">644.3</text>
+<path d="M42 547 H1076" stroke="#d2deeb" stroke-width="1.5" fill="none"/>
+<text x="42" y="581" font-size="19" fill="#122d4e" text-anchor="start" font-weight="400">Shares rounded. A zero sigop charge for Taproot still requires a signature check.</text>
+</svg>
