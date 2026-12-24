@@ -75,6 +75,7 @@ from test_framework.messages import (
     MSG_WTX,
     msg_wtxidrelay,
     NODE_MWEB,
+    NODE_MWEB_TXID,
     NODE_NETWORK,
     NODE_WITNESS,
     sha256,
@@ -93,7 +94,7 @@ MIN_P2P_VERSION_SUPPORTED = 60001
 # Version 70017 supports MWEB relay
 P2P_VERSION = 70017
 # The services that this test framework offers in its `version` message
-P2P_SERVICES = NODE_NETWORK | NODE_WITNESS | NODE_MWEB
+P2P_SERVICES = NODE_NETWORK | NODE_WITNESS | NODE_MWEB | NODE_MWEB_TXID
 # The P2P user agent string that this test framework sends in its `version` message
 P2P_SUBVERSION = "/python-p2p-tester:0.0.3/"
 # Value for relay that this test framework sends in its `version` message

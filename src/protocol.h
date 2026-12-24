@@ -315,7 +315,10 @@ enum ServiceFlags : uint64_t {
     // MWEB data.
     NODE_MWEB = (1 << 24),
     // NODE_MWEB_LIGHT_CLIENT indicates that a node can be asked for MWEB light client data.
-    NODE_MWEB_LIGHT_CLIENT = (1 << 23)
+    NODE_MWEB_LIGHT_CLIENT = (1 << 23),
+    // NODE_MWEB_TXID opts into the full MWEB transaction hash instead of the
+    // first kernel hash for MWEB-only transaction relay (both txid and wtxid).
+    NODE_MWEB_TXID = (1 << 22),
 
     // Bits 25-31 are reserved for temporary experiments. Just pick a bit that
     // isn't getting used, or one not being used much, and notify the

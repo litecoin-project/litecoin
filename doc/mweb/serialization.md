@@ -104,6 +104,35 @@ Notes:
 | 32 | stealth_offset | BlindingFactor | A 32-byte secret scalar |
 | 101+ | body | mweb_tx_body | The MWEB inputs, outputs, and kernels. Must contain at least 1 kernel. |
 
+### MWEB-only transaction relay
+
+An MWEB-only transaction has an MWEB payload and empty canonical input and
+output vectors. Its txid and wtxid in Litecoin Core 24 are both the BLAKE3
+hash of the canonically ordered `mweb_tx` above, starting at `kernel_offset`. This
+identifies the entire transaction even when several aggregates share a kernel.
+
+MWEB peers can set `NODE_MWEB_TXID` (service bit 22, `0x00400000`) alongside
+`NODE_MWEB` in the `version` message to opt into full IDs. The bit is
+optional and independent of `wtxidrelay`.
+For MWEB-only transactions the same identifier applies to both `MSG_TX`
+and `MSG_WTX` inventory, including replies to `mempool`.
+
+| Peer advertises `NODE_MWEB_TXID` | ID used for announcements and requests |
+|---|---|
+| Yes | Hash of the full MWEB transaction |
+| No | Hash of the first kernel in serialized order, as in Litecoin Core 0.21 |
+
+Peers advertising `NODE_MWEB` request the hash using `MSG_MWEB_TX` for a txid announcement
+or `MSG_WTX` for a wtxid announcement. In both cases the returned transaction
+includes the MWEB payload. Inventory carries the digest bytes directly.
+RPC txids use the usual reversed hexadecimal display order, while
+`vkern[].kernel_id` displays the kernel digest in byte order.
+
+Only the first kernel of a current MWEB-only mempool transaction can resolve
+a legacy request. The alias is limited to relay. It does not change RPC
+lookup keys, transaction serialization, block commitments, or relay of
+transactions with a canonical part.
+
 ## Block Format Changes
 
 If the last transaction in a block is marked as the HogEx transaction, then immediately following the last transaction in the block will be a single-byte marker indicating whether an `mweb_block` is included. If that marker is `0x01`, an `mweb_block` follows.

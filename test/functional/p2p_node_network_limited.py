@@ -8,7 +8,17 @@ Tests that a node configured with -prune=550 signals NODE_NETWORK_LIMITED correc
 and that it responds to getdata requests for blocks correctly:
     - send a block within 288 + 2 of the tip
     - disconnect peers who request blocks older than that."""
-from test_framework.messages import CInv, MSG_BLOCK, msg_getdata, msg_verack, NODE_NETWORK_LIMITED, NODE_WITNESS, NODE_MWEB, NODE_MWEB_LIGHT_CLIENT
+from test_framework.messages import (
+    CInv,
+    MSG_BLOCK,
+    msg_getdata,
+    msg_verack,
+    NODE_MWEB,
+    NODE_MWEB_LIGHT_CLIENT,
+    NODE_MWEB_TXID,
+    NODE_NETWORK_LIMITED,
+    NODE_WITNESS,
+)
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -46,10 +56,11 @@ class NodeNetworkLimitedTest(BitcoinTestFramework):
         self.add_nodes(self.num_nodes, self.extra_args)
         self.start_nodes()
 
+    # A pruned node advertises its available services and enforces the block serving window.
     def run_test(self):
         node = self.nodes[0].add_p2p_connection(P2PIgnoreInv())
 
-        expected_services = NODE_MWEB | NODE_MWEB_LIGHT_CLIENT | NODE_WITNESS | NODE_NETWORK_LIMITED
+        expected_services = NODE_MWEB | NODE_MWEB_LIGHT_CLIENT | NODE_MWEB_TXID | NODE_WITNESS | NODE_NETWORK_LIMITED
 
         self.log.info("Check that node has signalled expected services.")
         assert_equal(node.nServices, expected_services)

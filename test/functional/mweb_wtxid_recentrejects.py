@@ -10,10 +10,11 @@ from test_framework.messages import (
     FromHex,
     MSG_TX,
     MSG_WTX,
+    NODE_MWEB_TXID,
     msg_inv,
     msg_tx,
 )
-from test_framework.p2p import P2PInterface
+from test_framework.p2p import P2PInterface, P2P_SERVICES
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.ltc_util import setup_mweb_chain
 
@@ -58,19 +59,30 @@ class MWEBWtxidRecentRejectsTest(BitcoinTestFramework):
         self.wait_until(lambda: honest.getdata_received, timeout=30)
         self.wait_until(lambda: txid in node.getrawmempool(), timeout=30)
 
-    def assert_identical_invalid_payload_is_cached(self, node, invalid_tx,
-                                                   wtxid, reject_reason):
-        first = node.add_p2p_connection(TxPeer(invalid_tx))
-        with node.assert_debug_log(expected_msgs=[reject_reason], timeout=20):
-            first.send_message(msg_inv([CInv(MSG_WTX, wtxid)]))
+    # A legacy response completes its request but only the full invalid ID is cached.
+    def assert_legacy_retry(self, node, invalid_tx, valid_tx, txid):
+        legacy_services = P2P_SERVICES & ~NODE_MWEB_TXID
+        kernel_id = valid_tx.mweb_tx.body.mweb_kernels[0].hash.val
+        invalid_id = node.decoderawtransaction(invalid_tx.serialize_with_mweb().hex())['hash']
+        assert invalid_id != txid
+
+        first = node.add_p2p_connection(TxPeer(invalid_tx), services=legacy_services)
+        with node.assert_debug_log(expected_msgs=['bad-mweb-txn-invalid-sig'], timeout=20):
+            first.send_message(msg_inv([CInv(MSG_WTX, kernel_id)]))
             self.wait_until(lambda: first.getdata_received, timeout=30)
             first.sync_with_ping()
 
         repeat = node.add_p2p_connection(TxPeer(invalid_tx))
-        repeat.send_message(msg_inv([CInv(MSG_WTX, wtxid)]))
-        repeat.sync_with_ping()
+        with node.assert_debug_log([f'{invalid_id}  have']):
+            repeat.send_and_ping(msg_inv([CInv(MSG_WTX, int(invalid_id, 16))]))
         assert not repeat.getdata_received
 
+        retry = node.add_p2p_connection(TxPeer(valid_tx), services=legacy_services)
+        retry.send_message(msg_inv([CInv(MSG_WTX, kernel_id)]))
+        retry.wait_for_getdata([kernel_id], timeout=10)
+        self.wait_until(lambda: txid in node.getrawmempool(), timeout=10)
+
+    # A rejected payload must not suppress valid MWEB transactions sharing a relay identifier.
     def run_test(self):
         node0, node1, node2 = self.nodes
 
@@ -100,16 +112,8 @@ class MWEBWtxidRecentRejectsTest(BitcoinTestFramework):
         # safe to reject-cache and must not be downloaded repeatedly.
         invalid_pure_tx = FromHex(CTransaction(), pure_hex)
         invalid_pure_tx.mweb_tx.body.mweb_outputs[0].sig ^= 1
-        invalid_pure_wtxid = int(invalid_pure_tx.mweb_tx.rehash(), 16)
-        assert invalid_pure_wtxid != int(pure_txid, 16)
-
-        self.log.info("An identical invalid pure-MWEB payload is requested only once")
-        self.assert_identical_invalid_payload_is_cached(
-            node0,
-            invalid_pure_tx,
-            invalid_pure_wtxid,
-            "bad-mweb-txn-invalid-sig",
-        )
+        self.log.info("Cache an invalid full ID but retry the same legacy kernel ID")
+        self.assert_legacy_retry(node0, invalid_pure_tx, pure_tx, pure_txid)
 
         pegin_txid = node2.sendtoaddress(node0.getnewaddress(address_type='mweb'), 0.4)
         pegin_hex = node2.gettransaction(txid=pegin_txid)['hex']

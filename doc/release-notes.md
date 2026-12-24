@@ -55,6 +55,12 @@ Notable Changes
 MWEB wallets and transactions
 ----------------------------
 
+- For MWEB-only transactions, including peg-outs, the wallet and RPCs now
+  use the hash of the full MWEB transaction as both txid and wtxid. In 0.21
+  these IDs used the first kernel's hash. Individual kernel IDs remain
+  available in `vkern[].kernel_id`. Peers opt into the new relay IDs with
+  [`NODE_MWEB_TXID`](mweb/serialization.md#mweb-only-transaction-relay).
+  Older nodes and light clients continue to receive first-kernel announcements.
 - Descriptor wallets support `mweb(...)` descriptors for spending and
   watch-only use. See the [MWEB descriptor documentation](mweb/mweb-descriptors.md).
 - Wallet RPCs support MWEB coin control, transaction funding and signing, and

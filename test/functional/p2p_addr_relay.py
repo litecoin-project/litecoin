@@ -46,13 +46,12 @@ class AddrReceiver(P2PInterface):
         self.test_addr_contents = test_addr_contents
         self.send_getaddr = send_getaddr
 
+    # Check that relayed addresses preserve the services, ports and IPs from setup_addr_msg.
     def on_addr(self, message):
         for addr in message.addrs:
             self.num_ipv4_received += 1
-            if(self.test_addr_contents):
-                # relay_tests checks the content of the addr messages match
-                # expectations based on the message creation in setup_addr_msg
-                assert_equal(addr.nServices, 16777225)
+            if self.test_addr_contents:
+                assert_equal(addr.nServices, P2P_SERVICES)
                 if not 8333 <= addr.port < 8343:
                     raise AssertionError("Invalid addr.port of {} (8333-8342 expected)".format(addr.port))
                 assert addr.ip.startswith('123.123.')
@@ -145,6 +144,7 @@ class AddrTest(BitcoinTestFramework):
 
         self.nodes[0].disconnect_p2ps()
 
+    # Each IPv4 address should reach two peers with its original contents intact.
     def relay_tests(self):
         self.log.info('Test address relay')
         self.log.info('Check that addr message content is relayed and added to addrman')

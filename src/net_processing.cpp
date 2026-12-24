@@ -805,7 +805,7 @@ private:
     /** Number of preferable block download peers. */
     int m_num_preferred_download_peers GUARDED_BY(cs_main){0};
 
-    bool AlreadyHaveTx(const GenTxid& gtxid)
+    bool AlreadyHaveTx(const GenTxid& gtxid, const Peer* announcing_peer = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main, !m_recent_confirmed_transactions_mutex);
 
     /**
@@ -968,7 +968,7 @@ private:
     std::atomic<std::chrono::seconds> m_last_tip_update{0s};
 
     /** Determine whether or not a peer can request a transaction, and return it (or nullptr if not found or not allowed). */
-    CTransactionRef FindTxForGetData(const CNode& peer, const GenTxid& gtxid, const std::chrono::seconds mempool_req, const std::chrono::seconds now) LOCKS_EXCLUDED(cs_main);
+    CTransactionRef FindTxForGetData(const Peer& peer, GenTxid gtxid, const std::chrono::seconds mempool_req, const std::chrono::seconds now) LOCKS_EXCLUDED(cs_main);
 
     void ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic<bool>& interruptMsgProc)
         EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex, peer.m_getdata_requests_mutex) LOCKS_EXCLUDED(::cs_main);
@@ -1230,6 +1230,35 @@ static bool CanServeWitnesses(const Peer& peer)
 static bool CanServeMWEB(const Peer& peer)
 {
     return peer.m_their_services & NODE_MWEB;
+}
+
+/** Before NODE_MWEB_TXID, both relay identifiers for an MWEB-only
+ * transaction were the first kernel's hash. Keep this alias local to P2P. */
+static std::optional<uint256> LegacyMWEBTxid(const Peer& peer, const CTransaction& tx)
+{
+    if (!tx.IsMWEBOnly() || (peer.m_their_services & NODE_MWEB_TXID)) {
+        return std::nullopt;
+    }
+    const auto& kernels = tx.mweb_tx.m_transaction->GetKernels();
+    if (kernels.empty()) {
+        return std::nullopt;
+    }
+    return uint256{kernels.front().GetHash().vec()};
+}
+
+/** Only a live mempool entry can resolve a legacy announcement or request.
+ * The kernel index also contains hybrid transactions and non-first kernels. */
+static std::optional<uint256> ResolveLegacyMWEBTxid(const Peer& peer, const CTxMemPool& pool, const uint256& hash)
+{
+    if (peer.m_their_services & NODE_MWEB_TXID) {
+        return std::nullopt;
+    }
+    LOCK(pool.cs);
+    const auto it = pool.mapTxKernels_MWEB.find(mw::Hash{hash.begin()});
+    if (it == pool.mapTxKernels_MWEB.end() || LegacyMWEBTxid(peer, *it->second) != hash) {
+        return std::nullopt;
+    }
+    return it->second->GetHash();
 }
 
 std::chrono::microseconds PeerManagerImpl::NextInvToInbounds(std::chrono::microseconds now,
@@ -2197,7 +2226,7 @@ void PeerManagerImpl::BlockChecked(const CBlock& block, const BlockValidationSta
 //
 
 
-bool PeerManagerImpl::AlreadyHaveTx(const GenTxid& gtxid)
+bool PeerManagerImpl::AlreadyHaveTx(const GenTxid& gtxid, const Peer* announcing_peer)
 {
     if (m_chainman.ActiveChain().Tip()->GetBlockHash() != hashRecentRejectsChainTip) {
         // If the chain tip has changed previously rejected transactions
@@ -2217,7 +2246,8 @@ bool PeerManagerImpl::AlreadyHaveTx(const GenTxid& gtxid)
         if (m_recent_confirmed_transactions.contains(hash)) return true;
     }
 
-    return m_recent_rejects.contains(hash) || m_mempool.exists(gtxid);
+    return m_recent_rejects.contains(hash) || m_mempool.exists(gtxid) ||
+           (announcing_peer && ResolveLegacyMWEBTxid(*announcing_peer, m_mempool, hash).has_value());
 }
 
 /**
@@ -2685,9 +2715,19 @@ void PeerManagerImpl::ProcessGetMWEBUTXOs(CNode& pfrom, Peer& peer, const GetMWE
     m_connman.PushMessage(&pfrom, CNetMsgMaker(pfrom.GetCommonVersion()).Make(NetMsgType::MWEBUTXOS, utxos_msg));
 }
 
-CTransactionRef PeerManagerImpl::FindTxForGetData(const CNode& peer, const GenTxid& gtxid, const std::chrono::seconds mempool_req, const std::chrono::seconds now)
+CTransactionRef PeerManagerImpl::FindTxForGetData(const Peer& peer, GenTxid gtxid, const std::chrono::seconds mempool_req, const std::chrono::seconds now)
 {
     auto txinfo = m_mempool.info(gtxid);
+    if (!txinfo.tx) {
+        if (const auto txid = ResolveLegacyMWEBTxid(peer, m_mempool, gtxid.GetHash())) {
+            // Both identifiers coincide for MWEB-only transactions.
+            gtxid = GenTxid::Txid(*txid);
+            txinfo = m_mempool.info(gtxid);
+        }
+    } else if (LegacyMWEBTxid(peer, *txinfo.tx)) {
+        // This peer uses the first kernel hash, not the full transaction hash.
+        return {};
+    }
     if (txinfo.tx) {
         // If a TX could have been INVed in reply to a MEMPOOL request,
         // or is older than UNCONDITIONAL_RELAY_DELAY, permit the request
@@ -2704,7 +2744,9 @@ CTransactionRef PeerManagerImpl::FindTxForGetData(const CNode& peer, const GenTx
         // mempool only keeps the memory they occupy bounded by -maxmempool:
         // a separate relay pool would keep every announced transaction
         // referenced, and thus allocated, even after the mempool evicted it.
-        if (txinfo.tx && State(peer.GetId())->m_recently_announced_invs.contains(gtxid.GetHash())) {
+        // Authorize the exact transaction we announced, even if another
+        // aggregate with the same first kernel has since entered the pool.
+        if (txinfo.tx && State(peer.m_id)->m_recently_announced_invs.contains(gtxid.GetHash())) {
             return std::move(txinfo.tx);
         }
     }
@@ -2743,7 +2785,7 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
             continue;
         }
 
-        CTransactionRef tx = FindTxForGetData(pfrom, ToGenTxid(inv), mempool_req, now);
+        CTransactionRef tx = FindTxForGetData(peer, ToGenTxid(inv), mempool_req, now);
         if (tx) {
             // WTX and WITNESS_TX imply we serialize with witness
             int nSendFlags = (inv.IsMsgTx() ? SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB : (CanServeMWEB(peer) ? 0 : SERIALIZE_NO_MWEB));
@@ -4245,7 +4287,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     return;
                 }
                 const GenTxid gtxid = ToGenTxid(inv);
-                const bool fAlreadyHave = AlreadyHaveTx(gtxid);
+                const bool fAlreadyHave = AlreadyHaveTx(gtxid, peer.get());
                 LogPrint(BCLog::NET, "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom.GetId());
 
                 AddKnownTx(*peer, inv.hash);
@@ -4556,6 +4598,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         m_txrequest.ReceivedResponse(pfrom.GetId(), txid);
         if (tx.HasWitness()) m_txrequest.ReceivedResponse(pfrom.GetId(), wtxid);
+        if (const auto legacy_id = LegacyMWEBTxid(*peer, tx)) {
+            // Complete only this peer's request. The alias does not commit
+            // to the entire payload and must never enter the reject filter.
+            m_txrequest.ReceivedResponse(pfrom.GetId(), *legacy_id);
+        }
         if (tx.HasMWEBTx() && !tx.IsMWEBOnly()) {
             // The relay wtxid commits to the attached MWEB payload, but peers
             // that strip or alter the payload (or that compute wtxids without
@@ -6304,7 +6351,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
 
                     for (const auto& txinfo : vtxinfo) {
                         const uint256& hash = peer->m_wtxid_relay ? txinfo.tx->GetWitnessHash() : txinfo.tx->GetHash();
-                        CInv inv(peer->m_wtxid_relay ? MSG_WTX : MSG_TX, hash);
+                        CInv inv(peer->m_wtxid_relay ? MSG_WTX : MSG_TX, LegacyMWEBTxid(*peer, *txinfo.tx).value_or(hash));
                         tx_relay->m_tx_inventory_to_send.erase(hash);
                         // Don't send transactions that peers will not put into their mempool
                         if (txinfo.fee < filterrate.GetFee(txinfo.vsize) + GetMWEBAdmissionFee(filterrate, txinfo.mweb_weight)) {
@@ -6367,7 +6414,14 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                             continue;
                         }
                         if (tx_relay->m_bloom_filter && !tx_relay->m_bloom_filter->IsRelevantAndUpdate(*txinfo.tx)) continue;
-                        // Send
+                        // Queuing, ordering and request authorization use the full
+                        // identifier. Translate only the inventory sent on the wire.
+                        if (const auto legacy_id = LegacyMWEBTxid(*peer, *txinfo.tx)) {
+                            if (tx_relay->m_tx_inventory_known_filter.contains(*legacy_id)) {
+                                continue;
+                            }
+                            inv.hash = *legacy_id;
+                        }
                         State(pto->GetId())->m_recently_announced_invs.insert(hash);
                         vInv.push_back(inv);
                         nRelayedTransactions++;
@@ -6483,7 +6537,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 entry.second.GetHash().ToString(), entry.first);
         }
         for (const GenTxid& gtxid : requestable) {
-            if (!AlreadyHaveTx(gtxid)) {
+            if (!AlreadyHaveTx(gtxid, peer.get())) {
                 LogPrint(BCLog::NET, "Requesting %s %s peer=%d\n", gtxid.IsWtxid() ? "wtx" : "tx",
                     gtxid.GetHash().ToString(), pto->GetId());
                 vGetData.emplace_back(gtxid.IsWtxid() ? MSG_WTX : (MSG_TX | GetFetchFlags(*peer)), gtxid.GetHash());
