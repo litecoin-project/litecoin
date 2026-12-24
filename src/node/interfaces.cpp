@@ -14,6 +14,7 @@
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
 #include <mapport.h>
+#include <mweb/mweb_node.h>
 #include <net.h>
 #include <net_processing.h>
 #include <netaddress.h>
@@ -686,6 +687,14 @@ public:
     {
         if (!m_node.fee_estimator) return 0;
         return m_node.fee_estimator->HighestTargetTracked(FeeEstimateHorizon::LONG_HALFLIFE);
+    }
+    bool isMWEBExitOnly() override
+    {
+        if (!DeploymentEnabled(chainman(), Consensus::DEPLOYMENT_MWEB_EXIT)) {
+            return false;
+        }
+        LOCK(::cs_main);
+        return MWEB::Node::IsExitOnly(chainman().ActiveChain().Tip(), chainman());
     }
     CFeeRate mempoolMinFee() override
     {

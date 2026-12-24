@@ -6,6 +6,7 @@
 
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <consensus/validation.h>
 #include <key_io.h>
 #include <script/descriptor.h>
@@ -234,10 +235,15 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
         vin.push_back(in);
     }
 
-    for (const mw::Hash& spent_id : tx.mweb_tx.GetSpentIDs()) {
-        UniValue in(UniValue::VOBJ);
-        in.pushKV("output_id", spent_id.ToHex());
-        vin.push_back(in);
+    if (tx.HasMWEBTx()) {
+        for (const auto& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            UniValue in(UniValue::VOBJ);
+            in.pushKV("output_id", input.GetOutputID().ToHex());
+            if (const auto opening = mw::ExitOnlyValidator::Decode(input.GetFeatures(), input.GetExtraData())) {
+                in.pushKV("value", ValueFromAmount(opening->amount));
+            }
+            vin.push_back(in);
+        }
     }
 
     entry.pushKV("vin", vin);

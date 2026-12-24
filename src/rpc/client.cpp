@@ -125,6 +125,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "walletprocesspsbt", 3, "bip32derivs" },
     { "walletprocesspsbt", 4, "finalize" },
     { "walletprocesspsbt", 5, "trust_mweb_signer" },
+    { "walletprocesspsbt", 6, "confirm_reveal" },
+    { "sweepmweb", 1, "options" },
     { "createpsbt", 0, "inputs" },
     { "createpsbt", 1, "outputs" },
     { "createpsbt", 2, "locktime" },

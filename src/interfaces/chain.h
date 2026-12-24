@@ -220,6 +220,9 @@ public:
     //! Fee estimator max target.
     virtual unsigned int estimateMaxBlocks() = 0;
 
+    //! Whether MWEB is restricted to disclosed pegouts in the next block.
+    virtual bool isMWEBExitOnly() = 0;
+
     //! Mempool minimum fee.
     virtual CFeeRate mempoolMinFee() = 0;
 

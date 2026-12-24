@@ -1122,6 +1122,16 @@ Note:  Since the fee is calculated on a per-byte basis, a fee rate of "100 satos
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="sweepMWEBButton">
+       <property name="text">
+        <string>Sweep MWEB…</string>
+       </property>
+       <property name="toolTip">
+        <string>Withdraw MWEB funds to a transparent address or export a PSBT. This reveals input amounts.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="clearButton">
        <property name="sizePolicy">
         <sizepolicy hsizetype="Minimum" vsizetype="Fixed">

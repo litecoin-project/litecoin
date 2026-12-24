@@ -818,21 +818,25 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
     RemoveStaged(setAllRemoves, false, reason);
 }
 
+void CTxMemPool::removeMatching(const std::function<bool(txiter)>& filter)
+{
+    AssertLockHeld(cs);
+    setEntries removals;
+    for (auto it = mapTx.begin(); it != mapTx.end(); ++it) {
+        if (filter(it)) {
+            CalculateDescendants(it, removals);
+        }
+    }
+    RemoveStaged(removals, false, MemPoolRemovalReason::REORG);
+}
+
 void CTxMemPool::removeForReorg(CChain& chain, std::function<bool(txiter)> check_final_and_mature)
 {
     // Remove transactions spending a coinbase which are now immature and no-longer-final transactions
     AssertLockHeld(cs);
     AssertLockHeld(::cs_main);
 
-    setEntries txToRemove;
-    for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
-        if (check_final_and_mature(it)) txToRemove.insert(it);
-    }
-    setEntries setAllRemoves;
-    for (txiter it : txToRemove) {
-        CalculateDescendants(it, setAllRemoves);
-    }
-    RemoveStaged(setAllRemoves, false, MemPoolRemovalReason::REORG);
+    removeMatching(check_final_and_mature);
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         assert(TestLockPointValidity(chain, it->GetLockPoints()));
     }

@@ -745,6 +745,8 @@ public:
      * */
     void removeForReorg(CChain& chain, std::function<bool(txiter)> filter_final_and_mature) EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
     void removeConflicts(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** Remove entries invalidated by a chain transition, including their descendants. */
+    void removeMatching(const std::function<bool(txiter)>& filter) EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeForBlock(const CBlock& block, unsigned int nBlockHeight, DisconnectedBlockTransactions* disconnectpool) EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     void clear();

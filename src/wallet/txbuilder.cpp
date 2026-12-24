@@ -380,7 +380,12 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
     };
 
     std::vector<TxType> candidate_types;
-    if (has_mweb_recipient && explicit_ltc_change) {
+    if (m_wallet.IsMWEBExitOnly()) {
+        if (has_mweb_recipient || change_is_mweb || selected_inputs.mweb || m_coin_control.m_change_type == OutputType::MWEB) {
+            return util::Error{_("MWEB is pegout-only. Use sweepmweb to withdraw to a transparent address.")};
+        }
+        candidate_types = {TxType::LTC_TO_LTC};
+    } else if (has_mweb_recipient && explicit_ltc_change) {
         candidate_types = {TxType::PEGOUT, TxType::PEGIN_PEGOUT};
     } else if (has_mixed_recipients) {
         // Cross one layer at a time before combining input layers.

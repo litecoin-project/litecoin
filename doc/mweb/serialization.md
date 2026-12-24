@@ -26,6 +26,18 @@
 | 0+ | extra_data | uint8_t[] | Optional raw byte array to be used for future soft forks |
 | 64 | sig | Signature | The input signature |
 
+#### Pegout-only inputs
+
+When the `mwebexit` rules apply, `features` must be exactly `0x03`. The input signature covers the existing extra data field. Its CompactSize length must be 41, contributing one unit of MWEB weight. No new transaction or PSBT fields are needed.
+
+| Offset | Bytes | Contents |
+|---|---|---|
+| 0 | 1 | Version `0x01` |
+| 1 | 8 | Unsigned little-endian amount in litoshis, at most `MAX_MONEY` |
+| 9 | 32 | Original pre-switch blinding factor in the existing secret key byte order, a valid nonzero scalar |
+
+The PSBTv2 input uses `PSBT_IN_MWEB_FEATURES` and `PSBT_IN_MWEB_EXTRA_DATA` with these same bytes. Its MWEB amount must agree with the disclosed amount.
+
 #### mweb_output
 
 | Field Size | Name | Type | Description |

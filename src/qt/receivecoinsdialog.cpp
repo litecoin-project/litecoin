@@ -8,6 +8,7 @@
 #include <qt/forms/ui_receivecoinsdialog.h>
 
 #include <qt/addresstablemodel.h>
+#include <qt/clientmodel.h>
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
@@ -88,7 +89,7 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
             &ReceiveCoinsDialog::recentRequestsView_selectionChanged);
 
         // Populate address type dropdown and select default
-        auto add_address_type = [&](OutputType type, const QString& text, const QString& tooltip) {
+        auto add_address_type = [this](OutputType type, const QString& text, const QString& tooltip) {
             const auto index = ui->addressType->count();
             ui->addressType->addItem(text, (int) type);
             ui->addressType->setItemData(index, tooltip, Qt::ToolTipRole);
@@ -100,7 +101,18 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
         if (model->wallet().taprootEnabled()) {
             add_address_type(OutputType::BECH32M, "Bech32m (Taproot)", "Bech32m (BIP-350) is an upgrade to Bech32, wallet support is still limited.");
         }
-        add_address_type(OutputType::MWEB, "MWEB", "Generate an MWEB stealth address. Wallet support is still limited.");
+        const auto update_mweb = [this, add_address_type] {
+            const int index = ui->addressType->findData(static_cast<int>(OutputType::MWEB));
+            if (model->wallet().isMWEBExitOnly()) {
+                if (index >= 0) {
+                    ui->addressType->removeItem(index);
+                }
+            } else if (index < 0) {
+                add_address_type(OutputType::MWEB, "MWEB", tr("Generate an MWEB stealth address."));
+            }
+        };
+        update_mweb();
+        connect(&model->clientModel(), &ClientModel::numBlocksChanged, this, update_mweb);
 
         // Set the button to be enabled or disabled based on whether the wallet can give out new addresses.
         ui->receiveButton->setEnabled(model->wallet().canGetAddresses());

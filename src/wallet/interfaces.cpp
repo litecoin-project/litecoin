@@ -436,15 +436,21 @@ public:
         }
         return {};
     }
+    bool isMWEBExitOnly() override { return m_wallet->IsMWEBExitOnly(); }
+    util::Result<CAmount> createMWEBSweep(const CTxDestination& dest, const wallet::CCoinControl& control, PartiallySignedTransaction& psbt) override
+    {
+        return CreateMWEBSweep(*m_wallet, dest, control, psbt);
+    }
     TransactionError fillPSBT(int sighash_type,
         bool sign,
         bool bip32derivs,
         size_t* n_signed,
         PartiallySignedTransaction& psbtx,
         bool& complete,
-        bool trust_mweb_signer) override
+        bool trust_mweb_signer,
+        bool confirm_mweb_reveal) override
     {
-        return m_wallet->FillPSBT(psbtx, complete, sighash_type, sign, bip32derivs, n_signed, /*finalize=*/true, trust_mweb_signer);
+        return m_wallet->FillPSBT(psbtx, complete, sighash_type, sign, bip32derivs, n_signed, /*finalize=*/true, trust_mweb_signer, confirm_mweb_reveal);
     }
     std::set<size_t> getUnconfirmedMWEBOutputs(const PartiallySignedTransaction& psbtx) override
     {

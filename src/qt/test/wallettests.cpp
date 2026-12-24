@@ -8,6 +8,7 @@
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
 #include <key_io.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mweb/mweb_wallet.h>
 #include <policy/policy.h>
 #include <qt/bitcoinamountfield.h>
@@ -466,7 +467,7 @@ void TestSendCoinsDust(WalletModel& wallet_model, const PlatformStyle* platform_
     }
 }
 
-// PSBT review and saving must include transparent/MWEB outputs and every kernel pegout in both supported versions.
+// Review and export must preserve payments and pegouts, and warn when a PSBT discloses MWEB amounts.
 void TestPSBTOperations(ClientModel& client_model)
 {
     CKey key;
@@ -513,6 +514,12 @@ void TestPSBTOperations(ClientModel& client_model)
     pegout.kernels[0].features = mw::Kernel::FEE_FEATURE_BIT | mw::Kernel::PEGOUT_FEATURE_BIT;
     pegout.kernels[0].pegouts.emplace_back(3 * COIN, script);
 
+    PartiallySignedTransaction sweep = pegout;
+    const mw::ExitOnlyValidator::Opening opening{3 * COIN + fee, BlindingFactor::Random()};
+    sweep.inputs[0].mweb_features = mw::ExitOnlyValidator::FEATURES;
+    sweep.inputs[0].mweb_extra_data = opening.Encode();
+    sweep.inputs[0].mweb_output_commit = Commitment::Switch(opening.raw_blind, opening.amount);
+
     // Exercise both output layers, multiple kernels, and multiple pegout destinations together.
     CKey other_key;
     other_key.MakeNewKey(true);
@@ -542,6 +549,7 @@ void TestPSBTOperations(ClientModel& client_model)
         {mweb, {{mweb_address, 2 * COIN}}, 2 * COIN},
         {pegin, {{mweb_address, 2 * COIN}}, 2 * COIN},
         {pegout, {{address, 3 * COIN}}, 3 * COIN},
+        {sweep, {{address, 3 * COIN}}, 3 * COIN},
         {mixed, {{address, COIN}, {mweb_address, 2 * COIN}, {address, 3 * COIN}, {other_address, 4 * COIN}}, 10 * COIN},
         {unknown_address, {{CNoDestination{}, 2 * COIN}}, 2 * COIN},
     };
@@ -558,6 +566,10 @@ void TestPSBTOperations(ClientModel& client_model)
         QVERIFY(description);
         const QString text = description->toPlainText();
         QCOMPARE(text.count("Sends "), int(test.recipients.size()));
+        QCOMPARE(text.contains("reveals MWEB input amounts"), test.psbt.HasMWEBDisclosure());
+        if (test.psbt.HasMWEBDisclosure()) {
+            QVERIFY(text.contains("MWEB input of " + BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, opening.amount)));
+        }
         QStringList filename_parts;
         for (const auto& [destination, amount] : test.recipients) {
             const QString encoded = QString::fromStdString(EncodeDestination(destination));

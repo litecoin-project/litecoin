@@ -1883,6 +1883,8 @@ struct PartiallySignedTransaction
     bool IsNull() const;
     uint32_t GetPSBTVersion() const;
     bool ContainsMWEBComponents() const noexcept;
+    /** Recognize a v1 switch opening even on an offline signer without a current chain tip. */
+    bool HasMWEBDisclosure() const;
 
     /** Merge psbt into this. The two psbts must have the same underlying CTransaction (i.e. the
       * same actual Bitcoin transaction.) Returns true if the merge succeeded, false otherwise. */

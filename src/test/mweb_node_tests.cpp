@@ -132,10 +132,11 @@ struct InactiveMWEBNodeTestingSetup : public TestingSetup
 class MWEBNodeTestingSetup : public TestingSetup
 {
 public:
-    explicit MWEBNodeTestingSetup(const bool fund_previous_block = false)
+    explicit MWEBNodeTestingSetup(const bool fund_previous_block = false, const bool exit_only = false)
         : TestingSetup{
               CBaseChainParams::REGTEST,
-              {"-vbparams=mweb:-1:9223372036854775807"}},
+              exit_only ? std::vector<const char*>{"-vbparams=mweb:-1:9223372036854775807", "-vbparams=mwebexit:-1:9223372036854775807"}
+                        : std::vector<const char*>{"-vbparams=mweb:-1:9223372036854775807"}},
           m_db{std::make_unique<CDBWrapper>(m_path_root / "mweb_node_db", 1 << 15)},
           m_miner{m_path_root / "mweb_node_miner"}
     {
@@ -289,6 +290,11 @@ struct FundedMWEBNodeTestingSetup : public MWEBNodeTestingSetup
         : MWEBNodeTestingSetup{/*fund_previous_block=*/true}
     {
     }
+};
+
+struct ExitOnlyMWEBNodeTestingSetup : public MWEBNodeTestingSetup
+{
+    ExitOnlyMWEBNodeTestingSetup() : MWEBNodeTestingSetup{/*fund_previous_block=*/true, /*exit_only=*/true} {}
 };
 
 /** A short in-memory BIP8 chain whose next block is the first active block. */
@@ -634,6 +640,38 @@ BOOST_AUTO_TEST_CASE(HogExPegoutMustMatchExtensionBlock)
     ReplaceTransaction(block, block.vtx.size() - 1, std::move(hogex));
 
     ExpectContextualReject(block, BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(mweb_node_exit_tests, ExitOnlyMWEBNodeTestingSetup)
+
+// A previously valid pegin with a matching HogEx is forbidden once the exit deployment is active.
+BOOST_AUTO_TEST_CASE(RejectPeginKernel)
+{
+    ExpectContextualReject(BuildBlock({BuildPeginAndPegout()}), BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-kernel");
+}
+
+// A zero-value pegin script is forbidden even if there is no corresponding extension kernel.
+BOOST_AUTO_TEST_CASE(RejectZeroPeginScript)
+{
+    CBlock block = BuildBlock();
+    CMutableTransaction pegin;
+    pegin.vin.emplace_back(uint256{2}, 0);
+    pegin.vout.emplace_back(0, GetScriptForPegin(mw::Hash{}));
+    block.vtx.insert(block.vtx.begin() + 1, MakeTransactionRef(std::move(pegin)));
+    ExpectContextualReject(block, BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-pegin");
+}
+
+// A signed legacy pegout spends a real output but omits the newly required opening.
+BOOST_AUTO_TEST_CASE(RejectUndisclosedPegout)
+{
+    const auto& coin = m_funding_tx->GetOutputs().front();
+    const auto tx = test::TxBuilder()
+        .AddInput(coin.GetAmount(), *m_funding_output_spend_key, coin.GetBlind(), coin.GetOutputID())
+        .AddPegoutKernel(PREVIOUS_MWEB_AMOUNT - MWEB_FEE, MWEB_FEE, /*add_stealth_excess=*/true)
+        .Build();
+    ExpectContextualReject(BuildBlock({tx}), BlockValidationResult::BLOCK_MUTATED, "bad-mweb-exit-body");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

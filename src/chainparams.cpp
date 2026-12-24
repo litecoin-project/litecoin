@@ -105,6 +105,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartHeight = 2217600; // End Feb 2022
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeoutHeight = 2427264; // 364 days later
 
+        // Dormant pegout-only deployment. Activation requires a separate decision.
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].bit = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+
         consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000702edaa57d42a9fd9e2");
         consensus.defaultAssumeValid = uint256S("0x62e2e3d21343a00994d38a63524867507dbeee6850e8fbf02e9c47a3ccf82f24"); // 2186382
 
@@ -237,6 +242,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartHeight = 2209536; // Jan/Feb 2022
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeoutHeight = 2419200; // 364 days later
 
+        // Dormant pegout-only deployment. Activation requires a separate decision.
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].bit = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+
         consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000000004260a1758f04aa");
         consensus.defaultAssumeValid = uint256S("0x4a280c0e150e3b74ebe19618e6394548c8a39d5549fd9941b9c431c73822fbd5"); // 1737876
         consensus.mweb_pegout_feature_activation_height = 0;
@@ -357,6 +367,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
 
+        // Dormant pegout-only deployment. Activation requires a separate decision.
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].bit = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+
         // Message start is defined as the first 4 bytes of the sha256d of the block script.
         HashWriter h{};
         h << consensus.signet_challenge;
@@ -436,6 +451,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].bit = 4;
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = 1601450001; // September 30, 2020
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+
+        // Dormant pegout-only deployment. Activation requires a separate decision.
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].bit = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
@@ -551,7 +571,7 @@ void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
         if (vDeploymentParams.size() < 3 || 5 < vDeploymentParams.size()) {
             throw std::runtime_error("Version bits parameters malformed, expecting deployment:start:end[:heightstart:heightend]");
         }
-        int64_t nStartTime, nTimeout, nStartHeight, nTimeoutHeight;
+        int64_t nStartTime, nTimeout, nStartHeight{Consensus::BIP9Deployment::NEVER_ACTIVE}, nTimeoutHeight{Consensus::BIP9Deployment::NEVER_ACTIVE};
         if (!ParseInt64(vDeploymentParams[1], &nStartTime)) {
             throw std::runtime_error(strprintf("Invalid nStartTime (%s)", vDeploymentParams[1]));
         }

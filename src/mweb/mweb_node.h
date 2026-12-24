@@ -17,6 +17,12 @@ namespace MWEB {
 class Node
 {
 public:
+    /// True if the block following prev requires disclosed MWEB pegouts.
+    static bool IsExitOnly(const CBlockIndex* prev, const ChainstateManager& chainman);
+
+    /// Check standalone exits before looking up their inputs.
+    static bool CheckExitStructure(const CTransaction& tx, CAmount available);
+
     /// <summary>
     /// MWEB validation checks that require knowledge of the block's context (i.e. the previous CBlockIndex must be known).
     /// The following rules are verified:

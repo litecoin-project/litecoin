@@ -16,6 +16,7 @@
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <qt/platformstyle.h>
+#include <qt/psbtoperationsdialog.h>
 #include <qt/sendcoinsentry.h>
 
 #include <chainparams.h>
@@ -36,6 +37,8 @@
 #include <variant>
 
 #include <QFontMetrics>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTextDocument>
@@ -73,6 +76,7 @@ SendCoinsDialog::SendCoinsDialog(const PlatformStyle *_platformStyle, QWidget *p
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->sweepMWEBButton->hide();
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->addButton->setIcon(QIcon());
@@ -139,6 +143,7 @@ SendCoinsDialog::SendCoinsDialog(const PlatformStyle *_platformStyle, QWidget *p
     minimizeFeeSection(settings.value("fFeeSectionMinimized").toBool());
 
     GUIUtil::ExceptionSafeConnect(ui->sendButton, &QPushButton::clicked, this, &SendCoinsDialog::sendButtonClicked);
+    GUIUtil::ExceptionSafeConnect(ui->sweepMWEBButton, &QPushButton::clicked, this, &SendCoinsDialog::sweepMWEB);
 }
 
 void SendCoinsDialog::setClientModel(ClientModel *_clientModel)
@@ -153,6 +158,7 @@ void SendCoinsDialog::setClientModel(ClientModel *_clientModel)
 void SendCoinsDialog::setModel(WalletModel *_model)
 {
     this->model = _model;
+    ui->sweepMWEBButton->setVisible(model && model->wallet().isMWEBExitOnly());
 
     if(_model && _model->getOptionsModel())
     {
@@ -479,6 +485,41 @@ bool SendCoinsDialog::signWithExternalSigner(PartiallySignedTransaction& psbtx, 
     }
 
     return true;
+}
+
+void SendCoinsDialog::sweepMWEB([[maybe_unused]] bool checked)
+{
+    if (!model || !clientModel) {
+        return;
+    }
+    const auto address = QInputDialog::getText(this, tr("Sweep MWEB"),
+        tr("Enter a transparent Litecoin address. This withdraws all available confirmed MWEB coins unless you selected specific inputs.")).trimmed();
+    if (address.isEmpty()) {
+        return;
+    }
+
+    updateCoinControlState();
+    PartiallySignedTransaction psbt;
+    const auto fee = model->wallet().createMWEBSweep(DecodeDestination(address.toStdString()), *m_coin_control, psbt);
+    if (!fee) {
+        QMessageBox::warning(this, tr("Sweep MWEB"), QString::fromStdString(util::ErrorString(fee).translated));
+        return;
+    }
+
+    const auto unit = model->getOptionsModel()->getDisplayUnit();
+    const auto amount = psbt.kernels.front().pegouts.front().GetAmount();
+    const auto message = tr("Withdraw %1 to %2 from %3 MWEB inputs and pay a fee of %4?\n\n"
+                            "The PSBT reveals each input amount and original blinding factor. Broadcasting makes them public permanently.\n\n"
+                            "Continue to review, sign or save the PSBT.")
+                             .arg(BitcoinUnits::formatWithUnit(unit, amount), address)
+                             .arg(psbt.inputs.size())
+                             .arg(BitcoinUnits::formatWithUnit(unit, *fee));
+    if (QMessageBox::warning(this, tr("Reveal MWEB amounts"), message, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
+        return;
+    }
+    PSBTOperationsDialog dialog(this, model, clientModel);
+    dialog.openWithPSBT(std::move(psbt));
+    dialog.exec();
 }
 
 void SendCoinsDialog::sendButtonClicked([[maybe_unused]] bool checked)
@@ -851,6 +892,7 @@ void SendCoinsDialog::updateCoinControlState()
 
 void SendCoinsDialog::updateNumberOfBlocks(int count, const QDateTime& blockDate, double nVerificationProgress, SyncType synctype, SynchronizationState sync_state) {
     if (sync_state == SynchronizationState::POST_INIT) {
+        ui->sweepMWEBButton->setVisible(model && model->wallet().isMWEBExitOnly());
         updateSmartFeeLabel();
     }
 }

@@ -43,6 +43,7 @@ public:
         //! Sign canonical inputs even when a peg-in goes through a kernel that
         //! another signer created (see PegsInThroughForeignKernel).
         bool trust_mweb_signer{false};
+        bool confirm_mweb_reveal{false};
     };
 
     PSBTFiller(const CWallet& wallet, Options options) : m_wallet(wallet), m_opts(options) {}
@@ -50,6 +51,7 @@ public:
     TransactionError Fill(PartiallySignedTransaction& psbtx, bool& complete, size_t* n_signed) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
 
 private:
+    TransactionError FillInternal(PartiallySignedTransaction& psbtx, bool& complete, size_t* n_signed) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     util::Result<std::unordered_map<mw::Hash, SecretKey>> PrepareInputs(PartiallySignedTransaction& psbtx) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     std::optional<util::Error> InferMWEBKernelFee(PartiallySignedTransaction& psbtx) const;
     std::optional<util::Error> CheckBeforeSigning(const PartiallySignedTransaction& psbtx) const EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);

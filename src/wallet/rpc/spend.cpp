@@ -1304,6 +1304,105 @@ RPCHelpMan send()
     };
 }
 
+RPCHelpMan sweepmweb()
+{
+    return RPCHelpMan{"sweepmweb",
+        "\nWithdraw confirmed MWEB coins to one transparent address during pegout-only mode.\n"
+        "WARNING: Both a PSBT and a broadcast transaction disclose each input amount and original blinding factor.\n",
+        {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "Transparent Litecoin destination"},
+            {"options", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "Sweep options", {
+                {"confirm_reveal", RPCArg::Type::BOOL, RPCArg::Default{false}, "Acknowledge disclosure before exporting or sending"},
+                {"psbt", RPCArg::Type::BOOL, RPCArg::Default{false}, "Return an unsigned PSBTv2 without broadcasting"},
+                {"inputs", RPCArg::Type::ARR, RPCArg::Optional::OMITTED, "Use only these confirmed MWEB outputs. Omit to sweep all available coins.", {
+                    {"", RPCArg::Type::OBJ, RPCArg::Optional::NO, "", {
+                        {"mweb_out", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "MWEB output ID"},
+                    }},
+                }},
+                {"fee_rate", RPCArg::Type::AMOUNT, RPCArg::Optional::OMITTED, "Fee rate in litoshis/vB for the pegout, plus the MWEB weight fee"},
+                {"conf_target", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Confirmation target in blocks"},
+                {"estimate_mode", RPCArg::Type::STR, RPCArg::Default{"unset"}, "Fee estimation mode"},
+            }},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_AMOUNT, "amount", "Net amount withdrawn"},
+            {RPCResult::Type::STR_AMOUNT, "fee", "Total fee paid from the MWEB inputs"},
+            {RPCResult::Type::BOOL, "complete", "Whether the sweep was signed"},
+            {RPCResult::Type::STR, "psbt", /*optional=*/true, "Unsigned PSBTv2"},
+            {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Transaction ID"},
+        }},
+        RPCExamples{HelpExampleCli("sweepmweb", "\"" + EXAMPLE_ADDRESS[0] + "\" '{\"confirm_reveal\":true,\"psbt\":true}'")},
+        [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            const auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) {
+                return UniValue::VNULL;
+            }
+            wallet->BlockUntilSyncedToCurrentChain();
+            const UniValue options{request.params[1].isNull() ? UniValue::VOBJ : request.params[1]};
+            RPCTypeCheckObj(options, {
+                {"confirm_reveal", UniValue::VBOOL}, {"psbt", UniValue::VBOOL}, {"inputs", UniValue::VARR},
+                {"fee_rate", UniValueType()}, {"conf_target", UniValue::VNUM}, {"estimate_mode", UniValue::VSTR},
+            }, /*fAllowNull=*/true, /*fStrict=*/true);
+            if (options["confirm_reveal"].isNull() || !options["confirm_reveal"].get_bool()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Set confirm_reveal=true to disclose each input amount and original blinding factor, including in a PSBT.");
+            }
+            const auto dest = DecodeDestination(request.params[0].get_str());
+            CCoinControl control;
+            SetFeeEstimateMode(*wallet, control, options["conf_target"], options["estimate_mode"], options["fee_rate"], false);
+            if (options.exists("inputs")) {
+                if (options["inputs"].empty()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Select at least one MWEB output.");
+                }
+                for (const auto& input : options["inputs"].getValues()) {
+                    RPCTypeCheckObj(input.get_obj(), {{"mweb_out", UniValue::VSTR}}, false, true);
+                    const std::string hex = input["mweb_out"].get_str();
+                    if (hex.size() != 64 || !IsHex(hex)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid MWEB output ID.");
+                    }
+                    const AnyOutputID id{mw::Hash::FromHex(hex)};
+                    if (control.IsSelected(id)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Duplicate MWEB output ID.");
+                    }
+                    control.Select(id);
+                }
+            }
+
+            LOCK(wallet->cs_wallet);
+            PartiallySignedTransaction psbt;
+            const auto fee = CreateMWEBSweep(*wallet, dest, control, psbt);
+            if (!fee) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(fee).original);
+            }
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("amount", ValueFromAmount(psbt.kernels.front().pegouts.front().GetAmount()));
+            result.pushKV("fee", ValueFromAmount(*fee));
+            if (options.exists("psbt") && options["psbt"].get_bool()) {
+                result.pushKV("psbt", EncodePSBTResult(psbt));
+                result.pushKV("complete", false);
+                return result;
+            }
+            EnsureWalletIsUnlocked(*wallet);
+            bool complete{false};
+            const auto error = wallet->FillPSBT(psbt, complete, SIGHASH_DEFAULT, true, false, nullptr, true, false, /*confirm_mweb_reveal=*/true);
+            if (error != TransactionError::OK) {
+                throw JSONRPCTransactionError(error);
+            }
+            if (!complete) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Unable to sign all MWEB inputs. Set psbt=true to export for signing.");
+            }
+            auto finalized = FinalizePSBT(psbt);
+            if (!finalized) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(finalized).original);
+            }
+            const auto tx = MakeTransactionRef(std::move(*finalized));
+            wallet->CommitTransaction(tx, {}, {});
+            result.pushKV("txid", tx->GetHash().GetHex());
+            result.pushKV("complete", true);
+            return result;
+        }
+    };
+}
+
 RPCHelpMan sendall()
 {
     return RPCHelpMan{"sendall",
@@ -1444,12 +1543,16 @@ RPCHelpMan sendall()
             TransactionDraft draft = TransactionDraft::FromRPC(options["inputs"], recipient_key_value_pairs, options["locktime"], rbf);
             LOCK(pwallet->cs_wallet);
 
+            const bool exit_only = pwallet->IsMWEBExitOnly();
             CAmount total_input_value(0);
             bool send_max{options.exists("send_max") ? options["send_max"].get_bool() : false};
             if (options.exists("inputs") && options.exists("send_max")) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot combine send_max with specific inputs.");
             } else if (options.exists("inputs")) {
                 for (const AnyInput& input : draft.tx.GetInputs()) {
+                    if (exit_only && input.GetID().IsMWEB()) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "MWEB is pegout-only. Use sweepmweb.");
+                    }
                     if (pwallet->IsSpent(input.GetID())) {
                         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Input not available. UTXO (%s) was already spent.", input.ToString()));
                     }
@@ -1461,6 +1564,9 @@ RPCHelpMan sendall()
                 }
             } else {
                 for (const AnyWalletUTXO& output : AvailableCoins(*pwallet, &coin_control, fee_rate, /*nMinimumAmount=*/0).All()) {
+                    if (exit_only && output.IsMWEB()) {
+                        continue;
+                    }
                     if (!output.IsMWEB()) {
                         CHECK_NONFATAL(output.GetInputBytes() > 0);
                     }
@@ -1661,6 +1767,7 @@ RPCHelpMan walletprocesspsbt()
             "       A signature on a transparent input commits to that kernel but not to the MWEB outputs, and the\n"
             "       creator of the kernel can replace them after this wallet has signed. The MWEB outputs in the\n"
             "       PSBT are therefore no more than what that signer says. Only set this if you trust them."},
+                    {"confirm_reveal", RPCArg::Type::BOOL, RPCArg::Default{false}, "Allow signing a sweep revealing every MWEB input amount and original blinding factor."},
                 },
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -1699,11 +1806,15 @@ RPCHelpMan walletprocesspsbt()
     bool bip32derivs = request.params[3].isNull() ? true : request.params[3].get_bool();
     bool finalize = request.params[4].isNull() ? true : request.params[4].get_bool();
     bool trust_mweb_signer = request.params[5].isNull() ? false : request.params[5].get_bool();
+    const bool confirm_reveal = !request.params[6].isNull() && request.params[6].get_bool();
+    if (sign && !confirm_reveal && psbtx.HasMWEBDisclosure()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Set confirm_reveal=true to sign a sweep disclosing MWEB input amounts and original blinding factors.");
+    }
     bool complete = true;
 
     if (sign) EnsureWalletIsUnlocked(*pwallet);
 
-    const TransactionError err{wallet.FillPSBT(psbtx, complete, nHashType, sign, bip32derivs, nullptr, finalize, trust_mweb_signer)};
+    const TransactionError err{wallet.FillPSBT(psbtx, complete, nHashType, sign, bip32derivs, nullptr, finalize, trust_mweb_signer, confirm_reveal)};
     if (err != TransactionError::OK) {
         throw JSONRPCTransactionError(err);
     }

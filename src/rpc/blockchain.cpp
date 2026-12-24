@@ -21,6 +21,7 @@
 #include <index/coinstatsindex.h>
 #include <kernel/coinstats.h>
 #include <logging/timer.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <net.h>
 #include <net_processing.h>
 #include <node/blockstorage.h>
@@ -237,6 +238,9 @@ UniValue blockToJSON(BlockManager& blockman, const CBlock& block, const CBlockIn
             if (txDetails) {
                 UniValue objInput(UniValue::VOBJ);
                 objInput.pushKV("output_id", input.GetOutputID().ToHex());
+                if (const auto opening = mw::ExitOnlyValidator::Decode(input.GetFeatures(), input.GetExtraData())) {
+                    objInput.pushKV("value", ValueFromAmount(opening->amount));
+                }
                 objInput.pushKV("commit", input.GetCommitment().ToHex());
                 objInput.pushKV("output_pubkey", input.GetOutputPubKey().ToHex());
 
@@ -1442,6 +1446,7 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const ChainstateManager& 
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_TESTDUMMY);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_TAPROOT);
     SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_MWEB);
+    SoftForkDescPushBack(blockindex, softforks, chainman, Consensus::DEPLOYMENT_MWEB_EXIT);
     return softforks;
 }
 } // anon namespace

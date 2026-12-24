@@ -6,6 +6,9 @@
 #include <consensus/amount.h>
 #include <consensus/validation.h>
 #include <interfaces/chain.h>
+#include <mw/consensus/ExitOnlyValidator.h>
+#include <mweb/mweb_policy.h>
+#include <psbt.h>
 #include <policy/policy.h>
 #include <script/signingprovider.h>
 #include <util/check.h>
@@ -35,6 +38,94 @@ static bool IsFrozenMWEBOutput(const mw::Hash& output_id)
 {
     const auto& frozen_outputs = Params().GetConsensus().frozen_mweb_output_ids;
     return std::find(frozen_outputs.begin(), frozen_outputs.end(), uint256(output_id.vec())) != frozen_outputs.end();
+}
+
+util::Result<CAmount> CreateMWEBSweep(CWallet& wallet, const CTxDestination& dest, const CCoinControl& control, PartiallySignedTransaction& psbt)
+{
+    LOCK(wallet.cs_wallet);
+    if (!wallet.IsMWEBExitOnly()) {
+        return util::Error{_("MWEB pegout-only mode is not active.")};
+    }
+    if (!IsValidDestination(dest) || std::holds_alternative<StealthAddress>(dest)) {
+        return util::Error{_("A transparent Litecoin address is required.")};
+    }
+    const CScript script = GetScriptForDestination(dest);
+    if (script.IsMWEBPegin() || script.IsMWEBHogAddr(nullptr)) {
+        return util::Error{_("A transparent Litecoin address is required.")};
+    }
+
+    std::map<AnyOutputID, AnyCoin> coins;
+    const auto available = AvailableCoins(wallet, &control, std::nullopt, 0, MAX_MONEY, MAX_MONEY, 0, /*only_spendable=*/false);
+    for (const auto& output : available.All()) {
+        if (output.IsMWEB() && output.GetDepth() > 0 && output.IsSolvable() && !wallet.IsLockedCoin(output.GetID())
+            && (!control.HasSelected() || control.IsSelected(output.GetID()))) {
+            coins.emplace(output.GetID(), AnyCoin{});
+        }
+    }
+    std::vector<AnyOutputID> selected;
+    control.ListSelected(selected);
+    if (coins.empty() || (!selected.empty() && selected.size() != coins.size())) {
+        return util::Error{_("No available confirmed MWEB coins or a selected coin is unavailable.")};
+    }
+    if (coins.size() > MWEB::MAX_STANDARD_MWEB_TX_INPUTS) {
+        return util::Error{_("Too many MWEB inputs. Select fewer coins per sweep.")};
+    }
+
+    wallet.chain().findCoins(coins);
+    CMutableTransaction tx;
+    CAmount total{0};
+    for (const auto& [id, utxo] : coins) {
+        mw::WalletCoin coin;
+        if (!utxo.IsMWEB() || utxo.IsSpent() || !wallet.GetMWEBWalletCoin(id.ToMWEB(), coin)
+            || !MoneyRange(coin.amount) || coin.amount > MAX_MONEY - total) {
+            return util::Error{_("Missing or invalid MWEB coin.")};
+        }
+        auto input = mw::MutableInput::FromOutput(utxo.ToMWEB()->GetOutput());
+        auto blind = coin.blind;
+        if (!blind && coin.shared_secret) {
+            blind = mw::DeriveOutputRawBlind(*coin.shared_secret);
+        }
+        if (!blind) {
+            return util::Error{_("MWEB coin is missing its switch commitment opening.")};
+        }
+        const mw::ExitOnlyValidator::Opening opening{coin.amount, *blind};
+        if (!opening.Matches(*input.commitment)) {
+            return util::Error{_("MWEB opening does not match the unspent coin.")};
+        }
+        input.amount = coin.amount;
+        input.features = mw::ExitOnlyValidator::FEATURES;
+        input.extradata = opening.Encode();
+        tx.mweb_tx.inputs.push_back(std::move(input));
+        total += coin.amount;
+    }
+
+    tx.mweb_tx.AddPegout(script, total, false);
+    const uint32_t weight = tx.mweb_tx.GetMWEBWeight();
+    if (weight > MWEB::MAX_STANDARD_MWEB_TX_WEIGHT) {
+        return util::Error{_("MWEB sweep too large. Select fewer coins per sweep.")};
+    }
+    FeeCalculation calc;
+    const CFeeRate rate = GetMinimumFeeRate(wallet, control, &calc);
+    if (control.m_feerate && rate > *control.m_feerate) {
+        return util::Error{_("Fee rate is below the minimum fee rate.")};
+    }
+    if (calc.reason == FeeReason::FALLBACK && !wallet.m_allow_fallback_fee) {
+        return util::Error{_("Fee estimation failed. Specify a fee rate.")};
+    }
+    const CAmount fee = rate.GetFee(::GetSerializeSize(CTxOut(total, script), PROTOCOL_VERSION), 0) + GetMWEBFee(wallet, weight);
+    if (!MoneyRange(fee) || fee > wallet.m_default_max_tx_fee) {
+        return util::Error{_("MWEB sweep fee exceeds the maximum transaction fee.")};
+    }
+    if (fee >= total || IsDust(CTxOut(total - fee, script), wallet.chain().relayDustFee())) {
+        return util::Error{_("Insufficient MWEB funds after fees.")};
+    }
+    tx.mweb_tx.kernels.front().pegouts.front().nAmount = total - fee;
+    tx.mweb_tx.SetFee(fee);
+    psbt = PartiallySignedTransaction(tx, 2);
+    for (size_t i = 0; i < psbt.inputs.size(); ++i) {
+        psbt.inputs[i].mweb_key_exchange_pubkey = tx.mweb_tx.inputs[i].key_exchange_pubkey;
+    }
+    return fee;
 }
 
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, const CCoinControl* coin_control)

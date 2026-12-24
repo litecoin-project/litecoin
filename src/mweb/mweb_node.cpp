@@ -4,6 +4,7 @@
 #include <consensus/params.h>
 #include <consensus/validation.h>
 #include <mw/consensus/Amount.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mw/node/BlockValidator.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -14,6 +15,18 @@
 #include <validation.h>
 
 using namespace MWEB;
+
+bool Node::IsExitOnly(const CBlockIndex* prev, const ChainstateManager& chainman)
+{
+    return DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_MWEB_EXIT)
+        && DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_MWEB);
+}
+
+bool Node::CheckExitStructure(const CTransaction& tx, CAmount available)
+{
+    return tx.IsMWEBOnly() && !tx.mweb_tx.m_transaction->GetInputs().empty()
+        && mw::ExitOnlyValidator::CheckStructure(tx.mweb_tx.m_transaction->GetBody(), available);
+}
 
 // Converts an EConsensusError into a lowercase reject-reason suffix,
 // e.g. UTXO_MISSING -> "utxo-missing".
@@ -130,6 +143,11 @@ bool Node::ContextualCheckBlock(const CBlock& block, const Consensus::Params& co
         }
     }
 
+    const bool exit_only = IsExitOnly(pindexPrev, chainman);
+    if (exit_only && !mw::ExitOnlyValidator::CheckKernels(block.mweb_block.m_block->GetTxBody())) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-kernel");
+    }
+
     // For the very first HogEx transaction, all inputs are pegins, so start at index of 0.
     // For all other HogEx transaction, the first input is not a pegin, so start looking for pegins at index 1.
     const bool is_first_hogex = !DeploymentActiveAt(*pindexPrev, chainman, Consensus::DEPLOYMENT_MWEB);
@@ -147,6 +165,9 @@ bool Node::ContextualCheckBlock(const CBlock& block, const Consensus::Params& co
         for (size_t nOut = 0; nOut < pTx->vout.size(); nOut++) {
             const CTxOut& output = pTx->vout[nOut];
             if (output.scriptPubKey.IsMWEBPegin()) {
+                if (exit_only) {
+                    return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-pegin");
+                }
                 if (pHogEx->vin.size() <= next_pegin_idx) {
                     return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "pegins-missing", "Pegins missing from HogEx");
                 }
@@ -173,6 +194,10 @@ bool Node::ContextualCheckBlock(const CBlock& block, const Consensus::Params& co
     // buy the expensive verification for free, repeatedly, per connection.
     if (!MWEB::Node::ValidateMWEBBlock(block)) {
         return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-mweb", "BlockValidator::ValidateBlockStructure failed");
+    }
+
+    if (exit_only && !mw::ExitOnlyValidator::CheckStructure(block.mweb_block.m_block->GetTxBody())) {
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-mweb-exit-body");
     }
 
     return true;
@@ -275,8 +300,9 @@ bool Node::ConnectBlock(const CBlock& block, const Consensus::Params& consensus_
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "mweb-amount-mismatch", "HogEx amount does not match expected MWEB amount");
         }
 
+        const bool exit_only = IsExitOnly(pindexPrev, chainman);
         const bool allow_historical_metadata_mismatch =
-            !consensus_params.mweb_input_metadata_grandfather_blockhash.IsNull()
+            !exit_only && !consensus_params.mweb_input_metadata_grandfather_blockhash.IsNull()
             && block.GetHash() == consensus_params.mweb_input_metadata_grandfather_blockhash;
 
         // ApplyBlock ties the body to the MWEB header committed by the block
@@ -306,6 +332,12 @@ bool Node::ConnectBlock(const CBlock& block, const Consensus::Params& consensus_
                         strprintf("MWEB::Node::ConnectBlock(): Frozen MWEB output spent: %s", input.GetOutputID().ToHex()));
                 }
             }
+        }
+
+        // ApplyBlock has compared each input commitment with the spent coin.
+        // Input extra data can vary without changing the block hash.
+        if (exit_only && !mw::ExitOnlyValidator::CheckOpenings(block.mweb_block.m_block->GetTxBody())) {
+            return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-mweb-exit-opening");
         }
 
         // The body now matches the committed MWEB header and the UTXO set, so

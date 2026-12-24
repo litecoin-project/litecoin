@@ -138,7 +138,9 @@ void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
                        StatusLevel::ERR);
             return;
         }
-        m_ui->signTransactionButton->setEnabled(!complete && !m_wallet_model->wallet().privateKeysDisabled() && n_could_sign > 0);
+        // A locked wallet can only resolve sweep spend keys after unlocking.
+        const bool locked_sweep = m_transaction_data.HasMWEBDisclosure() && m_wallet_model->wallet().isLocked();
+        m_ui->signTransactionButton->setEnabled(!complete && !m_wallet_model->wallet().privateKeysDisabled() && (n_could_sign > 0 || locked_sweep));
     } else {
         m_ui->signTransactionButton->setEnabled(false);
     }
@@ -153,9 +155,16 @@ void PSBTOperationsDialog::signTransaction()
     bool complete;
     size_t n_signed;
 
+    const bool disclosure = m_transaction_data.HasMWEBDisclosure();
+    if (disclosure && QMessageBox::warning(this, tr("Sign MWEB sweep"),
+            tr("Broadcasting this sweep permanently reveals each MWEB input amount and original blinding factor. Sign the sweep?"),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
+        return;
+    }
+
     WalletModel::UnlockContext ctx(m_wallet_model->requestUnlock());
 
-    TransactionError err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, true /* sign */, true /* bip32derivs */, &n_signed, m_transaction_data, complete);
+    TransactionError err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, true /* sign */, true /* bip32derivs */, &n_signed, m_transaction_data, complete, /*trust_mweb_signer=*/false, disclosure);
 
     if (err == TransactionError::MWEB_SIGNER_NOT_TRUSTED) {
         // The wallet has not signed. It only does so once the user accepts that
@@ -261,6 +270,15 @@ void PSBTOperationsDialog::updateTransactionDisplay() {
 std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransaction &psbtx)
 {
     QString tx_description = "";
+    if (psbtx.HasMWEBDisclosure()) {
+        tx_description.append(tr("This PSBT reveals MWEB input amounts and original blinding factors. Broadcasting makes them public permanently."));
+        for (const auto& input : psbtx.inputs) {
+            if (input.mweb_amount) {
+                tx_description.append("<br>" + tr("MWEB input of %1").arg(BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, *input.mweb_amount)));
+            }
+        }
+        tx_description.append("<hr>");
+    }
     CAmount totalAmount = 0;
     bool has_unconfirmed = false;
     const bool foreign_pegin_kernel = pegsInThroughForeignKernel(psbtx);

@@ -282,6 +282,8 @@ BASE_SCRIPTS = [
     'feature_dersig.py',
     'feature_cltv.py',
     'mweb_basic.py',
+    'mweb_exit.py --descriptors',
+    'mweb_exit.py --legacy-wallet',
     'ltc_replacebyfee.py',
     'mweb_mempool.py',
     'mweb_mining.py',

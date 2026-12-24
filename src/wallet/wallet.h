@@ -392,6 +392,7 @@ public:
     std::unique_ptr<interfaces::Handler> m_chain_notifications_handler;
 
     /** Interface for accessing chain state. */
+    bool IsMWEBExitOnly() const;
     interfaces::Chain& chain() const { assert(m_chain); return *m_chain; }
     
     CWalletTx* GetWalletTx(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -547,6 +548,7 @@ public:
      * @param[in] finalize whether to create the final scriptSig or scriptWitness if possible
      * @param[in] trust_mweb_signer whether to sign canonical inputs that fund a peg-in through an
      *            MWEB kernel this wallet did not create, whose creator can still change the MWEB outputs
+     * @param[in] confirm_mweb_reveal whether the user consented to signing a disclosed MWEB sweep
      * return error
      */
     TransactionError FillPSBT(PartiallySignedTransaction& psbtx,
@@ -556,7 +558,8 @@ public:
                   bool bip32derivs = true,
                   size_t* n_signed = nullptr,
                   bool finalize = true,
-                  bool trust_mweb_signer = false) const;
+                  bool trust_mweb_signer = false,
+                  bool confirm_mweb_reveal = false) const;
 
     /**
      * Submit the transaction to the node's mempool and then relay to peers.

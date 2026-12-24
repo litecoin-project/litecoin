@@ -106,6 +106,8 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
                 }},
                 {RPCResult::Type::NUM, "sequence", /*optional=*/true, "The script sequence number"},
                 {RPCResult::Type::BOOL, "ismweb", /*optional=*/true, "If this is an MWEB input"},
+                {RPCResult::Type::STR_HEX, "output_id", /*optional=*/true, "The spent MWEB output identifier"},
+                {RPCResult::Type::STR_AMOUNT, "value", /*optional=*/true, "The MWEB amount disclosed by a switch opening in " + CURRENCY_UNIT},
             }},
         }},
         {RPCResult::Type::ARR, "vout", "",

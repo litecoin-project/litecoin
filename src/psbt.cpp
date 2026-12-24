@@ -5,6 +5,7 @@
 #include <psbt.h>
 
 #include <logging.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mw/crypto/Hasher.h>
 #include <mw/crypto/KeyDerivation.h>
 #include <mw/crypto/Schnorr.h>
@@ -26,6 +27,13 @@ PartiallySignedTransaction::PartiallySignedTransaction(const CMutableTransaction
 bool PartiallySignedTransaction::IsNull() const
 {
     return !tx && inputs.empty() && outputs.empty() && unknown.empty();
+}
+
+bool PartiallySignedTransaction::HasMWEBDisclosure() const
+{
+    return std::any_of(inputs.begin(), inputs.end(), [](const PSBTInput& input) {
+        return input.IsMWEB() && mw::ExitOnlyValidator::Decode(input.mweb_features.value_or(0), input.mweb_extra_data).has_value();
+    });
 }
 
 bool PartiallySignedTransaction::ContainsMWEBComponents() const noexcept

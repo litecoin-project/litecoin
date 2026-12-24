@@ -25,6 +25,7 @@ private:
 
     // MWEB Attributes
     mw::BlockBuilder::Ptr mweb_builder;
+    std::optional<CAmount> exit_limit;
     CAmount mweb_amount_change;
     CAmount hogex_fees;
     int64_t hogex_sigops;

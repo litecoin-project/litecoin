@@ -91,6 +91,12 @@ public:
     //! Get wallet name.
     virtual std::string getWalletName() = 0;
 
+    //! Whether the next block requires MWEB switch openings.
+    virtual bool isMWEBExitOnly() = 0;
+
+    //! Prepare a sweep for review. Obtain consent before sharing the PSBT.
+    virtual util::Result<CAmount> createMWEBSweep(const CTxDestination& dest, const wallet::CCoinControl& control, PartiallySignedTransaction& psbt) = 0;
+
     // Get a new address.
     virtual util::Result<CTxDestination> getNewDestination(const OutputType type, const std::string& label) = 0;
 
@@ -214,14 +220,15 @@ public:
 
     //! Fill PSBT. Signing fails with MWEB_SIGNER_NOT_TRUSTED when it would
     //! fund a peg-in through a kernel of another signer, unless
-    //! trust_mweb_signer is set.
+    //! trust_mweb_signer is set. Disclosed sweeps require confirm_mweb_reveal.
     virtual TransactionError fillPSBT(int sighash_type,
         bool sign,
         bool bip32derivs,
         size_t* n_signed,
         PartiallySignedTransaction& psbtx,
         bool& complete,
-        bool trust_mweb_signer = false) = 0;
+        bool trust_mweb_signer = false,
+        bool confirm_mweb_reveal = false) = 0;
 
     //! Get the indexes of the PSBT's signed MWEB outputs whose stated amount
     //! and address the wallet cannot confirm.

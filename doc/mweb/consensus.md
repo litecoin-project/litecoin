@@ -191,3 +191,15 @@ For kernel-specific rules (feature bits, feature-gated fields, and kernel signat
   * `HogEx.vout[0]` is not a pegout and is exempt from pegout maturity.
   * `HogEx.vout[1..]` are pegouts and require 6 confirmations before spending.
 * Current consensus does **not** globally forbid HogAddr-looking scripts outside `HogEx.vout[0]`; only the first output of `HogEx` is interpreted as the mandatory HogAddr commitment.
+
+#### Pegout-only mode
+
+When both MWEB and `mwebexit` are active for a block, all previous checks still apply. The additional rules are as follows.
+
+* No transaction may create a pegin, including a zero-valued pegin. No MWEB output is permitted, including change.
+* An empty extension block remains valid. Every nonempty body must have both inputs and kernels. Every kernel must have a stealth excess, at least one pegout and no pegin field.
+* Each input must carry a signed [version 1 switch opening](serialization.md#pegout-only-inputs). The input commitment and receiver key must match the unspent coin. Recomputing `Commitment::Switch(raw_blind, amount)` must give that coin's commitment.
+* The sum of the disclosed input amounts must equal the sum of all pegout amounts and MWEB fees. Check all amounts and running totals against the money range. Apply this equality across the aggregate body without assigning individual inputs to kernels.
+* HogEx continues to spend the preceding HogAddr. Its new balance equals the previous balance less the disclosed input total. A zero balance and subsequent empty blocks are valid.
+
+Nodes check the same accounting for each standalone MWEB transaction before admission to the mempool. Standard relay allows the new input encoding only in exit mode. Ordinary kernel standardness and transaction weight and input limits still apply.

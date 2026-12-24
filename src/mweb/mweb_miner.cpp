@@ -1,4 +1,6 @@
 #include <mweb/mweb_miner.h>
+#include <mweb/mweb_node.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <script/standard.h>
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
@@ -16,6 +18,11 @@ void Miner::NewBlock(const ChainstateManager& chainman, const uint64_t nHeight)
     hogex_fees = 0;
     hogex_sigops = 0;
     mweb_amount_change = 0;
+    const auto* tip = chainman.ActiveChain().Tip();
+    exit_limit.reset();
+    if (tip && Node::IsExitOnly(tip, chainman)) {
+        exit_limit = tip->mweb_amount;
+    }
     hogex_inputs.clear();
     hogex_outputs.clear();
 }
@@ -35,6 +42,11 @@ bool Miner::AddMWEBTransaction(CTxMemPool::txiter iter)
     if (!mweb_builder) return false; // MWEB not active
 
     CTransactionRef pTx = iter->GetSharedTx();
+
+    if (exit_limit && (!Node::CheckExitStructure(*pTx, *exit_limit + mweb_amount_change)
+        || !mw::ExitOnlyValidator::CheckOpenings(pTx->mweb_tx.m_transaction->GetBody()))) {
+        return false;
+    }
 
     //
     // Pegin

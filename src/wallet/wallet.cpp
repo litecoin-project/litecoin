@@ -2946,6 +2946,11 @@ bool CWallet::CompleteMWEBInputData(CMutableTransaction& tx, const std::map<AnyO
 
 static bool SignMWEBTransaction(const CWallet& wallet, CMutableTransaction& tx, const std::map<AnyOutputID, AnyCoin>& coins) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
+    if (!tx.mweb_tx.IsNull() && !tx.mweb_tx.IsFinal() && wallet.IsMWEBExitOnly()) {
+        // Sweeps require explicit disclosure consent through the PSBT signer.
+        return false;
+    }
+
     if (!wallet.CompleteMWEBInputData(tx, coins)) {
         return false;
     }
@@ -3040,14 +3045,19 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
     return mweb_complete && script_complete;
 }
 
-TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool trust_mweb_signer) const
+bool CWallet::IsMWEBExitOnly() const
+{
+    return m_chain && m_chain->isMWEBExitOnly();
+}
+
+TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool trust_mweb_signer, bool confirm_mweb_reveal) const
 {
     if (n_signed) {
         *n_signed = 0;
     }
     LOCK(cs_wallet);
 
-    PSBTFiller filler(*this, {sighash_type, sign, bip32derivs, finalize, trust_mweb_signer});
+    PSBTFiller filler(*this, {sighash_type, sign, bip32derivs, finalize, trust_mweb_signer, confirm_mweb_reveal});
     return filler.Fill(psbtx, complete, n_signed);
 }
 
@@ -3067,7 +3077,7 @@ SigningResult CWallet::SignMessage(const std::string& message, const PKHash& pkh
 OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& change_type, const std::vector<CRecipient>& vecSend) const
 {
     // If -changetype is specified, always use that change type.
-    if (change_type) {
+    if (change_type && (*change_type != OutputType::MWEB || !IsMWEBExitOnly())) {
         return *change_type;
     }
 
@@ -3320,6 +3330,9 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
 
 util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, const std::string label)
 {
+    if (type == OutputType::MWEB && IsMWEBExitOnly()) {
+        return util::Error{_("MWEB is pegout-only. New MWEB addresses are disabled.")};
+    }
     LOCK(cs_wallet);
     auto spk_man = GetScriptPubKeyMan(type, false /* internal */);
     if (!spk_man) {
@@ -3337,6 +3350,9 @@ util::Result<CTxDestination> CWallet::GetNewDestination(const OutputType type, c
 
 util::Result<CTxDestination> CWallet::GetNewChangeDestination(const OutputType type)
 {
+    if (type == OutputType::MWEB && IsMWEBExitOnly()) {
+        return util::Error{_("MWEB is pegout-only. New MWEB addresses are disabled.")};
+    }
     LOCK(cs_wallet);
 
     ReserveDestination reservedest(this, type);

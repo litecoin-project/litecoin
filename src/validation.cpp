@@ -25,6 +25,7 @@
 #include <logging.h>
 #include <logging/timer.h>
 #include <mw/node/CoinsView.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mweb/mweb_node.h>
 #include <mweb/mweb_policy.h>
 #include <node/blockstorage.h>
@@ -482,6 +483,11 @@ void Chainstate::MaybeUpdateMempoolForReorg(
         // The transaction must be final.
         if (!CheckFinalTxAtTip(*Assert(m_chain.Tip()), tx)) return true;
 
+        if (tx.HasMWEBTx() && m_mempool->m_require_standard && !MWEB::Node::IsExitOnly(m_chain.Tip(), m_chainman)
+            && !tx.mweb_tx.m_transaction->IsStandard()) {
+            return true;
+        }
+
         if (!CheckMWEBInputsForMempoolReorg(tx, *m_mempool, CoinsTip())) {
             return true;
         }
@@ -896,6 +902,14 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return false; // state filled in by CheckTransaction
     }
 
+    const auto* tip = m_active_chainstate.m_chain.Tip();
+    const bool mweb_exit_only = tx.HasMWEBTx() && MWEB::Node::IsExitOnly(tip, m_active_chainstate.m_chainman);
+    // Older peers and peers one block behind at activation can still relay
+    // transactions that fail the new exit structure or opening checks.
+    if (mweb_exit_only && !MWEB::Node::CheckExitStructure(tx, tip->mweb_amount)) {
+        return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, "bad-mweb-exit-body");
+    }
+
     // Coinbase is only valid in a block, not as a loose transaction
     if (tx.IsCoinBase())
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "coinbase");
@@ -907,7 +921,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    if (m_pool.m_require_standard && !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig, m_pool.m_dust_relay_feerate, reason)) {
+    if (m_pool.m_require_standard && !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig, m_pool.m_dust_relay_feerate, reason, mweb_exit_only)) {
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
     }
 
@@ -1060,6 +1074,10 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // The mempool holds txs for the next block, so pass height+1 to CheckTxInputs
     if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees)) {
         return false; // state filled in by CheckTxInputs
+    }
+
+    if (mweb_exit_only && !mw::ExitOnlyValidator::CheckOpenings(tx.mweb_tx.m_transaction->GetBody())) {
+        return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, "bad-mweb-exit-opening");
     }
 
     if (m_pool.m_require_standard && !AreInputsStandard(tx, m_view)) {
@@ -3211,6 +3229,16 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     // Remove conflicting transactions from the mempool.;
     if (m_mempool) {
         m_mempool->removeForBlock(blockConnecting, pindexNew->nHeight, &disconnectpool);
+        if (MWEB::Node::IsExitOnly(pindexNew, m_chainman) && !MWEB::Node::IsExitOnly(pindexNew->pprev, m_chainman)) {
+            m_mempool->removeMatching([pindexNew](CTxMemPool::txiter it) {
+                const auto& tx = it->GetTx();
+                if (!tx.HasMWEBTx()) {
+                    return false;
+                }
+                return !MWEB::Node::CheckExitStructure(tx, pindexNew->mweb_amount)
+                    || !mw::ExitOnlyValidator::CheckOpenings(tx.mweb_tx.m_transaction->GetBody());
+            });
+        }
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);

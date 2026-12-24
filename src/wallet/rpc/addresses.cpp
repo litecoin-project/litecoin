@@ -58,6 +58,9 @@ RPCHelpMan getnewaddress()
         output_type = parsed.value();
     }
 
+    if (output_type == OutputType::MWEB && pwallet->IsMWEBExitOnly()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "MWEB is pegout-only. New MWEB addresses are disabled.");
+    }
     auto op_dest = pwallet->GetNewDestination(output_type, label);
     if (!op_dest) {
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(op_dest).original);
@@ -105,6 +108,9 @@ RPCHelpMan getrawchangeaddress()
         output_type = parsed.value();
     }
 
+    if (output_type == OutputType::MWEB && pwallet->IsMWEBExitOnly()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "MWEB is pegout-only. New MWEB addresses are disabled.");
+    }
     auto op_dest = pwallet->GetNewChangeDestination(output_type);
     if (!op_dest) {
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(op_dest).original);

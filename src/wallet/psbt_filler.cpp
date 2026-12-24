@@ -4,6 +4,7 @@
 
 #include <wallet/psbt_filler.h>
 
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mweb/mweb_wallet.h>
 #include <script/descriptor.h>
 #include <util/error.h>
@@ -168,6 +169,56 @@ mw::SenderKeyGenerator GetMWEBSenderKeyGeneratorForSigning(const CWallet& wallet
 TransactionError PSBTFiller::Fill(PartiallySignedTransaction& psbtx, bool& complete, size_t* n_signed)
 {
     AssertLockHeld(m_wallet.cs_wallet);
+    if (!psbtx.ContainsMWEBComponents() || (!m_opts.confirm_mweb_reveal && !m_wallet.IsMWEBExitOnly() && !psbtx.HasMWEBDisclosure())) {
+        return FillInternal(psbtx, complete, n_signed);
+    }
+
+    complete = false;
+    if ((m_opts.sign && !m_opts.confirm_mweb_reveal) || psbtx.GetPSBTVersion() != 2 ||
+        psbtx.inputs.empty() || !psbtx.outputs.empty() || psbtx.kernels.size() != 1) {
+        return TransactionError::INVALID_PSBT;
+    }
+    const auto& kernel = psbtx.kernels.front();
+    if (kernel.pegin_amount || kernel.pegouts.size() != 1 || !kernel.fee || !kernel.extra_data.empty() ||
+        (kernel.IsSigned() && !kernel.stealth_commit) || *kernel.fee > m_wallet.m_default_max_tx_fee) {
+        return TransactionError::INVALID_PSBT;
+    }
+    const auto& pegout = kernel.pegouts.front();
+    CTxDestination destination;
+    if (!ExtractDestination(pegout.GetScriptPubKey(), destination) || pegout.GetScriptPubKey().IsMWEBPegin() ||
+        pegout.GetScriptPubKey().IsMWEBHogAddr(nullptr) || !MoneyRange(pegout.GetAmount()) || pegout.GetAmount() == 0) {
+        return TransactionError::INVALID_PSBT;
+    }
+    std::set<mw::Hash> ids;
+    for (const auto& input : psbtx.inputs) {
+        const auto opening = mw::ExitOnlyValidator::Decode(input.mweb_features.value_or(0), input.mweb_extra_data);
+        if (!input.IsMWEB() || !ids.insert(*input.mweb_output_id).second || !opening ||
+            opening->amount != input.mweb_amount || !input.mweb_output_commit || !input.mweb_output_pubkey ||
+            !opening->Matches(*input.mweb_output_commit)) {
+            return TransactionError::INVALID_PSBT;
+        }
+    }
+    if (!VerifyMWEBAmounts(psbtx)) {
+        return TransactionError::INVALID_PSBT;
+    }
+
+    // Resolve spend keys on a private copy. Neither updating nor signing a
+    // public opening should export a scan key or a shared secret.
+    auto working = psbtx;
+    const auto result = FillInternal(working, complete, n_signed);
+    if (result == TransactionError::OK) {
+        for (auto& input : working.inputs) {
+            input.mweb_shared_secret.reset();
+            input.mweb_address_descriptor.reset();
+        }
+        psbtx = std::move(working);
+    }
+    return result;
+}
+
+TransactionError PSBTFiller::FillInternal(PartiallySignedTransaction& psbtx, bool& complete, size_t* n_signed)
+{
+    AssertLockHeld(m_wallet.cs_wallet);
 
     util::Result<std::unordered_map<mw::Hash, SecretKey>> mweb_spend_keys = PrepareInputs(psbtx);
     if (!mweb_spend_keys) {
@@ -185,6 +236,10 @@ TransactionError PSBTFiller::Fill(PartiallySignedTransaction& psbtx, bool& compl
             m_wallet.WalletLogPrintf("FillPSBT: %s\n", error->message.original);
             return TransactionError::INVALID_PSBT;
         }
+    }
+
+    if (!m_opts.sign && n_signed && psbtx.HasMWEBDisclosure()) {
+        *n_signed += mweb_spend_keys->size();
     }
 
     MWEBSignOutcome mweb_outcome = MWEBSignOutcome::Skipped();
@@ -251,6 +306,11 @@ util::Result<std::unordered_map<mw::Hash, SecretKey>> PSBTFiller::PrepareInputs(
             util::Result<std::optional<SecretKey>> spend_key = ResolveMWEBInputKeys(input, mweb_keystore);
             if (!spend_key) {
                 return util::Error{util::ErrorString(spend_key)};
+            }
+
+            const auto opening = mw::ExitOnlyValidator::Decode(input.mweb_features.value_or(0), input.mweb_extra_data);
+            if (opening && input.mweb_shared_secret && mw::DeriveOutputRawBlind(*input.mweb_shared_secret) != opening->raw_blind) {
+                return util::Error{_("MWEB opening does not match the wallet coin.")};
             }
 
             if (spend_key->has_value()) {

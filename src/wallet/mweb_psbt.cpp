@@ -5,6 +5,7 @@
 #include <wallet/mweb_psbt.h>
 
 #include <key.h>
+#include <mw/consensus/ExitOnlyValidator.h>
 #include <mw/crypto/Hasher.h>
 #include <mw/crypto/KeyDerivation.h>
 #include <mw/crypto/SecretKeys.h>
@@ -319,7 +320,15 @@ util::Result<std::optional<SecretKey>> ResolveMWEBInputKeys(PSBTInput& input, co
         descriptor_data = std::move(parsed_descriptor.value());
     }
 
-    const auto keychains = ResolveKeychains(keystore, coin, descriptor_data);
+    auto keychains = ResolveKeychains(keystore, coin, descriptor_data);
+    if (!coin && !descriptor_data && input.mweb_key_exchange_pubkey &&
+        mw::ExitOnlyValidator::Decode(input.mweb_features.value_or(0), input.mweb_extra_data)) {
+        // An offline signer can recover the receiving subaddress from public
+        // coin data using its own scan key.
+        if (auto keychain = keystore.GetActiveKeychain()) {
+            keychains.push_back(std::move(keychain));
+        }
+    }
     // Candidates selected by scan key ID all recover the same shared secret.
     const std::optional<SecretKey> shared_secret = ResolveSharedSecret(input, coin, keychains.empty() ? nullptr : keychains.front(), descriptor_data);
 
