@@ -317,6 +317,9 @@ struct CNodeState {
     uint256 hashLastUnknownBlock;
     //! The last full block we both have.
     const CBlockIndex *pindexLastCommonBlock;
+    //! When this peer last sent a copy of a block that was refused for data that the block hash does not cover, or a
+    //! compact block that could not be read, in seconds, or 0.
+    int64_t m_refused_copy_time{0};
     //! The best header we have sent our peer.
     const CBlockIndex *pindexBestHeaderSent;
     //! Length of current-streak of unconnecting headers announcements
@@ -793,6 +796,11 @@ static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vec
     CNodeState *state = State(nodeid);
     assert(state != nullptr);
 
+    // A peer whose copy of a block was refused is disconnected, unless it was connected by hand or has the noban
+    // permission. One that stays is not asked for blocks before a block interval has passed. Otherwise the node would
+    // ask it again at once each time, and no other peer.
+    if (state->m_refused_copy_time != 0 && GetTime() < state->m_refused_copy_time + consensusParams.nPowTargetSpacing) return;
+
     // Make sure pindexBestKnownBlock is up to date, we'll need it.
     ProcessBlockAvailability(nodeid);
 
@@ -821,6 +829,11 @@ static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vec
     int nWindowEnd = state->pindexLastCommonBlock->nHeight + BLOCK_DOWNLOAD_WINDOW;
     int nMaxHeight = std::min<int>(state->pindexBestKnownBlock->nHeight, nWindowEnd + 1);
     NodeId waitingfor = -1;
+    // Set once the walk has passed a block that the node still has to download. From there on the last common
+    // block stays where it is: everything up to it must be on disk or in the active chain, because later calls look
+    // for blocks to request only above it. HaveTxsDownloaded() alone does not tell: a block whose data was discarded
+    // (BLOCK_DISCARDED_MUTATED_DATA) or pruned keeps its transaction count, so the blocks above it stay linked.
+    bool passed_missing_block = false;
     while (pindexWalk->nHeight < nMaxHeight) {
         // Read up to 128 (or more, if more blocks than that are needed) successors of pindexWalk (towards
         // pindexBestKnownBlock) into vToFetch. We fetch 128, because CBlockIndex::GetAncestor may be as expensive
@@ -851,9 +864,13 @@ static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vec
                 return;
             }
             if (pindex->nStatus & BLOCK_HAVE_DATA || ::ChainActive().Contains(pindex)) {
-                if (pindex->HaveTxsDownloaded())
+                if (!passed_missing_block && pindex->HaveTxsDownloaded())
                     state->pindexLastCommonBlock = pindex;
-            } else if (mapBlocksInFlight.count(pindex->GetBlockHash()) == 0) {
+                continue;
+            }
+            // The block has to be downloaded, whether it is in flight or not.
+            passed_missing_block = true;
+            if (mapBlocksInFlight.count(pindex->GetBlockHash()) == 0) {
                 // The block is not already downloaded, and not yet in flight.
                 if (pindex->nHeight > nWindowEnd) {
                     // We reached the end of the window.
@@ -871,6 +888,26 @@ static void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vec
                 // This is the first already-in-flight block.
                 waitingfor = mapBlocksInFlight.lower_bound(pindex->GetBlockHash())->second.first;
             }
+        }
+    }
+}
+
+/**
+ * Move the last common block of every peer that has reached a block back below that block.
+ *
+ * To be called when the node finds that it does not have the data of a block which it may have counted as
+ * downloaded: FindNextBlocksToDownload() requests only blocks above a peer's last common block, so a block at or
+ * below it would not be requested from that peer again.
+ *
+ * Cost: one CBlockIndex::GetAncestor() per peer, under cs_main, which the caller holds.
+ */
+static void StepLastCommonBlocksBelow(const CBlockIndex& block) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    for (auto& entry : mapNodeState) {
+        const CBlockIndex*& last_common = entry.second.pindexLastCommonBlock;
+        if (last_common != nullptr && last_common->GetAncestor(block.nHeight) == &block) {
+            // For the genesis block this is nullptr, with which the next walk starts afresh.
+            last_common = block.pprev;
         }
     }
 }
@@ -1516,6 +1553,19 @@ void PeerManager::BlockChecked(const CBlock& block, const BlockValidationState& 
 
     const uint256 hash(block.GetHash());
     std::map<uint256, std::pair<NodeId, bool>>::iterator it = mapBlockSource.find(hash);
+
+    // A copy of a block that fails for data which the block hash does not cover is not kept (BLOCK_MUTATED): one
+    // that was on disk is discarded when it fails to connect (CChainState::ConnectTip). The copy may have been on
+    // disk for a while, as a block of a chain with no more work than the active one, and a peer's last common
+    // block may have moved to it or past it. The block is still wanted, so let the download look at it again, but
+    // not ask the sender of this copy first (FindNextBlocksToDownload).
+    // A block of the active chain has connected and keeps its data: nothing changes for a refused copy of one.
+    if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
+        const CBlockIndex* pindex = LookupBlockIndex(hash);
+        if (pindex != nullptr && !::ChainActive().Contains(pindex)) StepLastCommonBlocksBelow(*pindex);
+        CNodeState* source = it != mapBlockSource.end() ? State(it->second.first) : nullptr;
+        if (source != nullptr) source->m_refused_copy_time = GetTime();
+    }
 
     // If the block failed validation, we know where it came from and we're still connected
     // to that peer, maybe punish.
@@ -3971,6 +4021,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 ReadStatus status = partialBlock.InitData(cmpctblock, vExtraTxnForCompact);
                 if (status == READ_STATUS_INVALID) {
                     MarkBlockAsReceived(pindex->GetBlockHash(), pfrom.GetId()); // Reset in-flight state in case Misbehaving does not result in a disconnect
+                    nodestate->m_refused_copy_time = GetTime(); // see FindNextBlocksToDownload
                     Misbehaving(pfrom.GetId(), 100, "invalid compact block");
                     return;
                 } else if (status == READ_STATUS_FAILED) {
@@ -4027,7 +4078,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 }
                 std::vector<CTransactionRef> dummy;
                 status = tempBlock.FillBlock(*pblock, dummy);
-                if (status == READ_STATUS_OK) {
+                if (status == READ_STATUS_OK && !IsBlockMutated(*pblock, m_chainparams.GetConsensus(), pindex->pprev)) {
                     fBlockReconstructed = true;
                 }
             }
@@ -4128,8 +4179,14 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
 
             PartiallyDownloadedBlock& partialBlock = *range_flight.first->second.second->partialBlock;
             ReadStatus status = partialBlock.FillBlock(*pblock, resp.txn);
+            // Some of the transactions came from other peers, and a changed copy of one can have the same IDs. A block
+            // that does not match what its hash commits to is therefore not this peer's fault: ask it for the block.
+            if (status == READ_STATUS_OK && IsBlockMutated(*pblock, m_chainparams.GetConsensus(), range_flight.first->second.second->pindex->pprev)) {
+                status = READ_STATUS_FAILED;
+            }
             if (status == READ_STATUS_INVALID) {
                 MarkBlockAsReceived(resp.blockhash, pfrom.GetId()); // Reset in-flight state in case Misbehaving does not result in a disconnect
+                State(pfrom.GetId())->m_refused_copy_time = GetTime(); // see FindNextBlocksToDownload
                 Misbehaving(pfrom.GetId(), 100, "invalid compact block/non-matching block transactions");
                 return;
             } else if (status == READ_STATUS_FAILED) {
@@ -4240,6 +4297,7 @@ void PeerManager::ProcessMessage(CNode& pfrom, const std::string& msg_type, CDat
                 LogPrint(BCLog::NET, "Received mutated block from peer=%d\n", pfrom.GetId());
                 MarkBlockAsReceived(hash, pfrom.GetId());
                 Misbehaving(pfrom.GetId(), 100, "mutated block");
+                State(pfrom.GetId())->m_refused_copy_time = GetTime(); // see FindNextBlocksToDownload
                 return;
             }
 
