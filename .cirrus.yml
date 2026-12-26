@@ -64,6 +64,17 @@ compute_credits_template: &CREDITS_TEMPLATE
   use_compute_credits: $CIRRUS_REPO_FULL_NAME == 'bitcoin/bitcoin' && $CIRRUS_PR != ""
 
 task:
+  name: 'LIP005 and LIP007 reference checks'
+  << : *BASE_TEMPLATE
+  container:
+    image: python:3.13-slim
+    cpu: 1
+    memory: 1G
+  timeout_in: 10m
+  vectors_script: python -B doc/lips/check_vectors.py
+  reference_script: python -B -m unittest discover -s doc/lips -p "test_*.py"
+
+task:
   name: 'lint [bionic]'
   << : *BASE_TEMPLATE
   container:
