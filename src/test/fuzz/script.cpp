@@ -58,7 +58,12 @@ FUZZ_TARGET_INIT(script, initialize_script)
     bool is_standard_ret = IsStandard(script, which_type);
     if (!is_standard_ret) {
         assert(which_type == TxoutType::NONSTANDARD ||
+               which_type == TxoutType::DRIVECHAIN ||
                which_type == TxoutType::MULTISIG);
+    }
+    if (which_type == TxoutType::DRIVECHAIN) {
+        assert(!is_standard_ret);
+        assert(IsStandard(script, which_type, /*treasury=*/true));
     }
     if (which_type == TxoutType::NONSTANDARD) {
         assert(!is_standard_ret);
@@ -77,10 +82,12 @@ FUZZ_TARGET_INIT(script, initialize_script)
         assert(which_type == TxoutType::PUBKEY ||
                which_type == TxoutType::NONSTANDARD ||
                which_type == TxoutType::NULL_DATA ||
+               which_type == TxoutType::DRIVECHAIN ||
                which_type == TxoutType::MULTISIG);
     }
     if (which_type == TxoutType::NONSTANDARD ||
         which_type == TxoutType::NULL_DATA ||
+        which_type == TxoutType::DRIVECHAIN ||
         which_type == TxoutType::MULTISIG) {
         assert(!extract_destination_ret);
     }

@@ -10,6 +10,7 @@
 #include <deploymentinfo.h>
 #include <hash.h> // for signet block challenge hash
 #include <script/interpreter.h>
+#include <util/strencodings.h>
 #include <util/string.h>
 #include <util/system.h>
 
@@ -564,6 +565,14 @@ void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
 {
     MaybeUpdateHeights(args, consensus);
 
+    if (const auto value = args.GetArg("-lip005height")) {
+        const auto height = ToIntegral<int>(*value);
+        if (!height || *height <= 0) {
+            throw std::runtime_error("-lip005height requires a positive block height");
+        }
+        consensus.lip005_height = *height;
+    }
+
     if (!args.IsArgSet("-vbparams")) return;
 
     for (const std::string& strDeployment : args.GetArgs("-vbparams")) {
@@ -608,6 +617,9 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const std::string& chain)
 {
+    if (chain != CBaseChainParams::REGTEST && args.IsArgSet("-lip005height")) {
+        throw std::runtime_error("-lip005height is only available on regtest");
+    }
     if (chain == CBaseChainParams::MAIN) {
         return std::unique_ptr<CChainParams>(new CMainParams());
     } else if (chain == CBaseChainParams::TESTNET) {

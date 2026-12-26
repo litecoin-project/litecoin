@@ -911,6 +911,8 @@ static std::string RecurseImportData(const CScript& script, ImportData& import_d
         }
         return "";
     }
+    case TxoutType::DRIVECHAIN:
+        return "LIP005 treasury has no wallet signing keys";
     case TxoutType::NULL_DATA:
         return "unspendable script";
     case TxoutType::WITNESS_MWEB_HOGADDR:

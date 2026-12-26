@@ -633,6 +633,10 @@ void CTxMemPool::addUnchecked(const CTxMemPoolEntry &entry, setEntries &setAnces
     // Used by AcceptToMemoryPool(), which DOES do
     // all the appropriate checks.
     indexed_transaction_set::iterator newit = mapTx.insert(entry).first;
+    if (entry.m_lip005_registration) {
+        const bool inserted = m_lip005_operations.emplace(*entry.m_lip005_registration, entry.GetTx().GetHash()).second;
+        assert(inserted);
+    }
 
     // Update transaction for any feeDelta created by PrioritiseTransaction
     CAmount delta{0};
@@ -715,6 +719,7 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
     }
 
     CTransactionRef ptx = it->GetSharedTx();
+    if (it->m_lip005_registration) m_lip005_operations.erase(*it->m_lip005_registration);
 
     const uint256 hash = ptx->GetHash();
     for (const AnyInput& txin : ptx->GetInputs())
@@ -1077,6 +1082,7 @@ void CTxMemPool::_clear()
     vTxHashes.clear();
     mapTx.clear();
     mapNextTx.clear();
+    m_lip005_operations.clear();
     mapTxOutputs_MWEB.clear();
     mapTxKernels_MWEB.clear();
     recentTxsByKernel.Clear();
@@ -1553,7 +1559,7 @@ bool CCoinsViewMemPool::GetMWEBCoin(const mw::Hash& output_id, mw::Coin::CPtr& c
 size_t CTxMemPool::DynamicMemoryUsage() const {
     LOCK(cs);
     // Estimate the overhead of mapTx to be 15 pointers + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapTxKernels_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage + recentTxsByKernel.DynamicMemoryUsage();
+    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(m_lip005_operations) + memusage::DynamicUsage(mapTxOutputs_MWEB) + memusage::DynamicUsage(mapTxKernels_MWEB) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage + recentTxsByKernel.DynamicMemoryUsage();
 }
 
 void CTxMemPool::RemoveUnbroadcastTx(const uint256& txid, const bool unchecked) {

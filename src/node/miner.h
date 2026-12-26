@@ -6,12 +6,14 @@
 #ifndef BITCOIN_NODE_MINER_H
 #define BITCOIN_NODE_MINER_H
 
+#include <chain.h>
 #include <primitives/block.h>
 #include <txmempool.h>
 #include <mweb/mweb_miner.h>
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdint.h>
 
 #include <boost/multi_index/ordered_index.hpp>
@@ -26,6 +28,22 @@ namespace Consensus { struct Params; };
 
 namespace node {
 static const bool DEFAULT_PRINTPRIORITY = false;
+
+struct LIP005Payout {
+    uint256 id;
+    uint256 bundle;
+    std::optional<uint256> txid; //!< Required only for checking a finished proposal.
+};
+
+struct LIP005Job {
+    uint256 tip;
+    std::vector<CScript> scripts;
+    std::vector<LIP005Payout> payouts;
+    uint32_t extra_weight{0};
+};
+
+/** Compare a validated block to the pool's instructions, including their effects. */
+bool CheckLIP005Job(const LIP005Job& job, const CBlock& block, Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 struct CBlockTemplate
 {
@@ -153,6 +171,8 @@ private:
     uint64_t nBlockMWEBInputs;
     CAmount nFees;
     CTxMemPool::setEntries inBlock;
+    std::set<uint256> m_payout_registrations;
+    std::set<COutPoint> m_payout_inputs;
 
     // Chain context for the block
     int nHeight;
@@ -173,7 +193,7 @@ public:
     explicit BlockAssembler(Chainstate& chainstate, const CTxMemPool* mempool, const Options& options);
 
     /** Construct a new block template with coinbase to scriptPubKeyIn */
-    std::unique_ptr<CBlockTemplate> CreateNewBlock(const CScript& scriptPubKeyIn);
+    std::unique_ptr<CBlockTemplate> CreateNewBlock(const CScript& scriptPubKeyIn, const LIP005Job* job = nullptr);
 
     inline static std::optional<int64_t> m_last_block_num_txs{};
     inline static std::optional<int64_t> m_last_block_weight{};
@@ -183,6 +203,7 @@ private:
     // utility functions
     /** Clear the block's state and prepare for assembling a new block */
     void resetBlock();
+    void AddLIP005Job(const LIP005Job& job) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Add a tx to the block */
     bool AddToBlock(CTxMemPool::txiter iter);
 

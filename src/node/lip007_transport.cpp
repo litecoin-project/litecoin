@@ -1,0 +1,266 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/lip007_transport.h>
+
+#include <logging.h>
+#include <netbase.h>
+#include <node/lip007_service.h>
+#include <node/lip007_sync.h>
+#include <util/sock.h>
+#include <util/strencodings.h>
+#include <util/system.h>
+#include <util/thread.h>
+#include <util/time.h>
+#include <validation.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <list>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace lip007 {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr int MAX_INBOUND{8};
+constexpr size_t MAX_OUTBOUND{8};
+
+uint16_t ParsePort(std::string_view endpoint)
+{
+    constexpr std::string_view prefix{"127.0.0.1:"};
+    if (endpoint.substr(0, prefix.size()) == prefix) {
+        const auto port = ToIntegral<uint16_t>(endpoint.substr(prefix.size()));
+        if (port && *port != 0) return *port;
+    }
+    throw std::invalid_argument("LIP007 endpoints must use 127.0.0.1:port with port in 1..65535");
+}
+
+sockaddr_in Loopback(uint16_t port)
+{
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    return address;
+}
+
+std::unique_ptr<Sock> Listen(uint16_t port)
+{
+    const auto address = Loopback(port);
+    auto sock = CreateSockTCP(CService{address});
+    if (!sock) throw std::runtime_error("Cannot create LIP007 socket");
+#ifndef WIN32
+    const int reuse{1};
+    if (sock->SetSockOpt(SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0) {
+        throw std::runtime_error("Cannot configure LIP007 socket");
+    }
+#endif
+    if (sock->Bind(reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || sock->Listen(MAX_INBOUND) != 0) {
+        throw std::runtime_error("Cannot listen on LIP007 endpoint 127.0.0.1:" + std::to_string(port));
+    }
+    return sock;
+}
+
+bool RetryIO()
+{
+    const int error = WSAGetLastError();
+    return error == WSAEINTR || error == WSAEAGAIN || error == WSAEWOULDBLOCK;
+}
+
+// One worker owns every socket. Keep partial writes and reads between polls.
+// Never perform network I/O while holding the validation lock.
+struct Session {
+    const std::unique_ptr<Sock> socket;
+    const uint16_t outbound;
+    Peer peer;
+    Bytes send;
+    size_t sent{0};
+    std::array<unsigned char, 64 * 1024> input;
+    size_t received{0};
+    Clock::time_point progress{Clock::now()};
+    bool close{false};
+
+    Session(std::unique_ptr<Sock> sock, uint16_t port, const Service& service)
+        : socket{std::move(sock)}, outbound{port}, peer{service.network, service.registration}, send{peer.Hello()} {}
+
+    bool Transfer()
+    {
+        if ((!peer.Complete() || (outbound && !peer.RemoteTip()) || sent < send.size()) &&
+            Clock::now() - progress > 60s) return false;
+        if (sent < send.size()) {
+            const auto count = socket->Send(send.data() + sent, send.size() - sent, MSG_NOSIGNAL);
+            if (count == 0 || (count < 0 && !RetryIO())) return false;
+            if (count > 0) {
+                sent += count;
+                progress = Clock::now();
+            }
+            if (sent == send.size()) {
+                send.clear();
+                sent = 0;
+            }
+        }
+        const auto count = socket->Recv(input.data(), input.size(), 0);
+        if (count <= 0) return count < 0 && RetryIO();
+        received = count;
+        progress = Clock::now();
+        return true;
+    }
+
+    bool Advance(Chain& chain, Mining& miner, const LitecoinSnapshot& snapshot, uint64_t now)
+    {
+        if (received) {
+            if (!peer.Receive({input.data(), received}, chain, miner, snapshot, now)) return false;
+            received = 0;
+        }
+        if (!peer.Poll(chain, miner, snapshot, now)) return false;
+        // Both peers can send a full block simultaneously. Continue reading
+        // while a write is pending, with bounded backpressure per connection.
+        auto output = peer.TakeOutput();
+        if (!output.empty()) {
+            if (send.size() - sent + output.size() > 8 * 1024 * 1024) return false;
+            if (send.empty()) {
+                send = std::move(output);
+                progress = Clock::now();
+            } else {
+                send.erase(send.begin(), send.begin() + sent);
+                sent = 0;
+                send.insert(send.end(), output.begin(), output.end());
+            }
+        }
+        return true;
+    }
+};
+
+void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, const Endpoints& endpoints, const Sock* listener)
+{
+    std::list<Session> sessions;
+    Clock::time_point retry{};
+    bool available{false};
+    bool waiting_for_tip{!endpoints.connect.empty()};
+    std::optional<uint256> initial_target;
+    while (!stop) {
+        if (listener) {
+            sockaddr_in from{};
+            socklen_t size{sizeof(from)};
+            auto sock = listener->Accept(reinterpret_cast<sockaddr*>(&from), &size);
+            if (sock && available && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+                std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return !s.outbound; }) < MAX_INBOUND &&
+                SetSocketNonBlocking(sock->Get())) {
+                sessions.emplace_back(std::move(sock), 0, service);
+            }
+        }
+        if (available && Clock::now() >= retry) {
+            retry = Clock::now() + 1s;
+            for (const auto port : endpoints.connect) {
+                if (stop) return;
+                if (std::any_of(sessions.begin(), sessions.end(), [port](const Session& s) { return s.outbound == port; })) continue;
+                const CService address{Loopback(port)};
+                auto sock = CreateSockTCP(address);
+                if (sock && ConnectSocketDirectly(address, *sock, 100, /*manual_connection=*/false)) {
+                    sessions.emplace_back(std::move(sock), port, service);
+                }
+            }
+        }
+        bool busy{false};
+        for (auto& session : sessions) {
+            session.close = !session.Transfer();
+            busy |= session.received != 0 || !session.send.empty();
+        }
+        try {
+            LOCK(cs_main);
+            const uint64_t now = GetTime();
+            const auto snapshot = service.Refresh(manager, now);
+            auto* chain = service.GetChain();
+            // A temporarily ineligible branch can recover by downloading missing history.
+            available = chain != nullptr;
+            if (available) {
+                const size_t accepted = chain->Accepted().size();
+                // Record this before processing any frames. Once the first
+                // child is validated, Selected() can already be non-genesis.
+                // Later fork exploration must leave the existing view usable.
+                const bool initial = waiting_for_tip || initial_target || !chain->Selected() || !chain->Selected()->tip.height;
+                bool announced{false};
+                for (auto& session : sessions) {
+                    // Allow the first TIP exchange in both directions, then
+                    // withhold announcements of intermediate download heads.
+                    session.peer.SetPublishing(!initial_target);
+                    const auto previous = session.peer.RemoteTip();
+                    if (!session.close) session.close = !session.Advance(*chain, service.Miner(), snapshot, now);
+                    if (!session.close && previous != session.peer.RemoteTip()) announced = true;
+                }
+                // A peer may deliver a valid block followed by a malformed
+                // frame. Persist every accepted block before sending a reply.
+                if (accepted != chain->Accepted().size()) service.Commit(snapshot);
+                if (initial) {
+                    // An advertised target is complete only when a full block
+                    // validated. An idle connection, a page boundary, or a
+                    // deferred proof is insufficient. Recheck under cs_main so
+                    // RPC submissions and deferred replays also finish sync.
+                    // A new announcement can supersede a disconnected or
+                    // withdrawn target. A disconnect alone cannot finish sync.
+                    if (initial_target && (announced || chain->Lookup(*initial_target))) initial_target.reset();
+                    for (const auto& session : sessions) {
+                        const auto& tip = session.peer.RemoteTip();
+                        if (session.close || !tip) continue;
+                        waiting_for_tip = false;
+                        if (!chain->Lookup(*tip)) initial_target = *tip;
+                    }
+                    service.SetInitialSync(waiting_for_tip || initial_target.has_value());
+                }
+            }
+        } catch (const std::exception& e) {
+            LogPrintf("LIP007 peer synchronization stopped: %s\n", e.what());
+            available = false;
+        }
+        if (!available) sessions.clear();
+        sessions.remove_if([](const Session& session) { return session.close; });
+        stop.sleep_for(!available ? 1000ms : busy ? 5ms : 100ms);
+    }
+}
+
+} // namespace
+
+Endpoints ParseEndpoints(const ArgsManager& args)
+{
+    Endpoints endpoints;
+    for (const auto& value : args.GetArgs("-lip007bind")) {
+        if (endpoints.bind) throw std::invalid_argument("Only one -lip007bind endpoint is supported");
+        endpoints.bind = ParsePort(value);
+    }
+    for (const auto& value : args.GetArgs("-lip007connect")) {
+        const auto port = ParsePort(value);
+        if (endpoints.bind == port || !endpoints.connect.insert(port).second) {
+            throw std::invalid_argument("LIP007 endpoints must be distinct");
+        }
+        if (endpoints.connect.size() > MAX_OUTBOUND) throw std::invalid_argument("At most 8 -lip007connect endpoints are supported");
+    }
+    return endpoints;
+}
+
+Transport::Transport(ChainstateManager& manager, Service& service, const Endpoints& endpoints)
+{
+    auto listener = endpoints.bind ? Listen(*endpoints.bind) : nullptr;
+    if (!endpoints.connect.empty()) {
+        LOCK(cs_main);
+        service.SetInitialSync(true);
+    }
+    m_worker = std::thread([this, &manager, &service, endpoints, listener = std::move(listener)] {
+        util::TraceThread("lip007", [&] { Run(m_interrupt, manager, service, endpoints, listener.get()); });
+    });
+}
+
+Transport::~Transport()
+{
+    Interrupt();
+    if (m_worker.joinable()) m_worker.join();
+}
+
+} // namespace lip007

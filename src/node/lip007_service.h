@@ -1,0 +1,55 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_LIP007_SERVICE_H
+#define BITCOIN_NODE_LIP007_SERVICE_H
+
+#include <fs.h>
+#include <node/lip007_mining.h>
+#include <sync.h>
+
+class ChainstateManager;
+extern RecursiveMutex cs_main;
+
+namespace lip007 {
+
+/** One configured regtest registration. All state, including the callbacks
+ * returned by Refresh(), is accessed only while holding cs_main. */
+class Service
+{
+    class Store;
+    std::unique_ptr<Store> m_store;
+    std::map<uint32_t, PegBlock> m_history;
+    uint64_t m_generation{0};
+    size_t m_persisted{0};
+    bool m_replay{true};
+    bool m_storage_failed{false};
+    bool m_syncing{true};
+    bool m_initial_sync{false};
+    std::optional<Chain> m_chain;
+    Mining m_mining;
+
+    bool ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& snapshot) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void Suspend();
+public:
+    const uint256 network;
+    const uint256 registration;
+
+    Service(const fs::path& base, const uint256& network, const uint256& registration);
+    ~Service();
+    LitecoinSnapshot Refresh(ChainstateManager& manager, uint64_t now) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void Commit(const LitecoinSnapshot& snapshot) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    Chain* GetChain() { return !m_syncing && m_chain ? &*m_chain : nullptr; }
+    Mining& Miner() { return m_mining; }
+    // Validation and peer downloads must continue during the initial catch-up.
+    void SetInitialSync(bool value) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        if (value && !m_initial_sync) m_mining = Mining{};
+        m_initial_sync = value;
+    }
+    bool Syncing() const { return m_syncing || m_initial_sync; }
+};
+
+} // namespace lip007
+
+#endif // BITCOIN_NODE_LIP007_SERVICE_H

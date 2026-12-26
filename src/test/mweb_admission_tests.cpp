@@ -4,6 +4,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/lip005_tx.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <mw/consensus/Aggregation.h>
@@ -75,10 +76,16 @@ CScript BareMultisig()
 class MWEBAdmissionTestingSetup : public TestingSetup
 {
 public:
-    explicit MWEBAdmissionTestingSetup(const bool require_standard = true)
-        : TestingSetup{CBaseChainParams::REGTEST, {
-              require_standard ? "-acceptnonstdtxn=0" : "-acceptnonstdtxn=1",
-              "-vbparams=mweb:-1:9223372036854775807:0:0"}},
+    static std::vector<const char*> Options(bool require_standard, const char* deployment)
+    {
+        std::vector<const char*> options{require_standard ? "-acceptnonstdtxn=0" : "-acceptnonstdtxn=1",
+                                         "-vbparams=mweb:-1:9223372036854775807:0:0"};
+        if (deployment) options.push_back(deployment);
+        return options;
+    }
+
+    explicit MWEBAdmissionTestingSetup(const bool require_standard = true, const char* deployment = nullptr)
+        : TestingSetup{CBaseChainParams::REGTEST, Options(require_standard, deployment)},
           m_pool{*m_node.mempool},
           m_coins{m_node.chainman->ActiveChainstate().CoinsTip()},
           m_view{m_coins.GetMWEBCacheView()},
@@ -228,6 +235,16 @@ public:
     std::vector<COutPoint> m_funded_outpoints;
 };
 
+struct PegAdmissionSetup : MWEBAdmissionTestingSetup
+{
+    PegAdmissionSetup() : MWEBAdmissionTestingSetup{false, "-lip005height=1"} {}
+};
+
+struct BeforePegAdmissionSetup : MWEBAdmissionTestingSetup
+{
+    BeforePegAdmissionSetup() : MWEBAdmissionTestingSetup{false, "-lip005height=2"} {}
+};
+
 struct NonstandardMWEBAdmissionTestingSetup : MWEBAdmissionTestingSetup
 {
     NonstandardMWEBAdmissionTestingSetup() : MWEBAdmissionTestingSetup{false} {}
@@ -245,6 +262,31 @@ BOOST_AUTO_TEST_CASE(full_pegout_needs_no_mweb_change)
     BOOST_REQUIRE(CTransaction{tx}.IsMWEBOnly());
     BOOST_REQUIRE(tx.mweb_tx.outputs.empty());
     Accept(tx);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_pegout_before_activation, BeforePegAdmissionSetup)
+{
+    const auto tx = Spend(FundMWEB(), MWEB_FEE, {{COIN, lip005::TreasuryScript(uint256{1})}});
+    RequireContextFreeValid(tx);
+    Accept(tx);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_pegout_after_activation, PegAdmissionSetup)
+{
+    const auto script = lip005::TreasuryScript(uint256{1});
+    const auto funding = FundMWEB();
+    const auto tx = Spend(funding, MWEB_FEE, {{COIN, script}});
+    RequireContextFreeValid(tx);
+    Reject(tx, TxValidationResult::TX_MEMPOOL_POLICY, "bad-lip005-treasury");
+    Accept(Spend(funding, MWEB_FEE, {{COIN, P2WSH_OP_TRUE}}));
+
+    CMutableTransaction hogex;
+    hogex.m_hogEx = true;
+    hogex.vout.emplace_back(COIN, CScript{} << OP_8 << mw::Hash{}.vec());
+    hogex.vout.emplace_back(COIN, script);
+    LOCK(cs_main);
+    lip005::BlockView next{m_coins.GetLIP005State(), 1};
+    BOOST_CHECK(!next.Apply(CTransaction{hogex}, &m_coins));
 }
 
 // Every peg-out becomes a HogEx output and HogEx outputs with pegin scripts are consensus-invalid,

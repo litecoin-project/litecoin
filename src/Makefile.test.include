@@ -103,6 +103,17 @@ BITCOIN_TESTS =\
   test/interfaces_tests.cpp \
   test/key_io_tests.cpp \
   test/key_tests.cpp \
+  test/lip005_deployment_tests.cpp \
+  test/lip005_state_tests.cpp \
+  test/lip005_rpc_tests.cpp \
+  test/lip005_tests.cpp \
+  test/lip005_tx_tests.cpp \
+  test/lip007_accounts_tests.cpp \
+  test/lip007_chain_tests.cpp \
+  test/lip007_mining_tests.cpp \
+  test/lip007_sync_tests.cpp \
+  test/util/lip007.h \
+  test/lip007_tests.cpp \
   test/logging_tests.cpp \
   test/mweb_admission_tests.cpp \
   test/mweb_chainstate_tests.cpp \

@@ -177,6 +177,26 @@ public:
     //! populates the values.
     virtual void findCoins(std::map<AnyOutputID, AnyCoin>& coins) = 0;
 
+    //! Match a deposit to a single confirmed view for the next block. Return
+    //! its prevouts in input order or an empty vector on failure. The caller
+    //! must still verify the ordinary funding scripts. Optionally capture
+    //! the exact parent used for this check to anchor wallet conflict history.
+    virtual std::vector<CTxOut> checkLIP005Deposit(const CMutableTransaction& tx, bool require_witnesses,
+                                                  uint256* checked_tip = nullptr) = 0;
+
+    //! If supplied, check intervening treasury changes since *checked_tip and
+    //! advance it only on success. An empty treasury can recur after a payout.
+    virtual bool isLIP005DepositCurrent(const uint256& id, const COutPoint& treasury,
+                                        uint256* checked_tip = nullptr) = 0;
+
+    enum class LIP007Profile { VALID, STALE, UNAVAILABLE, UNSUPPORTED };
+    //! Check the v3 registration and its lifecycle in a single validated view.
+    virtual LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
+                                             bool deposit) = 0;
+
+    //! Recover the first spent output of a confirmed deposit, when available.
+    virtual std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) = 0;
+
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.
     virtual double guessVerificationProgress(const uint256& block_hash) = 0;

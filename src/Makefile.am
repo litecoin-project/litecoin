@@ -143,6 +143,13 @@ BITCOIN_CORE_H = \
   compat/endian.h \
   compressor.h \
   consensus/consensus.h \
+  consensus/lip005.h \
+  consensus/lip005_state.h \
+  consensus/lip005_tx.h \
+  consensus/lip007.h \
+  consensus/lip007_accounts.h \
+  consensus/lip007_chain.h \
+  lip005_view.h \
   consensus/tx_check.h \
   consensus/tx_verify.h \
   core_io.h \
@@ -213,6 +220,11 @@ BITCOIN_CORE_H = \
   node/interface_ui.h \
   node/mempool_args.h \
   node/mempool_persist_args.h \
+  node/lip007_journal.h \
+  node/lip007_mining.h \
+  node/lip007_service.h \
+  node/lip007_sync.h \
+  node/lip007_transport.h \
   node/miner.h \
   node/minisketchwrapper.h \
   node/psbt.h \
@@ -239,6 +251,7 @@ BITCOIN_CORE_H = \
   rpc/client.h \
   rpc/mempool.h \
   rpc/mining.h \
+  rpc/lip005.h \
   rpc/protocol.h \
   rpc/rawtransaction_util.h \
   rpc/register.h \
@@ -380,6 +393,10 @@ libbitcoin_node_a_SOURCES = \
   blockencodings.cpp \
   blockfilter.cpp \
   chain.cpp \
+  consensus/lip005_tx.cpp \
+  consensus/lip007.cpp \
+  consensus/lip007_accounts.cpp \
+  consensus/lip007_chain.cpp \
   consensus/tx_verify.cpp \
   dbwrapper.cpp \
   deploymentstatus.cpp \
@@ -422,6 +439,11 @@ libbitcoin_node_a_SOURCES = \
   node/interfaces.cpp \
   node/mempool_args.cpp \
   node/mempool_persist_args.cpp \
+  node/lip007_journal.cpp \
+  node/lip007_mining.cpp \
+  node/lip007_service.cpp \
+  node/lip007_sync.cpp \
+  node/lip007_transport.cpp \
   node/miner.cpp \
   node/minisketchwrapper.cpp \
   node/psbt.cpp \
@@ -439,6 +461,8 @@ libbitcoin_node_a_SOURCES = \
   rpc/fees.cpp \
   rpc/mempool.cpp \
   rpc/mining.cpp \
+  rpc/lip005.cpp \
+  rpc/lip007.cpp \
   rpc/net.cpp \
   rpc/node.cpp \
   rpc/output_script.cpp \
@@ -662,6 +686,8 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
 
 libbitcoin_consensus_a_SOURCES = \
   $(LIBBITCOIN_CONSENSUS_BASE_SOURCES) \
+  consensus/lip005.cpp \
+  consensus/lip005_state.cpp \
   libmw/src/crypto/Bulletproofs.cpp \
   libmw/src/crypto/ConversionUtil.cpp \
   libmw/src/crypto/KeyDerivation.cpp \
@@ -964,6 +990,9 @@ libbitcoinkernel_la_SOURCES = \
   clientversion.cpp \
   coins.cpp \
   compressor.cpp \
+  consensus/lip005.cpp \
+  consensus/lip005_state.cpp \
+  consensus/lip005_tx.cpp \
   consensus/merkle.cpp \
   consensus/tx_check.cpp \
   consensus/tx_verify.cpp \

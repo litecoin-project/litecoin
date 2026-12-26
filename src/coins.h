@@ -19,8 +19,16 @@
 #include <stdint.h>
 
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <variant>
+
+namespace lip005 {
+struct Batch;
+struct Snapshot;
+struct State;
+struct UndoRecord;
+} // namespace lip005
 
 /**
  * A UTXO entry.
@@ -239,7 +247,10 @@ public:
 
     //! Do a bulk modification (multiple Coin changes + BestBlock change).
     //! The passed mapCoins can be modified.
-    virtual bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView);
+    virtual bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView,
+                            lip005::Batch* peg = nullptr);
+    virtual std::shared_ptr<const lip005::Snapshot> GetLIP005Snapshot() const { return {}; }
+    virtual bool GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const { return false; }
 
     //! Get a cursor to iterate over the whole state
     virtual std::unique_ptr<CCoinsViewCursor> Cursor() const;
@@ -269,7 +280,10 @@ public:
     uint256 GetBestBlock() const override;
     std::vector<uint256> GetHeadBlocks() const override;
     virtual void SetBackend(CCoinsView &viewIn);
-    bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView) override;
+    bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView,
+                    lip005::Batch* peg = nullptr) override;
+    std::shared_ptr<const lip005::Snapshot> GetLIP005Snapshot() const override { return base->GetLIP005Snapshot(); }
+    bool GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const override { return base->GetLIP005Undo(block, record); }
     std::unique_ptr<CCoinsViewCursor> Cursor() const override;
     size_t EstimateSize() const override;
     mw::ICoinsView::Ptr GetMWEBView() const override;
@@ -292,6 +306,7 @@ protected:
     mutable size_t cachedCoinsUsage;
 
     mw::CoinsViewCache::Ptr mweb_view;
+    mutable std::shared_ptr<lip005::Batch> m_lip005;
 
 public:
     CCoinsViewCache(CCoinsView *baseIn);
@@ -307,7 +322,15 @@ public:
     uint256 GetBestBlock() const override;
     void SetBestBlock(const uint256 &hashBlock);
     void SetBackend(CCoinsView& viewIn) override;
-    bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView) override;
+    bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView,
+                    lip005::Batch* peg = nullptr) override;
+    std::shared_ptr<const lip005::Snapshot> GetLIP005Snapshot() const override;
+    bool GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const override;
+    const lip005::State& GetLIP005State() const;
+    void SetLIP005State(lip005::State state, const uint256& network, int activation, int height,
+                        const uint256& block, const uint256& parent);
+    void PruneLIP005Undo(const uint256& block);
+    [[nodiscard]] bool UndoLIP005(const uint256& block, const uint256& parent, int height);
     std::unique_ptr<CCoinsViewCursor> Cursor() const override {
         throw std::logic_error("CCoinsViewCache cursor iteration not supported.");
     }

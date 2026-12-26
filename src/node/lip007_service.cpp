@@ -1,0 +1,301 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/lip007_service.h>
+
+#include <dbwrapper.h>
+#include <lip005_view.h>
+#include <logging.h>
+#include <node/blockstorage.h>
+#include <node/lip007_journal.h>
+#include <util/strencodings.h>
+#include <util/system.h>
+#include <validation.h>
+
+namespace lip007 {
+
+/** The journal is an ordered log of verified blocks, including losing forks.
+ * Verify committed checkpoints by replaying original bytes and retained peg events.
+ * Neither a stored balance nor a stored branch selection is authoritative. */
+class Service::Store
+{
+    const fs::path m_dir;
+    std::unique_ptr<CDBWrapper> m_db;
+    uint64_t m_count{0};
+    // Disk positions remain available across arbitrarily long displacements.
+    // The bounded peer retry queue is for unverified submissions only.
+    std::vector<uint64_t> m_waiting;
+    uint64_t m_retry_time{0};
+    bool m_checkpoint_pending{false};
+    std::optional<std::pair<uint256, uint256>> m_checkpoint;
+public:
+    Store(const fs::path& base, const uint256& network, const uint256& registration)
+        : m_dir{base / "sidechains" / fs::PathFromString(HexStr(network)) / fs::PathFromString(HexStr(registration))}
+    {
+        const bool fresh = TryCreateDirectories(m_dir);
+        if (!LockDirectory(m_dir, ".lock")) throw std::runtime_error("LIP007 instance is already locked");
+        try {
+            if (!fresh && !fs::exists(m_dir / "chain" / "CURRENT")) throw std::runtime_error("Missing LIP007 metadata");
+            m_db = std::make_unique<CDBWrapper>(m_dir / "chain", 4 << 20);
+            const std::vector<uint256> expected{network, registration, RegtestGenesisID(), RegtestRulesDigest()};
+            if (fresh) {
+                CDBBatch batch{*m_db};
+                batch.Write(uint8_t{'I'}, expected);
+                batch.Write(uint8_t{'N'}, m_count);
+                if (!m_db->WriteBatch(batch, true)) throw std::runtime_error("Cannot initialize LIP007 journal");
+            } else {
+                std::vector<uint256> identity;
+                if (!m_db->Read(uint8_t{'I'}, identity) || identity != expected || !m_db->Read(uint8_t{'N'}, m_count) ||
+                    m_db->Exists(std::make_pair(uint8_t{'B'}, m_count))) {
+                    throw std::runtime_error("Incompatible LIP007 identity or journal");
+                }
+            }
+        } catch (...) {
+            m_db.reset();
+            UnlockDirectory(m_dir, ".lock");
+            throw;
+        }
+    }
+
+    ~Store()
+    {
+        m_db.reset();
+        UnlockDirectory(m_dir, ".lock");
+    }
+
+    PegJournal Journal(const uint256& registration) { return PegJournal{*m_db, registration}; }
+
+    bool NeedsRetry(uint64_t now) const { return !m_waiting.empty() && now != m_retry_time; }
+
+    void Replay(Chain& chain, const LitecoinSnapshot& snapshot, uint64_t now, bool full)
+    {
+        m_retry_time = now;
+        std::vector<uint64_t> waiting;
+        std::set<uint256> deferred;
+        const auto read = [&](uint64_t i) {
+            uint256 id;
+            Bytes data;
+            if (!m_db->Read(std::make_pair(uint8_t{'B'}, i), id) || !m_db->Read(std::make_pair(uint8_t{'D'}, id), data)) {
+                throw std::runtime_error("Missing LIP007 block");
+            }
+            const auto block = DecodeBlock(data);
+            if (!block || block->header.GetID() != id) throw std::runtime_error("Damaged LIP007 block");
+            if (const auto* known = chain.Lookup(id); known && known->bytes == data) return;
+            const auto status = chain.ReplayBlock(data, snapshot, now);
+            if (status == SubmitStatus::DEFERRED) {
+                waiting.push_back(i);
+                if (full || m_checkpoint_pending) deferred.insert(id);
+            }
+            if (status == SubmitStatus::INVALID || status == SubmitStatus::UNAVAILABLE) {
+                throw std::runtime_error("Cannot validate LIP007 journal");
+            }
+        };
+        if (full) {
+            for (uint64_t i = 0; i < m_count; ++i) read(i);
+        } else {
+            for (const auto i : m_waiting) read(i);
+        }
+        if (full || m_checkpoint_pending) {
+            m_checkpoint_pending = !Journal(chain.GetProfile().registration).VerifyCheckpoint(chain, snapshot, deferred);
+        }
+        m_waiting = std::move(waiting);
+    }
+
+    void Save(const Chain& chain, size_t& persisted)
+    {
+        const auto& accepted = chain.Accepted();
+        for (; persisted < accepted.size(); ++persisted) {
+            const auto& id = accepted[persisted];
+            const auto key = std::make_pair(uint8_t{'D'}, id);
+            if (m_db->Exists(key)) {
+                Bytes data;
+                if (!m_db->Read(key, data) || data != chain.Lookup(id)->bytes) {
+                    throw std::runtime_error("Inconsistent LIP007 block journal");
+                }
+                continue;
+            }
+            CDBBatch batch{*m_db};
+            batch.Write(std::make_pair(uint8_t{'B'}, m_count), id);
+            batch.Write(std::make_pair(uint8_t{'D'}, id), chain.Lookup(id)->bytes);
+            batch.Write(uint8_t{'N'}, m_count + 1);
+            if (!m_db->WriteBatch(batch, true)) throw std::runtime_error("Cannot persist LIP007 block");
+            ++m_count;
+        }
+        // Preserve an image which still needs its original block revalidated.
+        if (m_checkpoint_pending) return;
+        if (const auto* branch = chain.Selected()) {
+            const auto position = std::make_pair(branch->tip.id, branch->tip.reference);
+            if (m_checkpoint != position) {
+                // Journal the source blocks first. An interrupted checkpoint can
+                // always be checked and advanced by replaying the durable log.
+                Journal(chain.GetProfile().registration).Checkpoint(*branch);
+                m_checkpoint = position;
+            }
+        }
+    }
+};
+
+Service::Service(const fs::path& base, const uint256& genesis, const uint256& id)
+    : m_store{std::make_unique<Store>(base, genesis, id)}, network{genesis}, registration{id}
+{
+}
+
+Service::~Service() = default;
+
+void Service::Suspend()
+{
+    m_syncing = true;
+    m_mining = Mining{};
+    if (m_chain) m_chain->Refresh({});
+}
+
+bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& snapshot)
+{
+    AssertLockHeld(cs_main);
+    auto& coins = manager.ActiveChainstate().CoinsTip();
+    auto tip = coins.GetLIP005Snapshot();
+    if (!tip || tip->block != snapshot.hash || tip->network != network) return false;
+
+    // Keep only the still-active portion. An undo at each child is bound to
+    // both hashes, so no state is borrowed from a different Litecoin fork.
+    while (!m_history.empty() && !snapshot.active(m_history.rbegin()->first, m_history.rbegin()->second.hash)) {
+        m_history.erase(std::prev(m_history.end()));
+        m_replay = true;
+    }
+    if (m_chain) {
+        const auto& genesis = m_chain->Lookup(m_chain->Genesis())->tip;
+        if (!snapshot.active(genesis.reference_height, genesis.reference)) {
+            m_chain.reset();
+            m_history.clear();
+            m_mining = Mining{};
+            m_persisted = 0;
+            m_replay = true;
+        }
+    }
+    const auto it = tip->state.registrations.find(registration);
+    if (it != tip->state.registrations.end() && it->second.status == lip005::Status::PROPOSED) return false;
+    auto journal = m_store->Journal(registration);
+    if (!m_chain) {
+        if (const auto cached = journal.Activation(snapshot, tip->activation)) {
+            if (!snapshot.active(cached->origin.height, cached->origin.block)) return false;
+            lip005::State activation;
+            activation.registrations.emplace(registration, *cached);
+            m_chain = Chain::Regtest(network, registration, activation);
+            if (!m_chain) return false;
+        }
+    }
+    uint32_t floor{0};
+    if (m_chain) {
+        floor = m_history.empty() ? m_chain->Lookup(m_chain->Genesis())->tip.reference_height : m_history.rbegin()->first;
+        // Recover a contiguous active prefix. Historical records are addressed
+        // by block hash, never just by height. A missing suffix is derived
+        // from fully validated Litecoin blocks and undo below.
+        while (floor < snapshot.height) {
+            const auto* child = manager.ActiveChain()[floor + 1];
+            const auto* previous = m_history.empty() ? nullptr : &m_history.rbegin()->second;
+            auto saved = journal.Load(floor + 1, child->GetBlockHash(), child->pprev->GetBlockHash(), previous);
+            if (!saved) break;
+            m_history.emplace(++floor, std::move(*saved));
+        }
+        if (floor == snapshot.height) return true;
+    }
+
+    std::optional<lip005::RegistrationState> activation;
+    auto state = tip->state;
+    std::map<uint32_t, PegBlock> added;
+    const CBlockIndex* index = manager.ActiveTip();
+    for (uint32_t h = snapshot.height; h > floor; --h, index = index->pprev) {
+        const auto reg = state.registrations.find(registration);
+        if (!m_chain && reg != state.registrations.end() && reg->second.activation_height == h) {
+            if (reg->second.activation != index->GetBlockHash()) return false;
+            m_chain = Chain::Regtest(network, registration, state);
+            activation = reg->second;
+            break;
+        }
+        if (h < static_cast<uint32_t>(tip->activation) + lip005::LIFECYCLE_WINDOW) break;
+        lip005::UndoRecord record;
+        if (!coins.GetLIP005Undo(index->GetBlockHash(), record) || record.height != index->nHeight ||
+            record.parent != index->pprev->GetBlockHash() || record.checksum != record.Checksum(index->GetBlockHash())) return false;
+        auto parent = state;
+        if (!lip005::ApplyUndo(parent, record.undo)) return false;
+        CBlock block;
+        if (!node::ReadBlockFromDisk(block, index, manager.GetConsensus())) return false;
+        auto events = ExtractPegBlock(registration, h, block, parent, state);
+        if (!events) return false;
+        added.emplace(h, std::move(*events));
+        state = std::move(parent);
+    }
+    if (!m_chain) return false;
+    try {
+        journal.Append(activation ? &*activation : nullptr, m_history.empty() ? nullptr : &m_history.rbegin()->second, added);
+    } catch (...) {
+        m_storage_failed = true;
+        throw;
+    }
+    m_history.merge(added);
+    return true;
+}
+
+LitecoinSnapshot Service::Refresh(ChainstateManager& manager, uint64_t now)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* tip = manager.ActiveTip();
+    if (!tip || !manager.ActiveChainstate().LIP005Ready()) {
+        Suspend();
+        return {};
+    }
+    LitecoinSnapshot snapshot{
+        static_cast<uint32_t>(tip->nHeight), tip->GetBlockHash(),
+        [tip](uint32_t height, const uint256& hash) {
+            return height <= static_cast<uint32_t>(tip->nHeight) && tip->GetAncestor(height)->GetBlockHash() == hash;
+        },
+        [this](const uint256& id, uint32_t height) -> std::optional<PegBlock> {
+            auto it = m_history.find(height);
+            if (id != registration || it == m_history.end()) return {};
+            return it->second;
+        }};
+    const auto generation = manager.ActiveChainstate().m_lip005_generation;
+    const bool changed = generation != m_generation;
+    if (m_storage_failed) return snapshot;
+    if (!changed && !m_syncing && !m_replay && m_chain && !m_chain->DeferredCount() &&
+        !m_store->NeedsRetry(now) && m_persisted == m_chain->Accepted().size()) return snapshot;
+    try {
+        if (!ReadHistory(manager, snapshot)) {
+            Suspend();
+            return snapshot;
+        }
+        // A disconnect followed by reconsideration may leave the same hashes.
+        // Invalidate outstanding work even if no RPC observed the intervening tip.
+        if (generation != m_generation && generation != m_generation + 1) m_chain->Refresh({});
+        m_generation = generation;
+        if (m_replay || changed || m_store->NeedsRetry(now)) {
+            m_store->Replay(*m_chain, snapshot, now, m_replay);
+            m_replay = false;
+        }
+        m_chain->RetryDeferred(snapshot, now);
+        Commit(snapshot);
+    } catch (const std::exception& e) {
+        m_replay = true;
+        LogPrintf("LIP007 recovery failed: %s\n", e.what());
+        Suspend();
+    }
+    return snapshot;
+}
+
+void Service::Commit(const LitecoinSnapshot& snapshot)
+{
+    AssertLockHeld(cs_main);
+    try {
+        m_store->Save(*m_chain, m_persisted);
+        m_mining.Refresh(*m_chain, snapshot);
+        m_syncing = false;
+    } catch (...) {
+        // A failed synchronous write has an uncertain durable result. Only a
+        // new process replaying the journal can establish the committed tip.
+        m_storage_failed = true;
+        Suspend();
+        throw;
+    }
+}
+
+} // namespace lip007

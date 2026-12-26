@@ -6,6 +6,8 @@
 #include <script/sign.h>
 
 #include <consensus/amount.h>
+#include <consensus/lip005.h>
+#include <interfaces/chain.h>
 #include <mw/wallet/sign.h>
 #include <key.h>
 #include <policy/policy.h>
@@ -16,6 +18,8 @@
 #include <uint256.h>
 #include <util/translation.h>
 #include <util/vector.h>
+
+#include <algorithm>
 
 typedef std::vector<unsigned char> valtype;
 
@@ -295,6 +299,7 @@ static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator
 
     switch (whichTypeRet) {
     case TxoutType::NONSTANDARD:
+    case TxoutType::DRIVECHAIN:
     case TxoutType::NULL_DATA:
     case TxoutType::WITNESS_UNKNOWN:
     case TxoutType::WITNESS_MWEB_PEGIN:
@@ -486,6 +491,7 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     assert(tx.vin.size() > nIn);
     data.scriptSig = tx.vin[nIn].scriptSig;
     data.scriptWitness = tx.vin[nIn].scriptWitness;
+    if (lip005::DecodeTreasury(txout.scriptPubKey)) return data;
     Stacks stack(data);
 
     // Get signatures
@@ -656,6 +662,71 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script)
     return false;
 }
 
+bool HasLIP005TreasuryOutput(const CMutableTransaction& tx)
+{
+    return std::any_of(tx.vout.begin(), tx.vout.end(), [](const CTxOut& output) {
+        return lip005::DecodeTreasury(output.scriptPubKey).has_value();
+    });
+}
+
+bool VerifyLIP005Funding(const CMutableTransaction& tx, const std::vector<CTxOut>& prevouts)
+{
+    if (prevouts.empty() || tx.vin.size() != prevouts.size()) return false;
+    // Native v0 programs use ECDSA. A supplied funding signature must commit
+    // to every input and output just like a signature produced locally.
+    struct FundingChecker final : MutableTransactionSignatureChecker {
+        using MutableTransactionSignatureChecker::MutableTransactionSignatureChecker;
+        bool CheckECDSASignature(const valtype& sig, const valtype& pubkey, const CScript& script,
+                                 SigVersion version) const override
+        {
+            return !sig.empty() && sig.back() == SIGHASH_ALL &&
+                   MutableTransactionSignatureChecker::CheckECDSASignature(sig, pubkey, script, version);
+        }
+    };
+
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>(prevouts), true);
+    const unsigned int first = lip005::DecodeTreasury(prevouts.front().scriptPubKey) ? 1 : 0;
+    for (unsigned int i = first; i < tx.vin.size(); ++i) {
+        const auto& input = tx.vin[i];
+        const FundingChecker checker{&tx, i, prevouts[i].nValue, txdata, MissingDataBehavior::FAIL};
+        if (!VerifyScript(input.scriptSig, prevouts[i].scriptPubKey, &input.scriptWitness,
+                          STANDARD_SCRIPT_VERIFY_FLAGS, checker)) return false;
+    }
+    return first < tx.vin.size();
+}
+
+bool CheckLIP005RawDeposit(const CMutableTransaction& tx, interfaces::Chain* chain,
+                           const std::map<AnyOutputID, AnyCoin>& coins, int sighash,
+                           std::map<int, bilingual_str>& input_errors, bool complete)
+{
+    if (tx.vin.empty()) return false;
+    if (sighash != SIGHASH_DEFAULT && sighash != SIGHASH_ALL) {
+        input_errors[0] = Untranslated("LIP005 deposits require SIGHASH_ALL");
+        return false;
+    }
+    const auto prevouts = chain ? chain->checkLIP005Deposit(tx, complete) : std::vector<CTxOut>{};
+    if (prevouts.size() != tx.vin.size()) {
+        input_errors[0] = Untranslated("Invalid or stale LIP005 deposit, or missing funding witnesses");
+        return false;
+    }
+    for (size_t i = 0; i < prevouts.size(); ++i) {
+        const auto it = coins.find(tx.vin[i].prevout);
+        if (it == coins.end() || it->second.IsSpent() || it->second.IsMWEB() || it->second.ToLTC().out != prevouts[i]) {
+            input_errors[i] = Untranslated("LIP005 input does not match the confirmed output");
+            return false;
+        }
+    }
+    if (!complete) return true;
+    if (!VerifyLIP005Funding(tx, prevouts)) {
+        input_errors[0] = Untranslated("Invalid LIP005 funding witnesses");
+        return false;
+    }
+    // The normal signer deliberately leaves the treasury unsatisfied.
+    if (lip005::DecodeTreasury(prevouts.front().scriptPubKey)) input_errors.erase(0);
+    return input_errors.empty();
+}
+
 bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, const std::map<AnyOutputID, AnyCoin>& coins, int nHashType, std::map<int, bilingual_str>& input_errors)
 {
     bool fHashSingle = ((nHashType & ~SIGHASH_ANYONECANPAY) == SIGHASH_SINGLE);
@@ -691,6 +762,12 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         const CScript& prevPubKey = txout.scriptPubKey;
         const CAmount& amount = txout.nValue;
 
+        // Only a validated peg operation can authorize a blank treasury input.
+        // Continue signing any ordinary funding inputs independently.
+        if (lip005::DecodeTreasury(prevPubKey)) {
+            input_errors[i] = Untranslated("LIP005 treasury input requires contextual validation");
+            continue;
+        }
         SignatureData sigdata = DataFromTransaction(mtx, i, txout);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {

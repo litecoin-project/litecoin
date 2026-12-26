@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Litecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Validate the v3 registration, voting and funded treasury with unmodified windows."""
+
+import hashlib
+from decimal import Decimal
+
+from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
+from test_framework.key import ECKey
+from test_framework.lip005_wallet import check_lip007_wallet
+from test_framework.lip007 import test_lip007
+from test_framework.messages import COIN, MWEBBlock, from_hex, tx_from_hex
+from test_framework.script import CScript, OP_CHECKSIG, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
+from test_framework.test_framework import LitecoinTestFramework
+from test_framework.util import assert_equal
+
+START = 1700000000
+GENESIS = bytes.fromhex("d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e")
+RULES = bytes.fromhex("52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97")
+
+
+class LIP005EscrowTest(LitecoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+        self.supports_cli = False
+        # Avoid a full tree walk on each block. Consensus checks stay enabled.
+        self.extra_args = [["-lip005height=1", "-assumevalid=0", "-acceptnonstdtxn=0",
+                            "-checkblockindex=0"] for _ in range(2)]
+
+    def add_options(self, parser):
+        parser.add_argument("--wallet-drain", action="store_true",
+                            help="Keep the losing wallet offline until the full payout drains escrow")
+        parser.add_argument("--full-payout", action="store_true",
+                            help="Mine all 52,600 votes, settle the bundle and disconnect the payment")
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_wallet()
+
+    def setup_network(self):
+        # Submit the exact block independently on both nodes, avoiding any relay races.
+        self.setup_nodes()
+
+    def mine(self, height, *, message=None, destination=None):
+        miner = self.nodes[0]
+        for node in self.nodes:
+            node.setmocktime(START + height)
+        template = miner.getblocktemplate({"rules": ["mweb", "segwit", "lip005"]})
+        assert_equal(template["height"], height)
+        coinbase = create_coinbase(height=height, extra_output_script=message)
+        if destination:
+            coinbase.vout[0].scriptPubKey = destination
+        coinbase.vout[0].nValue = template["coinbasevalue"]
+        coinbase.rehash()
+        block = create_block(tmpl=template, coinbase=coinbase, ntime=START + height,
+                             txlist=[tx["data"] for tx in template["transactions"]])
+        if "mweb" in template:
+            block.mweb_block = from_hex(MWEBBlock(), template["mweb"])
+        add_witness_commitment(block)
+        block.solve()
+        raw = block.serialize().hex()
+        for node in self.nodes:
+            assert_equal(node.submitblock(raw), None)
+            assert_equal(node.getbestblockhash(), block.hash)
+        return block
+
+    def check_losing_wallet(self):
+        other = self.nodes[1]
+        other.syncwithvalidationinterfacequeue()
+        for txid in self.losing_branch:
+            assert other.gettransaction(txid)["lip005_hold"]
+            assert txid not in other.getrawmempool()
+        available = {(coin["txid"], coin["vout"]) for coin in other.listunspent(0) if "vout" in coin}
+        assert self.losing_input in available
+        assert not any(txid in self.losing_branch for txid, _ in available)
+
+    def run_test(self):
+        miner, other = self.nodes
+        for node in self.nodes:
+            node.setmocktime(START)
+        funding_address = miner.getnewaddress(address_type="bech32")
+        funding_info = miner.getaddressinfo(funding_address)
+        script = bytes.fromhex(funding_info["scriptPubKey"])
+        owner_key = ECKey()
+        owner_key.generate(compressed=True)
+        program = hashlib.sha256(CScript([owner_key.get_pubkey().get_bytes(), OP_CHECKSIG])).hexdigest()
+        separate = bytes.fromhex(other.getaddressinfo(other.getnewaddress(address_type="bech32"))["scriptPubKey"])
+        proposal = CScript([OP_RETURN, b"LIP5\x01\x01\x07\x07Regtest" + GENESIS + RULES + b"\x01\x00\x01"])
+        first = self.mine(1, message=proposal, destination=script)
+        reg = miner.getlip005info()["slots"][7]
+        assert reg is not None
+        vote = miner.getlip005registration(reg, first.hash)["vote"]
+        ack = bytes.fromhex(vote["ackscript"])
+        funding = [{"txid": first.vtx[0].hash, "vout": 0}]
+        self.log.info("Mine the full registration window on two independent nodes")
+        for height in range(2, 8066):
+            if height == 104:
+                outputs = [{funding_address: Decimal("100.00001")},
+                           {miner.getnewaddress(address_type="bech32"): Decimal("49.99998")}]
+                prepared = miner.signrawtransactionwithwallet(miner.createrawtransaction(funding, outputs))
+                assert prepared["complete"]
+                funding_id = miner.sendrawtransaction(prepared["hex"])
+            if height == 432:
+                # Leave height 4 as the only possible peg-in input. The other
+                # wallet receives its independent deposit funding at 433.
+                pegin = other.sendtoaddress(other.getnewaddress(address_type="mweb"), 1)
+                miner.sendrawtransaction(other.gettransaction(pegin)["hex"])
+            block = self.mine(height, message=ack if height <= 4034 else None,
+                              destination=script if height <= 3 else separate if height in (4, 433) else None)
+            if height <= 3:
+                funding.append({"txid": block.vtx[0].hash, "vout": 0})
+            if height == 104:
+                assert_equal(block.vtx[1].hash, funding_id)
+            if height == 431:
+                assert not block.vtx[-1].hogex
+            if height == 432:
+                assert block.vtx[-1].hogex
+                assert_equal(len(block.vtx[-1].vin), 1)
+                assert_equal(block.vtx[-1].vin[0].prevout.hash, int(pegin, 16))
+                hogex = block.vtx[-1].sha256
+            if height == 433:
+                assert block.vtx[-1].hogex
+                assert_equal(block.vtx[-1].vin[0].prevout.hash, hogex)
+                assert_equal(block.vtx[-1].vin[0].prevout.n, 0)
+            if height in (433, 4034, 8064):
+                for node in self.nodes:
+                    status = node.getlip005registration(reg, block.hash)
+                    assert_equal(status["state"], "proposed")
+                    assert_equal(status["vote"]["approvals"], min(4033, height - 1))
+                self.log.info("Verified voting at height %d", height)
+
+        for node in self.nodes:
+            active = node.getlip005registration(reg, block.hash)
+            assert_equal(active["state"], "active")
+            assert_equal(active["activation"], block.hash)
+            assert_equal(active["escrow"], 0)
+
+        scope = check_lip007_wallet(self, reg)
+        short_run = not (self.options.full_payout or self.options.wallet_drain)
+        if short_run:
+            self.log.info("Start at activation and recover that checkpoint before the first deposit")
+            args = miner.extra_args + [f"-lip007registration={reg}"]
+            for _ in range(2):
+                self.restart_node(0, extra_args=args)
+                miner.setmocktime(START + 8065)
+                assert miner.getlip007info(scope)["eligible"]
+
+        self.log.info("Build two first deposits with disjoint funding and enforce a single winner")
+        witness = CScript([owner_key.get_pubkey().get_bytes(), OP_CHECKSIG]).hex()
+        miner.verifylip007destination(scope, block.hash, witness, program, "deposit")
+        other.verifylip007destination(scope, block.hash, witness, program, "deposit")
+
+        def deposit(vout, amount):
+            unsigned = miner.createlip005deposit(reg, block.hash, program, amount,
+                                                 [{"txid": funding_id, "vout": vout}], 1000)
+            signed = miner.signrawtransactionwithwallet(unsigned["hex"], [], "ALL")
+            assert signed["complete"]
+            verdict = miner.testmempoolaccept([signed["hex"]])[0]
+            assert verdict["allowed"], verdict
+            return signed["hex"]
+
+        winner = deposit(0, 100 * COIN)
+        coin = next(c for c in other.listunspent() if c.get("scriptPubKey") == separate.hex())
+        self.losing_input = (coin["txid"], coin["vout"])
+        change = other.getaddressinfo(other.getrawchangeaddress("bech32"))["scriptPubKey"]
+        candidate = other.createlip005deposit(reg, block.hash, program, 10 * COIN,
+                                              [{"txid": coin["txid"], "vout": coin["vout"]}], 10000, change)
+        loser = other.signrawtransactionwithwallet(candidate["hex"], [], "ALL")
+        assert loser["complete"]
+        assert miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
+        txid = miner.sendrawtransaction(winner)
+        assert not miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
+        losing_id = other.sendrawtransaction(loser["hex"])
+        child = other.createrawtransaction([{"txid": losing_id, "vout": 2}],
+                                           [{other.getnewaddress(address_type="bech32"): coin["amount"] - Decimal("10.0002")}])
+        child_id = other.sendrawtransaction(other.signrawtransactionwithwallet(child)["hex"])
+        self.losing_branch = (losing_id, child_id)
+        other.syncwithvalidationinterfacequeue()
+        for pending in self.losing_branch:
+            assert not other.gettransaction(pending).get("lip005_hold")
+        if self.options.wallet_drain:
+            self.offline_wallet = other.getwalletinfo()["walletname"]
+            other.unloadwallet(self.offline_wallet, False)
+        assert_equal(tx_from_hex(winner).vout[0].scriptPubKey, CScript([OP_NOP8, bytes.fromhex(reg), OP_DROP, OP_TRUE]))
+        paid = self.mine(8066)
+        for node in self.nodes:
+            assert_equal(node.getrawmempool(), [])
+            state = node.getlip005registration(reg, paid.hash)
+            assert_equal(state["escrow"], 100 * COIN)
+            assert_equal(state["outpoint"], {"txid": txid, "vout": 0})
+            assert_equal(node.gettxout(txid, 0)["value"], 100)
+        if short_run:
+            assert_equal(miner.getlip007info(scope)["tips"]["litecoin"], paid.hash)
+            assert miner.getlip007info(scope)["eligible"]
+            self.restart_node(0)
+            miner.setmocktime(START + 8066)
+        if not self.options.wallet_drain:
+            self.check_losing_wallet()
+        self.log.info("Restart and roll back through activation, then replay the same branch")
+        self.restart_node(1)
+        other.setmocktime(START + 8066)
+        assert_equal(other.getlip005registration(reg, paid.hash), state)
+        if self.options.wallet_drain:
+            assert_equal(other.listwallets(), [])
+        else:
+            self.check_losing_wallet()
+            other.invalidateblock(paid.hash)
+            self.check_losing_wallet()
+        other.invalidateblock(block.hash)
+        assert_equal(other.getblockcount(), 8064)
+        assert_equal(other.getrawmempool(), [])
+        assert_equal(other.getlip005registration(reg, other.getbestblockhash())["state"], "proposed")
+        other.reconsiderblock(paid.hash)
+        assert_equal(other.getlip005registration(reg, paid.hash), state)
+        if not self.options.wallet_drain:
+            self.check_losing_wallet()
+        first_send = miner.gettransaction(txid)
+        assert_equal(first_send["amount"], -100)
+        assert_equal(first_send["fee"], Decimal("-0.00001"))
+
+        self.log.info("Compare raw and PSBT top-ups with an unsigned treasury input")
+        if short_run:
+            change = other.getaddressinfo(other.getnewaddress(address_type="bech32"))["scriptPubKey"]
+        else:
+            change = miner.getaddressinfo(miner.getrawchangeaddress("bech32"))["scriptPubKey"]
+        miner.verifylip007destination(scope, paid.hash, witness, program, "deposit")
+        topup = miner.createlip005deposit(reg, paid.hash, program, 10 * COIN,
+                                         [{"txid": funding_id, "vout": 1}], 1000, change)
+        assert_equal(topup["escrowafter"], 110 * COIN)
+        raw = miner.signrawtransactionwithwallet(topup["hex"], [], "ALL")
+        assert raw["complete"], raw
+        psbt = miner.converttopsbt(topup["hex"])
+        processed = miner.walletprocesspsbt(psbt, True, "ALL")
+        assert processed["complete"], processed
+        final = miner.finalizepsbt(processed["psbt"])
+        assert_equal(final["hex"], raw["hex"])
+        signed = tx_from_hex(raw["hex"])
+        assert_equal(signed.vin[0].scriptSig, b"")
+        assert_equal(signed.wit.vtxinwit[0].scriptWitness.stack, [])
+        assert miner.testmempoolaccept([raw["hex"]])[0]["allowed"]
+        second_id = miner.sendrawtransaction(raw["hex"])
+        increased = self.mine(8067)
+        for node in self.nodes:
+            assert_equal(node.getlip005registration(reg, increased.hash)["escrow"], 110 * COIN)
+        payment = miner.gettransaction(second_id)
+        expected = [-10]
+        if short_run:
+            external = Decimal("39.99997")
+            expected.append(-external)
+            assert_equal(other.gettransaction(second_id)["amount"], external)
+        assert_equal(payment["amount"], sum(expected))
+        assert_equal(payment["fee"], Decimal("-0.00001"))
+        for rows in (payment["details"], [r for r in miner.listtransactions() if r["txid"] == second_id]):
+            sent = [r for r in rows if r["category"] == "send"]
+            assert_equal(sorted(r["amount"] for r in sent), sorted(expected))
+            assert_equal([r["fee"] for r in sent if "fee" in r], [Decimal("-0.00001")])
+
+        test_lip007(self, reg, program, owner_key)
+        if self.options.wallet_drain:
+            self.log.info("Recover the losing wallet after a complete treasury drain")
+            assert_equal(other.listwallets(), [])
+            assert_equal(other.getlip005registration(reg, other.getbestblockhash())["escrow"], 0)
+            other.loadwallet(self.offline_wallet, True)
+            self.check_losing_wallet()
+            self.restart_node(1)
+            self.check_losing_wallet()
+
+
+if __name__ == "__main__":
+    LIP005EscrowTest().main()

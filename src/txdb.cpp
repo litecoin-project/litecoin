@@ -6,6 +6,7 @@
 #include <txdb.h>
 
 #include <chain.h>
+#include <lip005_view.h>
 #include <pow.h>
 #include <random.h>
 #include <shutdown.h>
@@ -17,6 +18,7 @@
 #include <stdint.h>
 
 static constexpr uint8_t DB_COIN{'C'};
+static constexpr uint8_t DB_LIP005{'L'}; // tip, or tip prefix plus block hash for undo
 static constexpr uint8_t DB_BLOCK_FILES{'f'};
 static constexpr uint8_t DB_BLOCK_INDEX{'b'};
 
@@ -123,12 +125,151 @@ std::vector<uint256> CCoinsViewDB::GetHeadBlocks() const {
     return vhashHeadBlocks;
 }
 
-bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView) {
-    if (m_mweb_flush_failed) {
-        LogPrintf("%s: refusing to write coin database after a failed MWEB flush\n", __func__);
+namespace lip005 {
+
+using Payloads = std::map<uint256, CScript>;
+
+static auto PayloadKey(const uint256& id)
+{
+    return std::make_pair(DB_LIP005, std::make_pair(uint8_t{'P'}, id));
+}
+
+/** Replace only the immutable script in each disk bundle by its digest.
+ * The ordinary in-memory and checksum serializers remain self-contained. */
+class PayloadStream : public OverrideStream<CDataStream>
+{
+    const CDBWrapper& m_db;
+    Payloads* const m_payloads;
+
+public:
+    PayloadStream(CDataStream& stream, const CDBWrapper& db, Payloads* payloads)
+        : OverrideStream{&stream, stream.GetType(), stream.GetVersion()}, m_db{db}, m_payloads{payloads} {}
+
+    CScript Reference(const uint256& id, const CScript& script)
+    {
+        // Each bundle is live, or retained by the undo which removed it.
+        // Score-only undo and older contest snapshots store its ID only.
+        if (!m_payloads->emplace(id, script).second) throw std::ios_base::failure("Duplicate LIP005 payload owner");
+        const uint256 digest = Hash(script);
+        return CScript{digest.begin(), digest.end()};
+    }
+
+    CScript Resolve(const uint256& id, const CScript& reference)
+    {
+        // Earlier local snapshots and standalone test records have inline scripts.
+        if (reference.size() != 32) return reference;
+        CScript script;
+        if (!m_db.Read(PayloadKey(id), script) || Hash(script) != uint256{std::vector<unsigned char>(reference.begin(), reference.end())}) {
+            throw std::ios_base::failure("Missing or damaged LIP005 payload");
+        }
+        if (m_payloads && !m_payloads->emplace(id, script).second) {
+            throw std::ios_base::failure("Duplicate LIP005 payload owner");
+        }
+        return script;
+    }
+};
+
+template<typename T>
+struct DiskRead {
+    T& record;
+    const CDBWrapper& db;
+    Payloads* payloads{nullptr};
+
+    void Unserialize(CDataStream& stream)
+    {
+        PayloadStream input{stream, db, payloads};
+        ::Unserialize(input, record);
+        if (!stream.empty()) throw std::ios_base::failure("Trailing LIP005 data");
+    }
+};
+
+template<typename T>
+struct DiskWrite {
+    const T& record;
+    const CDBWrapper& db;
+    Payloads& payloads;
+
+    void Serialize(CDataStream& stream) const
+    {
+        PayloadStream output{stream, db, &payloads};
+        ::Serialize(output, record);
+    }
+};
+
+static bool WriteBatch(const CDBWrapper& db, CDBBatch& batch, const Batch& changes)
+{
+    Payloads before, after;
+    Snapshot old;
+    DiskRead<Snapshot> old_tip{old, db, &before};
+    if (db.Exists(DB_LIP005) && !db.Read(DB_LIP005, old_tip)) return false;
+    for (const auto& [block, record] : changes.undo) {
+        const auto key = std::make_pair(DB_LIP005, block);
+        if (db.Exists(key)) {
+            UndoRecord prior;
+            DiskRead<UndoRecord> previous{prior, db, &before};
+            if (!db.Read(key, previous) || prior.checksum != prior.Checksum(block)) return false;
+        }
+        if (record) batch.Write(key, DiskWrite<UndoRecord>{*record, db, after});
+        else batch.Erase(key);
+    }
+    batch.Write(DB_LIP005, DiskWrite<Snapshot>{*changes.tip, db, after});
+
+    // A live payload can move to undo or back without rewriting any bytes.
+    // Erase it only when its last owner disappears in this same synced batch.
+    for (const auto& [id, script] : after) {
+        auto it = before.find(id);
+        if (it != before.end()) {
+            if (it->second != script) return false;
+            before.erase(it);
+        } else {
+            batch.Write(PayloadKey(id), script);
+        }
+    }
+    for (const auto& item : before) batch.Erase(PayloadKey(item.first));
+    return true;
+}
+
+} // namespace lip005
+
+std::shared_ptr<const lip005::Snapshot> CCoinsViewDB::GetLIP005Snapshot() const
+{
+    try {
+        if (!m_db->Exists(DB_LIP005)) return {};
+        auto snapshot = std::make_shared<lip005::Snapshot>();
+        lip005::DiskRead<lip005::Snapshot> reader{*snapshot, *m_db};
+        if (m_db->Read(DB_LIP005, reader)) return snapshot;
+    } catch (const dbwrapper_error& e) {
+        LogPrintf("LIP005 snapshot read failed: %s\n", e.what());
+    }
+    // Distinguish damage from absence without exposing partially decoded registrations.
+    auto invalid = std::make_shared<lip005::Snapshot>();
+    invalid->version = 0;
+    return invalid;
+}
+
+bool CCoinsViewDB::GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const
+{
+    try {
+        lip005::DiskRead<lip005::UndoRecord> reader{record, *m_db};
+        return m_db->Read(std::make_pair(DB_LIP005, block), reader);
+    } catch (const dbwrapper_error& e) {
+        return error("LIP005 undo read failed for %s: %s", block.ToString(), e.what());
+    }
+}
+
+bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) {
+    if (peg && peg->tip && (peg->tip->version != 1 || peg->tip->block != hashBlock)) {
+        m_flush_failed = true;
+        return error("LIP005 tip does not match the UTXO batch");
+    }
+    if (m_flush_failed) {
+        LogPrintf("%s: refusing to write coin database after a failed chainstate flush\n", __func__);
         return false;
     }
 
+    // LevelDB reports some failures by exception. Keep writes disabled on
+    // every early exit once we start draining the dirty cache.
+    m_flush_failed = true; // reset only after the synced batch succeeds
     std::shared_ptr<CDBBatch> batch = std::make_shared<CDBBatch>(*m_db);
     size_t count = 0;
     size_t changed = 0;
@@ -167,7 +308,9 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
         mapCoins.erase(itOld);
         if (batch->SizeEstimate() > batch_size) {
             LogPrint(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch->SizeEstimate() * (1.0 / 1048576.0));
-            m_db->WriteBatch(*batch);
+            if (!m_db->WriteBatch(*batch)) {
+                return false;
+            }
             batch->Clear();
             if (crash_simulate) {
                 static FastRandomContext rng;
@@ -193,8 +336,16 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
         derivedView->Flush(batch.get());
     } catch (const std::exception& e) {
         LogPrintf("%s: MWEB flush failed: %s\n", __func__, e.what());
-        m_mweb_flush_failed = true;
         return false;
+    }
+
+    // Keep the old peg view and undo intact until all three views advance together.
+    try {
+        if (peg && peg->tip && !lip005::WriteBatch(*m_db, *batch, *peg)) {
+            return error("LIP005 flush failed: inconsistent payload or undo");
+        }
+    } catch (const std::exception& e) {
+        return error("LIP005 flush failed: %s", e.what());
     }
 
     // In the last batch, mark the database as consistent with hashBlock again.
@@ -203,10 +354,13 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
 
     // Publish the new chainstate tip only after the new MWEB files have been durably written.
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch->SizeEstimate() * (1.0 / 1048576.0));
-    bool ret = m_db->WriteBatch(*batch, true);
+    if (!m_db->WriteBatch(*batch, true)) {
+        return false;
+    }
+    m_flush_failed = false;
     derivedView->Compact(); // MWEB: Cleanup old MMR files
     LogPrint(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...\n", (unsigned int)changed, (unsigned int)count);
-    return ret;
+    return true;
 }
 
 size_t CCoinsViewDB::EstimateSize() const

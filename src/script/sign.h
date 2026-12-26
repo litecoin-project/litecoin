@@ -14,6 +14,10 @@
 #include <script/keyorigin.h>
 #include <script/standard.h>
 
+namespace interfaces {
+class Chain;
+} // namespace interfaces
+
 class CKey;
 class CKeyID;
 class CScript;
@@ -101,6 +105,17 @@ void UpdateInput(CTxIn& input, const SignatureData& data);
 
 /** Check whether a scriptPubKey is known to be segwit. */
 bool IsSegWitOutput(const SigningProvider& provider, const CScript& script);
+
+/** Detect potential treasury creation before ordinary signing. */
+bool HasLIP005TreasuryOutput(const CMutableTransaction& tx);
+
+/** Verify all native v0 funding witnesses against the chain's matched prevouts. */
+bool VerifyLIP005Funding(const CMutableTransaction& tx, const std::vector<CTxOut>& prevouts);
+
+/** Check an unsigned raw deposit before signing or the full transaction afterward. */
+bool CheckLIP005RawDeposit(const CMutableTransaction& tx, interfaces::Chain* chain,
+                           const std::map<AnyOutputID, AnyCoin>& coins, int sighash,
+                           std::map<int, bilingual_str>& input_errors, bool complete);
 
 /** Sign the CMutableTransaction */
 bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* provider, const std::map<AnyOutputID, AnyCoin>& coins, int sighash, std::map<int, bilingual_str>& input_errors);

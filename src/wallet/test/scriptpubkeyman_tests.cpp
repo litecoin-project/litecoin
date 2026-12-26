@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
 #include <key.h>
 #include <key_io.h>
 #include <script/descriptor.h>
@@ -41,6 +42,32 @@ BOOST_AUTO_TEST_CASE(CanProvide)
     BOOST_CHECK(!keyman.CanProvide(p2sh_script, data));
     keyman.AddCScript(multisig_script);
     BOOST_CHECK(keyman.CanProvide(p2sh_script, data));
+}
+
+BOOST_AUTO_TEST_CASE(lip005_treasury)
+{
+    CWallet wallet(m_node.chain.get(), "", m_args, CreateDummyWalletDatabase());
+    auto& legacy = *wallet.GetOrCreateLegacyScriptPubKeyMan();
+    const CScript script = lip005::TreasuryScript(uint256{1});
+    SignatureData data;
+    BOOST_REQUIRE(legacy.LoadWatchOnly(script));
+    BOOST_CHECK_EQUAL(legacy.IsMine(script), ISMINE_NO);
+    BOOST_CHECK(!legacy.CanProvide(script, data));
+    BOOST_CHECK_EQUAL(legacy.GetScriptPubKeys().count(script), 0U);
+
+    auto descriptor = InferDescriptor(script, DUMMY_SIGNING_PROVIDER);
+    BOOST_REQUIRE(descriptor);
+    BOOST_CHECK(!descriptor->IsSolvable());
+    WalletDescriptor entry(std::move(descriptor), 0, 0, 1, 0);
+    DescriptorScriptPubKeyMan imported(wallet, entry);
+    BOOST_REQUIRE(imported.TopUp(1));
+    DescriptorScriptPubKeyMan reloaded(wallet, entry);
+    reloaded.SetCache(entry.cache);
+    for (auto* manager : {&imported, &reloaded}) {
+        BOOST_CHECK_EQUAL(manager->IsMine(script), ISMINE_NO);
+        BOOST_CHECK(!manager->CanProvide(script, data));
+        BOOST_CHECK_EQUAL(manager->GetScriptPubKeys().count(script), 0U);
+    }
 }
 
 // An exhausted descriptor must leave failed reservations unassigned so cleanup cannot return an already-issued address.

@@ -1,12 +1,36 @@
 # Integrating the peg with Litecoin Core
 
-**Draft implementation plan.** These RPCs, storage records and test cases are proposed work. [LIP005](lip-005.md) defines the Litecoin rules. [LIP007](lip-007.md) defines sidechain mining and rewards. Local policy, database layout and pool interfaces can change independently of those rules.
+**Experimental regtest implementation.** This plan describes the interfaces and acceptance criteria, including tests and storage optimizations still under development. [LIP005](lip-005.md) defines the Litecoin rules. [LIP007](lip-007.md) defines sidechain mining and rewards. Local policy, database layout and pool interfaces can change independently of those rules.
 
 ## Regtest activation
 
-Propose a regtest-only startup option `-lip005height=H`. Without it, leave LIP005 disabled and keep existing regtest clients and template tests unchanged. Require a positive, representable block height and reject the option on other networks. Use `-lip005height=1` for the [full profile](regtest.md#live-test-setup) or a later height for activation, rollback and snapshot rejection tests. Every configured height selects [full historical validation](#full-historical-validation) from startup. This option is not implemented yet.
+Enable the peg on a fresh regtest node with `-lip005height=H`. Without it, leave LIP005 disabled and keep existing regtest clients and template tests unchanged. Require a positive, representable block height and reject the option on other networks. Use `-lip005height=1` for the [full profile](regtest.md#live-test-setup) or a later height for activation, rollback and snapshot rejection tests. Every configured height selects [full historical validation](#full-historical-validation) from startup. Changing the configured height or switching an existing chainstate between enabled and disabled requires a rebuild from genesis with `-reindex-chainstate`.
 
 Use clean, separate data directories for each node and activation setting. Nodes on the same test chain must agree on `H`. At tip height `H − 1`, `getlip005info().nextactive` becomes true and the [template contract](#pool-and-block-template-contract) requires `lip005` for the first enforcing block. Before then, and whenever disabled, preserve ordinary template requests and reject peg instructions. Recompute the next-block rules on disconnect, including for long-poll requests.
+
+### Running a v3 sidechain
+
+Start with `litecoind -regtest -lip005height=1`. Use `litecoin-cli -regtest getlip005info` to check the active tip, next-block rules and slots. Once the proposal is mined, take its **registration ID** from the corresponding slot. Restart with the same Litecoin options and `-lip007registration=<id>` to run one v3 instance. The ID is 64 lowercase hexadecimal characters in wire order. Use separate data directories and endpoints for separate nodes.
+
+- Use `-lip007bind=127.0.0.1:19007` on a listening node and `-lip007connect=127.0.0.1:19007` on the other node. The experimental transport accepts explicit IPv4 loopback endpoints. With neither option the instance works offline.
+- Pass the registration ID and the **byte-reversed** output of `getblockhash 0` as the two fields of [scope](#instance-identity-and-peer-selection). Use the tip pair from `getlip007info` unchanged in dependent calls. Wait for eligibility before requesting work.
+- An outbound node waits for the peer's first tip. During initial catch-up, `getlip007info` reports `syncing: true` and a null sidechain tip. Continue validating incoming blocks and retry deferred downloads. A disconnect alone does not complete synchronization. Once caught up, ordinary fork exploration leaves the eligible view available.
+- The [service](../../src/node/lip007_service.cpp) stores accepted blocks, including competing branches, under the scoped directory. The [peg journal](../../src/node/lip007_journal.cpp) records activation, parent-linked Litecoin events and a checkpoint of the selected branch's committed accounts. On startup, the node matches retained events to the active Litecoin hashes, derives missing events from validated blocks and undo, and checks the checkpoint against full sidechain replay. A reorganization replaces the displaced suffix. If the node cannot reconstruct a consistent history it suspends publication. Use unpruned nodes for these tests. Memory use grows with the retained in-memory branches and events.
+
+Run [deployment checks](../../test/functional/feature_lip005_deployment.py) and the longer [escrow and mining test](../../test/functional/feature_lip005_escrow.py) with Litecoin's functional test framework. The latter uses descriptor wallets, the Python Litecoin Scrypt extension and two independent regtest data directories. It covers activation, competing deposits, recipient verification, raw and PSBT signing, native mining, a combined AuxPoW proposal with MWEB, fee maturity, a 130-block peer download and the first withdrawal vote. The extended suite adds `--full-payout` to mine all 52,600 votes and check the payout, rollback and replay.
+
+With the daemon, CLI, tests and SQLite wallet built, use a Python environment with `blake3` and `setuptools`. From the project root, build the bundled Scrypt extension if needed, then run the tests.
+
+```sh
+(cd test/functional/litecoin_scrypt && python3 setup.py build_ext --build-lib ..)
+python3 test/functional/feature_lip005_deployment.py
+python3 test/functional/feature_lip005_escrow.py --descriptors --full-payout
+python3 test/functional/feature_lip005_escrow.py --descriptors --wallet-drain
+```
+
+Omit both optional payout flags for a shorter run through the first vote. All modes retain the full 8,064-block registration window. The shorter run restarts at activation before the first deposit and checks the sender and recipient histories when top-up change goes to the second wallet. The `--full-payout` run starts with a 100 LTC deposit and a 10 LTC top-up. Paying 10 LTC to the recipient and 0.01 LTC to the Litecoin miner leaves 99.99 LTC in escrow. The sidechain records the debit when a child advances its Litecoin reference to the payment block.
+
+Both payout runs also verify the final combined mining proposal with an authorized payout already in the mempool. The `--wallet-drain` run keeps the losing wallet offline while the winning deposit confirms and the treasury pays out 109.99 LTC plus the 0.01 LTC miner fee. After the treasury returns to zero, reload the wallet and check that the losing deposit and its child remain held across restart and the original funding is available.
 
 ## Core RPCs
 
@@ -35,7 +59,7 @@ These are proposed wallet, mempool and template policies. Block validation alway
 
 ### Wallet checks
 
-1. Before funding, verify the active registration, network and committed sidechain profile. Check that the intended witness script is supported and hashes to the recipient program. Require a matching wallet key for a self-deposit. Core checks the program encoding and cannot infer script support from the hash.
+1. Call `verifylip007destination(scope, tip, witnessscript, program, purpose)` in the wallet. Supply the Litecoin tip hash and the hex witness script. The wallet verifies the active registration, network, v3 profile, compressed public key, script and program hash. Use `deposit` or `transfer` for an external recipient. Use `selfdeposit`, `receive` or `reward` to require local signing capability. Match the returned `bestblock`, `program` and `purpose` before proceeding. Repeat after a tip change. Raw builders accept opaque programs and cannot verify the script from a hash alone.
 2. Match every input against the confirmed UTXO view. Verify the exact treasury increase, recipient, change and fee. Exclude the treasury from wallet coin selection and from the user's contribution. Sign only ordinary funding inputs with `SIGHASH_ALL` and include their witnesses. An existing treasury input stays unsigned with empty scriptSig and witness. A payout needs no wallet signature.
 3. Run `testmempoolaccept` on the final bytes, then `sendrawtransaction` if accepted. A dry run reserves nothing. On a stale treasury, refetch the tip and check whether the intended deposit already confirmed. Rebuild and re-sign only if still needed. Stop if the registration has closed deposits. Never silently fund a successor registration.
 
@@ -67,7 +91,7 @@ If previous values are missing or funding is shared, mark the deposit attributio
 
 Track outstanding deposits by registration as well as [wallet input conflicts](../../src/wallet/wallet.cpp). Check the active branch on block connection, disconnection, rescan and startup **before** rebroadcast. A competing first deposit can use entirely different funding, so the losing wallet may have no other reason to record the winner.
 
-- A mempool conflict alone leaves the payment pending. If a confirmed treasury change invalidates the deposit, persist a hold on the old transaction and its unconfirmed descendants. Stop automatic retries. Exclude their prospective outputs from spendable funds and release otherwise available ordinary inputs once no live spend, lock or mempool entry claims them. Keep the signed transaction and its history.
+- A mempool conflict alone leaves the payment pending. The wallet records the last checked Litecoin block and examines treasury history on reload, including a first deposit followed by a full payout. If the required history is unavailable, it holds the payment for review. `gettransaction` reports `lip005_hold: true` for a held transaction. If a confirmed treasury change invalidates the deposit, persist a hold on the old transaction and its unconfirmed descendants. Stop automatic retries. Exclude their prospective outputs from spendable funds and release otherwise available ordinary inputs once no live spend, lock or mempool entry claims them. Keep the signed transaction and its history.
 - Check for actual confirmation of the original or a replacement first. Follow the active chain even when an old transaction confirms after a fork. Reconcile descendants in dependency order. Undo lost confirmations and recheck inputs on rollback. A local hold cannot revoke a signed transaction.
 - If the original becomes eligible again after a disconnect or an empty treasury, keep the hold until the user explicitly approves a fresh check and submission. Otherwise rebuild against the current outpoint with fresh authorization. Check for earlier payments to avoid paying twice. Do not rebroadcast obsolete children or retarget a successor registration.
 
@@ -118,7 +142,7 @@ These checks apply to customized pool jobs. Litecoin nodes still process unsolic
 
 ## Sidechain node interfaces
 
-These proposed RPCs run on a sidechain node. The pool can use them directly. A coordinator may relay data but has no authority to validate either chain.
+These RPCs run on a node configured for one sidechain. The pool can use them directly. A coordinator may relay data but has no authority to validate either chain.
 
 ### Instance identity and peer selection
 

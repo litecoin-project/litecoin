@@ -765,6 +765,7 @@ static RPCHelpMan migratewallet()
 
 // addresses
 RPCHelpMan getaddressinfo();
+RPCHelpMan verifylip007destination();
 RPCHelpMan getnewaddress();
 RPCHelpMan getrawchangeaddress();
 RPCHelpMan setlabel();
@@ -854,6 +855,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &encryptwallet},
         {"wallet", &getaddressesbylabel},
         {"wallet", &getaddressinfo},
+        {"wallet", &verifylip007destination},
         {"wallet", &getbalance},
         {"wallet", &getnewaddress},
         {"wallet", &getrawchangeaddress},

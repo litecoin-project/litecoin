@@ -210,6 +210,10 @@ private:
      */
     typedef std::unordered_multimap<AnyOutputID, uint256, SaltedOutputIDHasher> TxSpends;
     TxSpends mapTxSpends GUARDED_BY(cs_wallet);
+    // First deposits can lose to a transaction with no overlapping inputs.
+    std::set<uint256> m_pending_lip005 GUARDED_BY(cs_wallet);
+    bool UpdateLIP005Deposit(CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void CheckLIP005Holds() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void AddToSpends(const AnyOutputID& idx, const uint256& wtxid, WalletBatch* batch = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void AddToSpends(const CWalletTx& wtx, WalletBatch* batch = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 

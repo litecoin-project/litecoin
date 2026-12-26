@@ -11,6 +11,7 @@
 #include <chrono>
 #include <limits>
 #include <map>
+#include <optional>
 #include <vector>
 
 namespace Consensus {
@@ -140,6 +141,14 @@ struct Params {
 
     /** Frozen MWEB output IDs that may not be spent. */
     std::vector<uint256> frozen_mweb_output_ids;
+
+    /** Regtest-only LIP005 activation. An absent height disables the peg entirely. */
+    std::optional<int> lip005_height;
+
+    bool IsLIP005Active(int height) const
+    {
+        return lip005_height && height >= *lip005_height;
+    }
 
     int DeploymentHeight(BuriedDeployment dep) const
     {

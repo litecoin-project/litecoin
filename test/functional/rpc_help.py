@@ -82,7 +82,12 @@ class HelpRpcTest(BitcoinTestFramework):
 
         for argname, convert in converts_by_argname.items():
             if all(convert) != any(convert):
-                # Only allow dummy to fail consistency check
+                # LIP007's mode is a numeric consensus field. getmemoryinfo selects a string report format.
+                if argname == 'mode':
+                    assert_equal(dict(zip(all_methods_by_argname[argname], convert)),
+                                 {'getlip007job': False, 'getmemoryinfo': True})
+                    continue
+                # The remaining exception is the legacy dummy argument.
                 assert argname == 'dummy', ('WARNING: conversion mismatch for argument named %s (%s)' % (argname, list(zip(all_methods_by_argname[argname], converts_by_argname[argname]))))
 
     def test_categories(self):
@@ -100,7 +105,7 @@ class HelpRpcTest(BitcoinTestFramework):
         # command titles
         titles = [line[3:-3] for line in node.help().splitlines() if line.startswith('==')]
 
-        components = ['Blockchain', 'Control', 'Mining', 'Network', 'Rawtransactions', 'Util']
+        components = ['Blockchain', 'Control', 'Mining', 'Network', 'Rawtransactions', 'Sidechain', 'Util']
 
         if self.is_wallet_compiled():
             components.append('Wallet')

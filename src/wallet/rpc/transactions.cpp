@@ -21,6 +21,7 @@ static void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue
     interfaces::Chain& chain = wallet.chain();
     int confirms = wallet.GetTxDepthInMainChain(wtx);
     entry.pushKV("confirmations", confirms);
+    if (wtx.m_lip005_hold) entry.pushKV("lip005_hold", true);
     if (wtx.IsCoinBase())
         entry.pushKV("generated", true);
     if (auto* conf = wtx.state<TxStateConfirmed>())
@@ -381,7 +382,9 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
                 entry.pushKV("pegout", s.component_id.ToPegoutIndex().ToString());
             }
 
-            entry.pushKV("fee", ValueFromAmount(-nFee));
+            if (!wtx.m_lip005_deposit || (s.component_id.IsOutPoint() && s.component_id.ToOutPoint().n == 0)) {
+                entry.pushKV("fee", ValueFromAmount(-nFee));
+            }
             if (fLong)
                 WalletTxToJSON(wallet, wtx, entry);
             entry.pushKV("abandoned", wtx.isAbandoned());
@@ -439,8 +442,12 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
                 entry.pushKV("pegout", r.component_id.ToPegoutIndex().ToString());
             }
 
-            if (fLong)
+            if (fLong) {
+                if (wtx.m_lip005_deposit && CachedTxIsFromMe(wallet, wtx, filter_ismine) && !GetLIP005DepositAmounts(wallet, wtx, filter_ismine)) {
+                    entry.pushKV("lip005_incomplete", true);
+                }
                 WalletTxToJSON(wallet, wtx, entry);
+            }
             ret.push_back(entry);
         }
     }
@@ -451,6 +458,8 @@ static const std::vector<RPCResult> TransactionDescriptionString()
 {
     return{{RPCResult::Type::NUM, "confirmations", "The number of confirmations for the transaction. Negative confirmations means the\n"
                "transaction conflicted that many blocks ago."},
+           {RPCResult::Type::BOOL, "lip005_hold", /*optional=*/true, "Automatic resubmission of this deposit or descendant is suspended."},
+           {RPCResult::Type::BOOL, "lip005_incomplete", /*optional=*/true, "Shared or missing inputs prevent full deposit and fee attribution."},
            {RPCResult::Type::BOOL, "generated", /*optional=*/true, "Only present if the transaction's only input is a coinbase one."},
            {RPCResult::Type::BOOL, "trusted", /*optional=*/true, "Whether we consider the transaction to be trusted and safe to spend from.\n"
                 "Only present when the transaction has 0 confirmations (or negative confirmations, if conflicted)."},
@@ -831,7 +840,7 @@ RPCHelpMan gettransaction()
                 RPCResult{
                     RPCResult::Type::OBJ, "", "", Cat(Cat<std::vector<RPCResult>>(
                     {
-                        {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT},
+                        {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted when LIP005 funding cannot be attributed."},
                         {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The amount of the fee in " + CURRENCY_UNIT + ". This is negative and only available for the\n"
                                      "'send' category of transactions."},
                     },
@@ -909,9 +918,12 @@ RPCHelpMan gettransaction()
     CAmount nNet = nCredit - nDebit;
     CAmount nFee = (CachedTxIsFromMe(*pwallet, wtx, filter) ? -CachedTxGetFee(*pwallet, wtx, filter) : 0);
 
-    entry.pushKV("amount", ValueFromAmount(nNet - nFee));
-    if (CachedTxIsFromMe(*pwallet, wtx, filter))
-        entry.pushKV("fee", ValueFromAmount(nFee));
+    if (!wtx.m_lip005_deposit || !nDebit || GetLIP005DepositAmounts(*pwallet, wtx, filter)) {
+        entry.pushKV("amount", ValueFromAmount(nNet - nFee));
+        if (nDebit > 0) entry.pushKV("fee", ValueFromAmount(nFee));
+    } else {
+        entry.pushKV("lip005_incomplete", true);
+    }
 
     WalletTxToJSON(*pwallet, wtx, entry);
 

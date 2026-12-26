@@ -1,0 +1,180 @@
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <node/lip007_mining.h>
+#include <test/util/lip007.h>
+
+namespace {
+using namespace lip007_test;
+
+struct JobFixture : ForkFixture {
+    const uint256 request_id{ParseHex("d1de1ccd57f21c4a1389c1b2341cc4844e642198f23ac2b82352b3c0c483e833")};
+    const LitecoinSnapshot tip = At(CREDIT);
+    Mining mining;
+
+    JobFixture()
+    {
+        BOOST_REQUIRE(chain.Refresh(tip) == ViewStatus::VALID);
+    }
+
+    void Enqueue()
+    {
+        const auto result = mining.SubmitTransaction(chain, tip, request);
+        BOOST_REQUIRE(result.status == QueueStatus::QUEUED);
+        BOOST_REQUIRE(result.txid && result.request == request_id);
+        BOOST_CHECK_EQUAL(HexStr(*result.txid), "12a1e596abadcabcf755df52ef30bdc2bf7ce5fd027a0e7c0dbb27f891780d65");
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(lip007_mining_tests, JobFixture)
+
+BOOST_AUTO_TEST_CASE(queue_ownership_conflicts_and_revalidation)
+{
+    Enqueue();
+    const auto* queued = mining.Queued(owner);
+    BOOST_REQUIRE(queued);
+    BOOST_CHECK(mining.QueuedRequest(request_id) == queued);
+    BOOST_CHECK(mining.FindTx(queued->tx.id) == queued);
+    BOOST_CHECK(queued->bytes == request && queued->tx.sequence == 0);
+    BOOST_CHECK(chain.Selected()->accounts.accounts.empty());
+    BOOST_CHECK_EQUAL(chain.Projected()->accounts.at(owner).spendable, INITIAL);
+    BOOST_CHECK(mining.LookupRequest(chain.Selected()->accounts, request_id).phase == RequestPhase::QUEUED);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, request).status == QueueStatus::DUPLICATE);
+    const auto terms = bundle->entries.at(0).terms;
+    const auto higher = Sign(registration, 1, 0, 1001, lip005::EncodeMessage(lip005::Request{registration, terms}));
+    const auto conflict = mining.SubmitTransaction(chain, tip, higher);
+    BOOST_CHECK(conflict.status == QueueStatus::CONFLICT && conflict.request == request_id);
+    BOOST_CHECK(conflict.txid != queued->tx.id);
+    const auto gap = Sign(registration, 1, 1, 0, Send(miner, 10));
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, gap).status == QueueStatus::INVALID);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, aux).status == QueueStatus::INVALID);
+    BOOST_CHECK(mining.Queued(owner)->bytes == request);
+
+    const auto id = queued->tx.id;
+    const auto advanced = At(CREDIT + 1);
+    BOOST_REQUIRE(chain.Refresh(advanced) == ViewStatus::VALID);
+    mining.Refresh(chain, advanced);
+    BOOST_CHECK(!mining.Queued(owner) && !mining.FindTx(id) && !mining.QueuedRequest(request_id));
+    BOOST_CHECK(mining.SubmitTransaction(chain, advanced, request).status == QueueStatus::INVALID);
+    BOOST_REQUIRE(chain.Refresh(tip) == ViewStatus::VALID);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, higher).status == QueueStatus::QUEUED);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, request).status == QueueStatus::CONFLICT);
+}
+
+BOOST_AUTO_TEST_CASE(queue_excludes_unconfirmed_transfers)
+{
+    const auto payment = Sign(registration, 1, 0, 0, Send(miner, 10));
+    const auto spend = Sign(registration, 2, 0, 0, Send(owner, 10));
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, payment).status == QueueStatus::QUEUED);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, spend).status == QueueStatus::INVALID);
+    const auto block = Mine(*chain.Selected(), tip, 60, {payment});
+    BOOST_REQUIRE(chain.Submit(EncodeBlock(block), tip, 60) == SubmitStatus::ACCEPTED);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, spend).status == QueueStatus::QUEUED);
+    BOOST_CHECK(!mining.Queued(owner));
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, payment).status == QueueStatus::INVALID);
+    const auto next = Sign(registration, 1, 1, 2, Send(miner, 5));
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, next).status == QueueStatus::QUEUED);
+    const auto job = mining.Issue(chain, tip, 0, miner, 120);
+    BOOST_REQUIRE(job);
+    BOOST_CHECK_EQUAL(ReadLE32(job->body.data()), 2U);
+    BOOST_CHECK_EQUAL(job->header.fees, 2);
+    BOOST_CHECK(job->header.target == NextTarget(chain.GetProfile(), chain.Selected()->tip));
+    BOOST_REQUIRE(chain.Refresh({}) == ViewStatus::UNAVAILABLE);
+    BOOST_CHECK(mining.SubmitTransaction(chain, {}, spend).status == QueueStatus::UNAVAILABLE);
+    BOOST_CHECK(!mining.Queued(miner) && !mining.Queued(owner));
+    BOOST_CHECK(!mining.Issue(chain, {}, 0, miner, 120));
+}
+
+BOOST_AUTO_TEST_CASE(native_jobs_retry_and_expiry)
+{
+    Enqueue();
+    BOOST_CHECK(!mining.Issue(chain, tip, 2, miner, 60));
+    BOOST_CHECK(!mining.Issue(chain, tip, 0, {}, 60));
+    const auto job = mining.Issue(chain, tip, 0, miner, 60);
+    BOOST_REQUIRE(job);
+    BOOST_CHECK(job->header.previous == chain.Genesis() && job->header.reference == tip.hash);
+    BOOST_CHECK_EQUAL(job->header.fees, 1000);
+    BOOST_CHECK_EQUAL(HexStr(job->header.GetID()), "3b8be69563583de7eedde4063ecf13d3e9cfee49f7acd4699759085bb754be72");
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(7), 60).status == SubmitStatus::INVALID);
+    const auto work = mining.SubmitWork(chain, tip, job->id, Bytes(8), 60);
+    BOOST_CHECK(work.status == SubmitStatus::ACCEPTED && work.child == job->header.GetID());
+    BOOST_CHECK(!mining.Queued(owner));
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8), 60).status == SubmitStatus::DUPLICATE);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8, 1), 60).status == SubmitStatus::STALE);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, uint256{123}, Bytes(8), 60).status == SubmitStatus::STALE);
+    BOOST_CHECK_EQUAL(chain.Selected()->accounts.immature.size(), 1U);
+    for (int i = 0; i < 64; ++i) BOOST_REQUIRE(mining.Issue(chain, tip, 0, miner, 120));
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8), 60).status == SubmitStatus::STALE);
+}
+
+BOOST_AUTO_TEST_CASE(aux_jobs_verify_each_solution)
+{
+    Enqueue();
+    const auto job = mining.Issue(chain, tip, 1, miner, 60);
+    BOOST_REQUIRE(job);
+    BOOST_CHECK(job->header.GetID() == auxiliary.header.GetID());
+    const auto proof = Span<const unsigned char>{aux}.subspan(HEADER_SIZE + job->body.size());
+    Bytes bad(proof.begin(), proof.end());
+    bad[4] ^= 1;
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, bad, 60).status == SubmitStatus::INVALID);
+    BOOST_CHECK(mining.Queued(owner));
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, proof, 60).status == SubmitStatus::ACCEPTED);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, bad, 60).status == SubmitStatus::INVALID);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, proof, 60).status == SubmitStatus::DUPLICATE);
+    BOOST_CHECK(chain.Selected()->bytes == aux);
+    BOOST_CHECK_EQUAL(chain.Accepted().size(), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(replaced_tip_stays_stale)
+{
+    Enqueue();
+    const auto job = mining.Issue(chain, tip, 1, miner, 60);
+    BOOST_REQUIRE(job);
+    const auto proof = Span<const unsigned char>{aux}.subspan(HEADER_SIZE + job->body.size());
+    BOOST_REQUIRE(chain.Refresh(At(CREDIT, true)) == ViewStatus::VALID);
+    BOOST_REQUIRE(chain.Refresh(tip) == ViewStatus::VALID);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, proof, 60).status == SubmitStatus::STALE);
+    BOOST_CHECK(chain.Submit(aux, tip, 60) == SubmitStatus::ACCEPTED);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, proof, 60).status == SubmitStatus::DUPLICATE);
+}
+
+BOOST_AUTO_TEST_CASE(offers_approval_and_projected_settlement)
+{
+    Enqueue();
+    BOOST_REQUIRE(chain.Submit(aux, tip, 60) == SubmitStatus::ACCEPTED);
+    mining.Refresh(chain, tip);
+    const auto committed = mining.LookupRequest(chain.Selected()->accounts, request_id);
+    BOOST_REQUIRE(committed.phase == RequestPhase::UNBUNDLED && committed.reservation);
+    BOOST_CHECK(committed.reservation->block == auxiliary.header.GetID());
+    BOOST_CHECK_EQUAL(HexStr(committed.reservation->txid), "12a1e596abadcabcf755df52ef30bdc2bf7ce5fd027a0e7c0dbb27f891780d65");
+    lip005::State active;
+    auto& reg = active.registrations[registration];
+    reg.status = lip005::Status::ACTIVE;
+    reg.escrow = INITIAL;
+    BOOST_CHECK(!Offers(chain, active, {}, 0) && !Offers(chain, active, {}, 65));
+    auto page = Offers(chain, active, {}, 1);
+    BOOST_REQUIRE(page && page->admission == Admission::OPEN);
+    BOOST_REQUIRE_EQUAL(page->items.size(), 1U);
+    BOOST_CHECK(page->items.front() == request_id);
+    BOOST_CHECK(Offers(chain, active, request_id, 64)->items.empty());
+    const lip005::BundleState pending{bundle_id, {Ref(CREDIT), 1, CREDIT}, bundle, lip005::APPROVAL_SCORE - 1, 0};
+    reg.pending.push_back(pending);
+    BOOST_CHECK(Offers(chain, active, {}, 64)->admission == Admission::CONDITIONAL);
+    BOOST_REQUIRE(chain.Refresh(At(CREDIT + 1)) == ViewStatus::VALID);
+    BOOST_CHECK(mining.LookupRequest(*chain.Projected(), request_id).phase == RequestPhase::PENDING);
+    BOOST_CHECK(Offers(chain, active, {}, 64)->items.empty());
+    BOOST_REQUIRE(chain.Refresh(At(APPROVAL)) == ViewStatus::VALID);
+    reg.authorized = pending;
+    reg.pending.clear();
+    BOOST_CHECK(Offers(chain, active, {}, 64)->admission == Admission::BLOCKED);
+    BOOST_CHECK(mining.LookupRequest(*chain.Projected(), request_id).phase == RequestPhase::AUTHORIZED);
+    BOOST_REQUIRE(chain.Refresh(At(PAYMENT)) == ViewStatus::VALID);
+    BOOST_CHECK(mining.LookupRequest(*chain.Projected(), request_id).phase == RequestPhase::PAID);
+    BOOST_CHECK(mining.LookupRequest(chain.Selected()->accounts, request_id).phase == RequestPhase::UNBUNDLED);
+    BOOST_REQUIRE(chain.Refresh(tip) == ViewStatus::VALID);
+    reg.authorized.reset();
+    BOOST_CHECK_EQUAL(Offers(chain, active, {}, 64)->items.size(), 1U);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+} // namespace

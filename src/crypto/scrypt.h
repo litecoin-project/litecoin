@@ -7,6 +7,8 @@
 static const int SCRYPT_SCRATCHPAD_SIZE = 131072 + 63;
 
 void scrypt_1024_1_1_256(const char *input, char *output);
+/** Hash a variable-length header with the same Scrypt parameters as Litecoin. */
+void scrypt_1024_1_1_256_bytes(const uint8_t *input, size_t length, uint8_t *output);
 void scrypt_1024_1_1_256_sp_generic(const char *input, char *output, char *scratchpad);
 
 #if defined(USE_SSE2)

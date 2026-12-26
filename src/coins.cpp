@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <coins.h>
+#include <lip005_view.h>
 
 #include <consensus/consensus.h>
 #include <logging.h>
@@ -10,10 +11,12 @@
 #include <util/trace.h>
 #include <version.h>
 
+#include <stdexcept>
+
 bool CCoinsView::GetCoin(const COutPoint &outpoint, Coin &coin) const { return false; }
 uint256 CCoinsView::GetBestBlock() const { return uint256(); }
 std::vector<uint256> CCoinsView::GetHeadBlocks() const { return std::vector<uint256>(); }
-bool CCoinsView::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView) { return false; }
+bool CCoinsView::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch*) { return false; }
 std::unique_ptr<CCoinsViewCursor> CCoinsView::Cursor() const { return nullptr; }
 
 bool CCoinsView::HaveCoin(const AnyOutputID& output_id) const
@@ -36,7 +39,7 @@ bool CCoinsViewBacked::HaveCoin(const AnyOutputID& output_id) const { return bas
 uint256 CCoinsViewBacked::GetBestBlock() const { return base->GetBestBlock(); }
 std::vector<uint256> CCoinsViewBacked::GetHeadBlocks() const { return base->GetHeadBlocks(); }
 void CCoinsViewBacked::SetBackend(CCoinsView &viewIn) { base = &viewIn; }
-bool CCoinsViewBacked::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView) { return base->BatchWrite(mapCoins, hashBlock, derivedView); }
+bool CCoinsViewBacked::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) { return base->BatchWrite(mapCoins, hashBlock, derivedView, peg); }
 std::unique_ptr<CCoinsViewCursor> CCoinsViewBacked::Cursor() const { return base->Cursor(); }
 size_t CCoinsViewBacked::EstimateSize() const { return base->EstimateSize(); }
 mw::ICoinsView::Ptr CCoinsViewBacked::GetMWEBView() const { return base->GetMWEBView(); }
@@ -44,9 +47,30 @@ bool CCoinsViewBacked::GetMWEBCoin(const mw::Hash& output_id, mw::Coin::CPtr& co
 
 CCoinsViewCache::CCoinsViewCache(CCoinsView* baseIn) : CCoinsViewBacked(baseIn), cachedCoinsUsage(0), mweb_view(baseIn->GetMWEBView() ? std::make_shared<mw::CoinsViewCache>(baseIn->GetMWEBView()) : nullptr) { }
 
+static size_t PegUsage(const lip005::Batch& peg)
+{
+    size_t bytes = memusage::DynamicUsage(peg.undo) + peg.bytes;
+    if (!peg.tip) return bytes;
+    const auto& regs = peg.tip->state.registrations;
+    bytes += memusage::DynamicUsage(regs);
+    const auto payload_size = [](const lip005::BundleState& b) {
+        // Count each script at its maximum native witness size.
+        return sizeof(lip005::Bundle) + memusage::DynamicUsage(b.payload->entries) +
+               b.payload->entries.size() * memusage::MallocUsage(34);
+    };
+    for (const auto& [id, reg] : regs) {
+        bytes += memusage::DynamicUsage(reg.pending) + memusage::DynamicUsage(reg.closed);
+        for (const auto& item : reg.pending) bytes += payload_size(item);
+        if (reg.authorized) bytes += payload_size(*reg.authorized);
+        for (const auto& [height, ids] : reg.closed) bytes += memusage::DynamicUsage(ids);
+    }
+    return bytes;
+}
+
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
     return memusage::DynamicUsage(cacheCoins) + cachedCoinsUsage +
-        memusage::DynamicUsage(mweb_view) + (mweb_view ? mweb_view->DynamicMemoryUsage() : 0);
+        memusage::DynamicUsage(mweb_view) + (mweb_view ? mweb_view->DynamicMemoryUsage() : 0) +
+        (m_lip005 ? PegUsage(*m_lip005) : 0);
 }
 
 CCoinsMap::iterator CCoinsViewCache::FetchCoin(const COutPoint &outpoint) const {
@@ -234,14 +258,83 @@ uint256 CCoinsViewCache::GetBestBlock() const {
 
 void CCoinsViewCache::SetBackend(CCoinsView& viewIn) {
     base = &viewIn;
+    m_lip005.reset();
     mweb_view = viewIn.GetMWEBView() ? std::make_shared<mw::CoinsViewCache>(viewIn.GetMWEBView()) : nullptr;
+}
+
+std::shared_ptr<const lip005::Snapshot> CCoinsViewCache::GetLIP005Snapshot() const
+{
+    if (!m_lip005) m_lip005 = std::make_shared<lip005::Batch>();
+    if (!m_lip005->tip) m_lip005->tip = base->GetLIP005Snapshot();
+    return m_lip005->tip;
+}
+
+bool CCoinsViewCache::GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const
+{
+    if (m_lip005) {
+        const auto it = m_lip005->undo.find(block);
+        if (it != m_lip005->undo.end()) {
+            if (!it->second) return false;
+            record = *it->second;
+            return true;
+        }
+    }
+    return base->GetLIP005Undo(block, record);
+}
+
+const lip005::State& CCoinsViewCache::GetLIP005State() const
+{
+    auto tip = GetLIP005Snapshot();
+    if (!tip || tip->version != 1) throw std::runtime_error("LIP005 state unavailable");
+    return tip->state;
+}
+
+void CCoinsViewCache::SetLIP005State(lip005::State state, const uint256& network, int activation, int height,
+                                    const uint256& block, const uint256& parent)
+{
+    if (height > 0) {
+        // Only genesis can initialize a peg without a parent snapshot.
+        lip005::UndoRecord record{parent, height, lip005::MakeUndo(GetLIP005State(), state), {}};
+        record.checksum = record.Checksum(block);
+        m_lip005->SetUndo(block, std::move(record));
+    } else if (!m_lip005) {
+        m_lip005 = std::make_shared<lip005::Batch>();
+    }
+    m_lip005->dirty = true;
+    m_lip005->tip = std::make_shared<const lip005::Snapshot>(
+        lip005::Snapshot{1, network, activation, height, block, std::move(state)});
+}
+
+void CCoinsViewCache::PruneLIP005Undo(const uint256& block)
+{
+    // An erasure travels in the same batch as the advancing tip. Do not
+    // discard old-branch undo until replay can start at the new durable tip.
+    const auto tip = GetLIP005Snapshot();
+    if (tip && tip->version == 1) m_lip005->SetUndo(block, std::nullopt);
+}
+
+bool CCoinsViewCache::UndoLIP005(const uint256& block, const uint256& parent, int height)
+{
+    const auto tip = GetLIP005Snapshot();
+    lip005::UndoRecord record;
+    if (!tip || tip->version != 1 || tip->block != block || tip->height != height || height <= 0 ||
+        !GetLIP005Undo(block, record) || record.height != height || record.parent != parent ||
+        record.checksum != record.Checksum(block)) return false;
+    auto previous = std::make_shared<lip005::Snapshot>(*tip);
+    if (!lip005::ApplyUndo(previous->state, record.undo)) return false;
+    previous->height--;
+    previous->block = parent;
+    m_lip005->SetUndo(block, std::nullopt);
+    m_lip005->tip = std::move(previous);
+    return true;
 }
 
 void CCoinsViewCache::SetBestBlock(const uint256 &hashBlockIn) {
     hashBlock = hashBlockIn;
 }
 
-bool CCoinsViewCache::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlockIn, const mw::CoinsViewCache::Ptr& derivedView) {
+bool CCoinsViewCache::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlockIn, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) {
+    if (peg && peg->tip && peg->tip->block != hashBlockIn) return false;
     for (CCoinsMap::iterator it = mapCoins.begin(); it != mapCoins.end(); it = mapCoins.erase(it)) {
         // Ignore non-dirty entries (optimization).
         if (!(it->second.flags & CCoinsCacheEntry::DIRTY)) {
@@ -299,12 +392,21 @@ bool CCoinsViewCache::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlockIn
         derivedView->Flush(nullptr);
     }
 
+    if (peg && peg->tip) {
+        if (!m_lip005) m_lip005 = std::make_shared<lip005::Batch>();
+        m_lip005->dirty = true;
+        m_lip005->tip = peg->tip;
+        for (auto& [block, record] : peg->undo) m_lip005->SetUndo(block, std::move(record));
+    }
     hashBlock = hashBlockIn;
     return true;
 }
 
 bool CCoinsViewCache::Flush() {
-    bool fOk = base->BatchWrite(cacheCoins, hashBlock, mweb_view);
+    // A read alone must never write a rejected snapshot back to the database.
+    auto* peg = m_lip005 && m_lip005->dirty ? m_lip005.get() : nullptr;
+    bool fOk = base->BatchWrite(cacheCoins, hashBlock, mweb_view, peg);
+    if (fOk) m_lip005.reset();
     cacheCoins.clear();
     cachedCoinsUsage = 0;
     return fOk;

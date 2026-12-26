@@ -59,6 +59,7 @@ enum class TxoutType {
     WITNESS_MWEB_PEGIN, //!< Hash of the peg-in kernel
     WITNESS_MWEB_HOGADDR, //!< HogAddr (first output of HogEx)
     WITNESS_UNKNOWN, //!< Only for Witness versions not already defined above
+    DRIVECHAIN, //!< Exact LIP005 treasury script, independent of the active peg view
 };
 
 class CNoDestination {
@@ -163,7 +164,8 @@ constexpr bool IsPushdataOp(opcodetype opcode)
  * Parse a scriptPubKey and identify script type for standard scripts. If
  * successful, returns script type and parsed pubkeys or hashes, depending on
  * the type. For example, for a P2SH script, vSolutionsRet will contain the
- * script hash, for P2PKH it will contain the key hash, etc.
+ * script hash, for P2PKH it will contain the key hash, and for DRIVECHAIN
+ * it will contain the registration ID in wire order.
  *
  * @param[in]   scriptPubKey   Script to parse
  * @param[out]  vSolutionsRet  Vector of parsed pubkeys and hashes

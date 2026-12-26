@@ -255,7 +255,7 @@ static inline void xor_salsa8(uint32_t B[16], const uint32_t Bx[16])
 	B[15] += x15;
 }
 
-void scrypt_1024_1_1_256_sp_generic(const char *input, char *output, char *scratchpad)
+static void ScryptGeneric(const uint8_t *input, size_t length, uint8_t *output, char *scratchpad)
 {
 	uint8_t B[128];
 	uint32_t X[32];
@@ -264,7 +264,7 @@ void scrypt_1024_1_1_256_sp_generic(const char *input, char *output, char *scrat
 
 	V = (uint32_t *)(((uintptr_t)(scratchpad) + 63) & ~ (uintptr_t)(63));
 
-	PBKDF2_SHA256((const uint8_t *)input, 80, (const uint8_t *)input, 80, 1, B, 128);
+	PBKDF2_SHA256(input, length, input, length, 1, B, 128);
 
 	for (k = 0; k < 32; k++)
 		X[k] = le32dec(&B[4 * k]);
@@ -285,7 +285,18 @@ void scrypt_1024_1_1_256_sp_generic(const char *input, char *output, char *scrat
 	for (k = 0; k < 32; k++)
 		le32enc(&B[4 * k], X[k]);
 
-	PBKDF2_SHA256((const uint8_t *)input, 80, B, 128, 1, (uint8_t *)output, 32);
+	PBKDF2_SHA256(input, length, B, 128, 1, output, 32);
+}
+
+void scrypt_1024_1_1_256_sp_generic(const char *input, char *output, char *scratchpad)
+{
+    ScryptGeneric(reinterpret_cast<const uint8_t*>(input), 80, reinterpret_cast<uint8_t*>(output), scratchpad);
+}
+
+void scrypt_1024_1_1_256_bytes(const uint8_t *input, size_t length, uint8_t *output)
+{
+    char scratchpad[SCRYPT_SCRATCHPAD_SIZE];
+    ScryptGeneric(input, length, output, scratchpad);
 }
 
 #if defined(USE_SSE2)

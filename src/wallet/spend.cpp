@@ -288,7 +288,7 @@ CoinsResult AvailableCoins(const CWallet& wallet,
 
         // We should not consider coins which aren't at least in our mempool
         // It's possible for these to be conflicted via ancestors which we may never be able to detect
-        if (nDepth == 0 && !wtx.InMempool())
+        if (nDepth == 0 && (!wtx.InMempool() || wtx.m_lip005_hold))
             continue;
 
         bool safeTx = CachedTxIsTrusted(wallet, wtx, trusted_parents);
@@ -728,7 +728,7 @@ std::optional<SelectionResult> SelectCoins(const CWallet& wallet, CoinsResult& a
         auto ptr_wtx = wallet.GetWalletTx(outpoint.hash);
         if (ptr_wtx) {
             // Clearly invalid input, fail
-            if (ptr_wtx->tx->vout.size() <= outpoint.n) {
+            if (ptr_wtx->tx->vout.size() <= outpoint.n || (ptr_wtx->m_lip005_hold && !ptr_wtx->isConfirmed())) {
                 return std::nullopt;
             }
             txout = ptr_wtx->tx->vout.at(outpoint.n);

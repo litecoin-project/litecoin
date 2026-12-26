@@ -122,6 +122,7 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
                     {RPCResult::Type::STR, "desc", "Inferred descriptor for the output"},
                     {RPCResult::Type::STR_HEX, "hex", "The raw public key script bytes, hex-encoded"},
                     {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                    {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
                     {RPCResult::Type::STR, "address", /*optional=*/true, "The Litecoin address (only if a well-defined address exists)"},
                 }},
                 {RPCResult::Type::STR_HEX, "output_id", /*optional=*/true, "The MWEB output identifier"},
@@ -495,6 +496,7 @@ static RPCHelpMan decodescript()
                 {RPCResult::Type::STR, "asm", "Script public key"},
                 {RPCResult::Type::STR, "desc", "Inferred descriptor for the script"},
                 {RPCResult::Type::STR, "type", "The output type (e.g. " + GetAllOutputTypes() + ")"},
+                {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
                 {RPCResult::Type::STR, "address", /*optional=*/true, "The Litecoin address (only if a well-defined address exists)"},
                 {RPCResult::Type::STR, "p2sh", /*optional=*/true,
                  "address of P2SH script wrapping this redeem script (not returned for types that should not be wrapped)"},
@@ -541,6 +543,7 @@ static RPCHelpMan decodescript()
         case TxoutType::WITNESS_V0_SCRIPTHASH:
             // Can be wrapped if the checks below pass
             break;
+        case TxoutType::DRIVECHAIN:
         case TxoutType::NULL_DATA:
         case TxoutType::SCRIPTHASH:
         case TxoutType::WITNESS_UNKNOWN:
@@ -583,6 +586,7 @@ static RPCHelpMan decodescript()
             case TxoutType::PUBKEYHASH:
                 // Can be P2WSH wrapped
                 return true;
+            case TxoutType::DRIVECHAIN:
             case TxoutType::NULL_DATA:
             case TxoutType::SCRIPTHASH:
             case TxoutType::WITNESS_UNKNOWN:
@@ -805,7 +809,12 @@ static RPCHelpMan signrawtransactionwithkey()
 
     // Script verification errors
     std::map<int, bilingual_str> input_errors;
-    const bool complete = SignTransaction(mtx, &keystore, coins, nHashType, input_errors);
+    const bool deposit = HasLIP005TreasuryOutput(mtx);
+    bool complete{false};
+    if (!deposit || CheckLIP005RawDeposit(mtx, node.chain.get(), coins, nHashType, input_errors, /*complete=*/false)) {
+        complete = SignTransaction(mtx, &keystore, coins, nHashType, input_errors);
+        if (deposit) complete = CheckLIP005RawDeposit(mtx, node.chain.get(), coins, nHashType, input_errors, /*complete=*/true);
+    }
 
     UniValue result(UniValue::VOBJ);
     SignTransactionResultToJSON(mtx, complete, coins, input_errors, result);
@@ -832,6 +841,7 @@ const RPCResult decodepsbt_inputs{
                     {RPCResult::Type::STR, "desc", "Inferred descriptor for the output"},
                     {RPCResult::Type::STR_HEX, "hex", "The raw public key script bytes, hex-encoded"},
                     {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                    {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
                     {RPCResult::Type::STR, "address", /*optional=*/true, "The Litecoin address (only if a well-defined address exists)"},
                 }},
             }},
@@ -845,12 +855,14 @@ const RPCResult decodepsbt_inputs{
                 {RPCResult::Type::STR, "asm", "Disassembly of the redeem script"},
                 {RPCResult::Type::STR_HEX, "hex", "The raw redeem script bytes, hex-encoded"},
                 {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
             }},
             {RPCResult::Type::OBJ, "witness_script", /*optional=*/true, "",
             {
                 {RPCResult::Type::STR, "asm", "Disassembly of the witness script"},
                 {RPCResult::Type::STR_HEX, "hex", "The raw witness script bytes, hex-encoded"},
                 {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
             }},
             {RPCResult::Type::ARR, "bip32_derivs", /*optional=*/true, "",
             {
@@ -970,12 +982,14 @@ const RPCResult decodepsbt_outputs{
                 {RPCResult::Type::STR, "asm", "Disassembly of the redeem script"},
                 {RPCResult::Type::STR_HEX, "hex", "The raw redeem script bytes, hex-encoded"},
                 {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
             }},
             {RPCResult::Type::OBJ, "witness_script", /*optional=*/true, "",
             {
                 {RPCResult::Type::STR, "asm", "Disassembly of the witness script"},
                 {RPCResult::Type::STR_HEX, "hex", "The raw witness script bytes, hex-encoded"},
                 {RPCResult::Type::STR, "type", "The type, eg 'pubkeyhash'"},
+                {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
             }},
             {RPCResult::Type::ARR, "bip32_derivs", /*optional=*/true, "",
             {
@@ -1841,7 +1855,8 @@ static RPCHelpMan finalizepsbt()
 
     bool extract = request.params[1].isNull() || (!request.params[1].isNull() && request.params[1].get_bool());
 
-    util::Result<CMutableTransaction> finalize_result = FinalizePSBT(psbtx);
+    auto* chain = HasLIP005TreasuryOutput(psbtx) ? EnsureAnyNodeContext(request.context).chain.get() : nullptr;
+    util::Result<CMutableTransaction> finalize_result = FinalizePSBT(psbtx, chain);
     bool complete = finalize_result.has_value();
 
     UniValue result(UniValue::VOBJ);

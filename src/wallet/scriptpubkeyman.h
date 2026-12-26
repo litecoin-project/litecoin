@@ -240,6 +240,9 @@ public:
 
     virtual bool GetKey(const CKeyID& address, CKey& keyOut) const { return false; }
 
+    /** Verify local signing capability without exposing the private key to the caller. */
+    virtual bool CanSignLIP007(const CPubKey& pubkey) const;
+
     virtual std::optional<int64_t> GetOldestKeyPoolTime() const { return GetTime(); }
 
     virtual unsigned int GetKeyPoolSize() const { return 0; }
@@ -697,6 +700,7 @@ public:
     bool HavePrivateKeys() const override;
 
     bool GetKey(const CKeyID& address, CKey& keyOut) const override;
+    bool CanSignLIP007(const CPubKey& pubkey) const override;
     bool GetMWEBSpendKey(const StealthAddress& address, CKey& keyOut) const;
     bool GetMWEBSpendKey(const uint32_t address_index, CKey& keyOut) const;
     std::optional<uint32_t> GetMWEBAddressIndex(const StealthAddress& address) const;

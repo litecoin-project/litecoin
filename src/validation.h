@@ -386,6 +386,8 @@ enum DisconnectResult
 
 class ConnectTrace;
 
+enum class LIP005Readiness { READY, RECOVERING, DATABASE_ERROR };
+
 /** @see Chainstate::FlushStateToDisk */
 enum class FlushStateMode {
     NONE,
@@ -537,6 +539,15 @@ public:
     //! The current chain of blockheaders we consult and build on.
     //! @see CChain, CBlockIndex.
     CChain m_chain;
+    //! Changes on every tip transition, including a round trip to the same tip.
+    uint64_t m_lip005_generation GUARDED_BY(::cs_main){0};
+
+    /** A configured peg can only be consumed at the fully validated active UTXO tip. */
+    [[nodiscard]] LIP005Readiness GetLIP005Readiness() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    [[nodiscard]] bool LIP005Ready() EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+    {
+        return GetLIP005Readiness() == LIP005Readiness::READY;
+    }
 
     /**
      * The blockhash which is the base of the snapshot this chainstate was created from.

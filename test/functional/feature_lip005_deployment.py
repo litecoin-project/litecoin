@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Litecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Regtest LIP005 startup, full-history policy and next-block template rules."""
+
+import struct
+
+from test_framework.blocktools import (
+    NORMAL_GBT_REQUEST_PARAMS,
+    add_witness_commitment,
+    create_block,
+)
+from test_framework.messages import CTxOut, hash256
+from test_framework.script import CScript, OP_RETURN
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal, assert_raises_rpc_error
+
+
+class LIP005DeploymentTest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 3
+        self.setup_clean_chain = True
+        self.supports_cli = False
+        self.extra_args = [[], ["-lip005height=1"], ["-lip005height=3", "-assumevalid=01"]]
+
+    def setup_network(self):
+        # Keep the three deployment settings in independent chains.
+        self.setup_nodes()
+
+    def check_template(self, node, *, active):
+        info = node.getlip005info()
+        assert_equal(info["network"], "regtest")
+        assert_equal(info["height"], node.getblockcount())
+        assert_equal(info["bestblock"], node.getbestblockhash())
+        assert_equal(info["nextactive"], active)
+        assert_equal(info["slots"], [None] * 256)
+
+        basic = NORMAL_GBT_REQUEST_PARAMS
+        if active:
+            assert_raises_rpc_error(-8, "lip005", node.getblocktemplate, basic)
+            for missing in ("segwit", "mweb"):
+                incomplete = {"rules": [rule for rule in basic["rules"] if rule != missing] + ["lip005"]}
+                assert_raises_rpc_error(-8, missing, node.getblocktemplate, incomplete)
+        else:
+            assert "!lip005" not in node.getblocktemplate(basic)["rules"]
+        request = {"mode": "template", "rules": basic["rules"] + ["lip005"]}
+        if not active:
+            assert_raises_rpc_error(-8, "lip005", node.getblocktemplate,
+                                    {**request, "lip005": {"tip": info["bestblock"], "scripts": [], "payouts": []}})
+        template = node.getblocktemplate(request)
+        assert_equal(template["rules"].count("!lip005"), int(active))
+        assert_equal(template["height"], info["height"] + 1)
+        assert_equal(template["previousblockhash"], info["bestblock"])
+
+        # Proposal validation does not require the client's template rule list.
+        block = create_block(tmpl=template)
+        add_witness_commitment(block)
+        assert_equal(node.getblocktemplate({"mode": "proposal", "data": block.serialize().hex()}), None)
+        assert_equal(node.getlip005info(), info)
+        return template["longpollid"]
+
+    def mine_message(self, node, script):
+        before = node.getlip005info()
+        ordinary = {"rules": NORMAL_GBT_REQUEST_PARAMS["rules"] + ["lip005"]}
+        job = {"tip": before["bestblock"], "scripts": [script.hex()], "payouts": []}
+        template = node.getblocktemplate({**ordinary, "lip005": {**job, "extraweight": 316}})
+        assert_equal(template["lip005"], job)
+        assert_equal(template["previousblockhash"], job["tip"])
+        assert_equal(template["transactions"], [])
+        assert "lip005" not in node.getblocktemplate(ordinary)
+        empty = {**job, "scripts": []}
+        assert_equal(node.getblocktemplate({**ordinary, "lip005": empty})["lip005"], empty)
+        for invalid in (
+            {"scripts": [script.hex(), script.hex()]},
+            {"scripts": [CScript([OP_RETURN, b"LIP5\x01\x03" + bytes(32)]).hex()]},
+            {"scripts": ["6a"]}, {"scripts": ["xx"]}, {"scripts": [script.hex()] * 1800},
+            {"payouts": [{"id": "11" * 32, "bundle": "22" * 32}]},
+            {"extraweight": -1}, {"extraweight": 4000000}, {"extraweight": 1.5},
+        ):
+            assert_raises_rpc_error(-8, "", node.getblocktemplate, {**ordinary, "lip005": {**job, **invalid}})
+        assert_raises_rpc_error(-25, "tip", node.getblocktemplate,
+                                {**ordinary, "lip005": {**job, "tip": "00" * 32}})
+
+        block = create_block(tmpl=template)
+        block.vtx[0].vout.append(CTxOut(0, script))
+        add_witness_commitment(block)
+        assert_equal(block.vtx[0].vout[-1].scriptPubKey.hex(), template["default_witness_commitment"])
+        proposal = {"mode": "proposal", "data": block.serialize().hex()}
+        assert_equal(node.getblocktemplate(proposal), None)
+        assert_equal(node.getblocktemplate({**proposal, "lip005": job}), None)
+        assert_equal(node.getblocktemplate({**proposal, "lip005": empty}), "lip005-mismatch")
+        assert_equal(node.getblocktemplate({**proposal, "lip005": {**job, "tip": "00" * 32}}), "lip005-mismatch")
+        assert_raises_rpc_error(-8, "lip005", node.getblocktemplate,
+                                {**proposal, "lip005": {**job, "scripts": ["xx"]}})
+        missing = create_block(tmpl=template)
+        add_witness_commitment(missing)
+        missing_job = {"mode": "proposal", "data": missing.serialize().hex(), "lip005": job}
+        assert_equal(node.getblocktemplate(missing_job), "lip005-mismatch")
+        assert_equal(node.getlip005info(), before)
+        block.solve()
+        assert_equal(node.submitblock(block.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), block.hash)
+        assert_equal(node.getblocktemplate(missing_job), "inconclusive-not-best-prevblk")
+        return block.hash
+
+    def check_registration(self, node):
+        genesis = node.getblockhash(0)
+        slot = 255
+        name = b"Example"
+        data = b"LIP5\x01\x01" + bytes([slot, len(name)]) + name
+        data += b"\x11" * 32 + b"\x22" * 32 + struct.pack("<HB", 1, 1)
+        proposal = CScript([OP_RETURN, data])
+        block = self.mine_message(node, proposal)
+        origin_bytes = bytes.fromhex(block)[::-1] + struct.pack("<I", 1)
+        registration = hash256(b"LIP5/reg" + bytes.fromhex(genesis)[::-1] + bytes([slot]) + origin_bytes)
+        vote = hash256(b"LIP5/life\x01" + registration + origin_bytes)
+        ack = CScript([OP_RETURN, b"LIP5\x01\x03" + vote])
+        reg_id = registration.hex()
+        origin = {"blockhash": block, "vout": 1}
+        expected = {
+            "bestblock": block, "height": 1, "slot": slot, "state": "proposed",
+            "proposal": proposal.hex(), "origin": origin, "activation": None,
+            "vote": {"action": "activate", "origin": origin, "approvals": 0,
+                     "lastvote": 8065, "ackscript": ack.hex()},
+            "escrow": 0, "outpoint": None, "pending": [], "authorized": None,
+        }
+        assert_equal(node.getlip005info()["slots"], [None] * 255 + [reg_id])
+        assert_equal(node.getlip005registration(reg_id, block), expected)
+        unknown = "33" * 32
+        assert_equal(node.getlip005request(reg_id, unknown, block), {
+            "height": 1, "bestblock": block, "status": "unknown", "bundles": [], "lastadmission": None,
+        })
+        assert_raises_rpc_error(-5, "bundle", node.getlip005bundle, reg_id, unknown, block)
+        assert_raises_rpc_error(-5, "registration", node.getlip005registration, registration[::-1].hex(), block)
+        assert_raises_rpc_error(-8, "id", node.getlip005registration, unknown[:-2], block)
+        assert_raises_rpc_error(-8, "tip", node.getlip005registration, reg_id, 1)
+        assert_raises_rpc_error(-8, "bundle", node.getlip005bundle, reg_id, "xx" * 32, block)
+        assert_raises_rpc_error(-8, "request", node.getlip005request, reg_id, "", block)
+        assert_raises_rpc_error(-25, "tip", node.getlip005bundle, unknown, unknown, genesis)
+        assert_raises_rpc_error(-25, "tip", node.getlip005request, unknown, unknown, genesis)
+
+        funding = [{"txid": unknown, "vout": 0}]
+        deposit = [reg_id, block, unknown, 1000, funding, 0, None]
+        assert_raises_rpc_error(-25, "deposits", node.createlip005deposit, *deposit)
+        assert_raises_rpc_error(-5, "bundle", node.createlip005payout, reg_id, unknown, block)
+        assert_raises_rpc_error(-25, "tip", node.createlip005payout, unknown, unknown, genesis)
+        for index, invalid in (
+            (2, "00" * 32), (3, 0), (3, -1), (3, 1.5), (3, 8400000000000001),
+            (4, []), (4, funding * 2), (4, funding * 17), (4, [{"txid": unknown, "vout": -1}]),
+            (5, -1), (6, "51"),
+        ):
+            args = deposit.copy()
+            args[index] = invalid
+            assert_raises_rpc_error(-8, "", node.createlip005deposit, *args)
+
+        tip = self.mine_message(node, ack)
+        assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
+        self.restart_node(1, extra_args=[*node.extra_args, f"-lip007registration={reg_id}"])
+        assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
+        scope = {"networkgenesis": bytes.fromhex(genesis)[::-1].hex(), "registration": reg_id}
+        proposed = node.getlip007info(scope)
+        assert_equal(proposed["state"], "proposed")
+        assert_equal(proposed["tips"], {"litecoin": tip, "sidechain": None})
+        assert proposed["syncing"] and not proposed["eligible"]
+        assert_raises_rpc_error(-28, "unavailable", node.submitlip007block, scope, "00")
+        node.invalidateblock(tip)
+        assert_equal(node.getlip005registration(reg_id, block), expected)
+        node.invalidateblock(block)
+        assert_equal(node.getlip007info(scope)["state"], None)
+        self.check_template(node, active=True)
+        assert_raises_rpc_error(-25, "tip", node.getlip005registration, reg_id, block)
+        assert_raises_rpc_error(-5, "registration", node.getlip005registration, reg_id, genesis)
+        node.reconsiderblock(tip)
+        assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
+
+    def run_test(self):
+        disabled, immediate, delayed = self.nodes
+        self.check_template(disabled, active=False)
+        self.check_template(immediate, active=True)
+        self.check_template(delayed, active=False)
+
+        self.log.info("Read a registration and its acknowledgment across restart and reorg")
+        self.check_registration(immediate)
+
+        self.log.info("Require full validation even before the configured height")
+        with delayed.assert_debug_log(["Overriding -assumevalid with 0", "Validating signatures for all blocks"]):
+            self.restart_node(2)
+
+        self.log.info("Cross activation, then disconnect below height H - 1")
+        address = delayed.get_deterministic_priv_key().address
+        self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)
+        before = self.check_template(delayed, active=False)
+        boundary = self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)[0]
+        self.check_template(delayed, active=True)
+        assert_raises_rpc_error(-8, "lip005", delayed.getblocktemplate,
+                                {**NORMAL_GBT_REQUEST_PARAMS, "longpollid": before})
+        self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)
+        after = self.check_template(delayed, active=True)
+        delayed.invalidateblock(boundary)
+        assert_equal(delayed.getblockcount(), 1)
+        self.check_template(delayed, active=False)
+        restored = delayed.getblocktemplate({**NORMAL_GBT_REQUEST_PARAMS, "longpollid": after})
+        assert "!lip005" not in restored["rules"]
+        delayed.reconsiderblock(boundary)
+        assert_equal(delayed.getblockcount(), 3)
+        self.check_template(delayed, active=True)
+
+        self.log.info("Reject invalid heights and non-regtest deployments at startup")
+        self.stop_node(0)
+        for value in ("", "0", "-1", "1x", "2147483648"):
+            disabled.assert_start_raises_init_error(
+                [f"-lip005height={value}"], "Error: -lip005height requires a positive block height")
+        for chain in ("main", "test", "signet"):
+            disabled.assert_start_raises_init_error(
+                ["-regtest=0", f"-chain={chain}", "-lip005height=1"],
+                "Error: -lip005height is only available on regtest")
+        self.log.info("Require explicit loopback endpoints and a scoped sidechain instance")
+        registration = "-lip007registration=" + "ab" * 32
+        for args in ([registration], ["-lip005height=1", registration[:-2]],
+                     ["-lip005height=1", registration[:-2] + "AB"],
+                     ["-lip005height=1", registration, registration]):
+            disabled.assert_start_raises_init_error(
+                args, "Error: -lip007registration requires -lip005height and one 32-byte lowercase wire-order ID")
+        disabled.assert_start_raises_init_error(
+            ["-lip007bind=127.0.0.1:11111", "-lip007bind=127.0.0.1:22222"],
+            "Error: Only one -lip007bind endpoint is supported")
+        disabled.assert_start_raises_init_error(
+            [f"-lip007connect=127.0.0.1:{port}" for port in range(11111, 11120)],
+            "Error: At most 8 -lip007connect endpoints are supported")
+        disabled.assert_start_raises_init_error(
+            ["-lip007bind=127.0.0.1:12345"], "Error: -lip007bind and -lip007connect require -lip007registration")
+        for option in ("-lip007bind", "-lip007connect"):
+            for endpoint in ("localhost:1", "0.0.0.0:1", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536"):
+                disabled.assert_start_raises_init_error(
+                    [f"{option}={endpoint}"], "Error: LIP007 endpoints must use 127.0.0.1:port with port in 1..65535")
+        disabled.assert_start_raises_init_error(
+            ["-lip007bind=127.0.0.1:11111", "-lip007connect=127.0.0.1:11111"],
+            "Error: LIP007 endpoints must be distinct")
+        self.start_node(0)
+        self.check_template(disabled, active=False)
+
+
+if __name__ == "__main__":
+    LIP005DeploymentTest().main()

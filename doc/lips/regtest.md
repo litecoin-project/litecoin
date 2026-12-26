@@ -1,6 +1,6 @@
 # Reference regtest sidechain
 
-This draft fixes one test profile of [LIP005](lip-005.md) and [LIP007](lip-007.md) so independent implementations can compare bytes, balances and fork decisions. It describes a fresh local network. The RPCs in the [integration plan](implementation.md) are proposed interfaces.
+This draft fixes one test profile of [LIP005](lip-005.md) and [LIP007](lip-007.md) so independent implementations can compare bytes, balances and fork decisions. It describes a fresh local network. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
 
 ## Network and genesis
 
@@ -29,7 +29,7 @@ Preserve these identifiers and their meaning for compatible implementations. Any
 
 ## Live test setup
 
-The following steps describe the future node test. The proposed `-lip005height` option and peg RPCs are not implemented yet. The [serialized fixtures](#serialized-fixtures) run independently.
+The [extended functional test](../../test/functional/feature_lip005_escrow.py) starts two nodes, mines the registration window and exercises funded deposits and sidechain work. The following steps also specify longer withdrawal scenarios. The [serialized fixtures](#serialized-fixtures) run independently.
 
 1. Use a fresh data directory per node and per activation setting. Start both Litecoin nodes with `-regtest -lip005height=1 -assumevalid=0` for the full run. Use [fully validated history](implementation.md#full-historical-validation) from genesis on both nodes. Test snapshot rejection separately with the C++ fixture. Include `lip005`, `segwit` and `mweb` in template requests from the first block. Propose the registration in that first block.
 2. Set both Litecoin nodes' mock clocks to `T = 1700000000` at height zero. Before building block `h`, call `setmocktime(T + h)` on both nodes, use that timestamp and synchronize tips before continuing. Advance by one second per Litecoin block through the last test height, including 68,754 in the late-payment run. Restore the test clock on restart. This keeps the long voting run within Litecoin's two-hour future-time limit. Sidechain timestamps follow their own schedule.
@@ -60,7 +60,7 @@ Run these scenarios separately from the fixed settlement and cancellation histor
 
 ### Count and offer boundaries
 
-Run these cases on separate histories. Check the [wire counts](test_wire.py), [deposit counts](test_peg.py) and [offer selection](test_sidechain.py) against the future nodes.
+Run these cases on separate histories. Check the [wire counts](test_wire.py), [deposit counts](test_peg.py) and [offer selection](test_sidechain.py) against the regtest nodes.
 
 - **Requests per proposal.** At 8,090 place three type 05 outputs in one coinbase with 0, 65 and 64 entries in that order. Use one owner, distinct nonces starting at zero, reference 8,089, a 22-byte P2WPKH destination, net 10,000 and fee share 5 litoshis per entry. Sort each set by raw request ID and recompute totals. Payloads are 55, 7,530 and 7,415 bytes. All fit the byte limits. Charge all three scripts to the scan budget, ignore the first two and admit only the third at score zero.
 - **Withdrawal totals.** Pair the settlement request with a different owner's 10,000-litoshi payout and 5-litoshi share. Decode the actual type 05 script. Require `P + F = 1,001,010,005`. Test zero net, an out-of-range sum and incorrect totals, including a one-litoshi shift between payout and fee. Start with 1,001,010,004 in escrow. Submit a bad total, the valid pair and the single settlement request in that order. Only the last fits. Repeat with a one-litoshi top-up in the same block. The pair now fits exactly and takes the slot.

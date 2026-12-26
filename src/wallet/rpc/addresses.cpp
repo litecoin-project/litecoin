@@ -3,17 +3,101 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <core_io.h>
+#include <interfaces/chain.h>
 #include <key_io.h>
+#include <rpc/protocol.h>
 #include <rpc/util.h>
 #include <util/bip32.h>
+#include <util/strencodings.h>
 #include <util/translation.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
+#include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
 
+#include <algorithm>
 #include <univalue.h>
 
 namespace wallet {
+RPCHelpMan verifylip007destination()
+{
+    constexpr auto REQUIRED = RPCArg::Optional::NO;
+    return RPCHelpMan{"verifylip007destination",
+        "Check a v3 regtest recipient before funding, transferring or selecting a miner reward.\n"
+        "Use the returned program only at the checked Litecoin tip. No transaction is created.\n",
+        {
+            {"scope", RPCArg::Type::OBJ, REQUIRED, "Registration in wire byte order", {
+                {"networkgenesis", RPCArg::Type::STR_HEX, REQUIRED, "Litecoin genesis"},
+                {"registration", RPCArg::Type::STR_HEX, REQUIRED, "Registration ID"},
+            }},
+            {"tip", RPCArg::Type::STR_HEX, REQUIRED, "Current Litecoin tip in display order"},
+            {"witnessscript", RPCArg::Type::STR_HEX, REQUIRED, "Exact 35-byte compressed public key CHECKSIG script"},
+            {"program", RPCArg::Type::STR_HEX, REQUIRED, "Expected SHA256 of the witness script in wire order"},
+            {"purpose", RPCArg::Type::STR, REQUIRED, "deposit or transfer for an external recipient. selfdeposit, receive and reward require a local signing key."},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "program", "Validated witness program"},
+            {RPCResult::Type::STR_HEX, "bestblock", "Checked Litecoin tip"},
+            {RPCResult::Type::STR, "purpose", "Verified use"},
+        }},
+        RPCExamples{HelpExampleCli("verifylip007destination", "'{\"networkgenesis\":\"...\",\"registration\":\"...\"}' tip witnessscript program deposit")},
+        [&](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            const auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+
+            const auto bytes = [](const UniValue& value, size_t size) {
+                if (!value.isStr() || value.get_str().size() != 2 * size || !IsHex(value.get_str()) ||
+                    value.get_str().find_first_of("ABCDEF") != std::string::npos) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected fixed-length lowercase hexadecimal bytes");
+                }
+                return ParseHex(value.get_str());
+            };
+            const auto& scope = request.params[0];
+            if (scope.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 scope");
+            const uint256 network{bytes(scope["networkgenesis"], 32)};
+            const uint256 registration{bytes(scope["registration"], 32)};
+            const auto tip = ParseHashV(request.params[1], "tip");
+            const auto script = bytes(request.params[2], 35);
+            const uint256 program{bytes(request.params[3], 32)};
+            const auto& purpose = request.params[4].get_str();
+            const bool deposit = purpose == "deposit" || purpose == "selfdeposit";
+            const bool local = purpose == "selfdeposit" || purpose == "receive" || purpose == "reward";
+            if (!deposit && !local && purpose != "transfer") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown LIP007 purpose");
+
+            const CPubKey pubkey{script.begin() + 1, script.end() - 1};
+            if (script.front() != CPubKey::COMPRESSED_SIZE || script.back() != OP_CHECKSIG ||
+                !pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 witness script");
+            }
+            if (program.IsNull() || WitnessV0ScriptHash{CScript{script.begin(), script.end()}} != WitnessV0ScriptHash{program}) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP007 witness program mismatch");
+            }
+
+            wallet->BlockUntilSyncedToCurrentChain();
+            LOCK(wallet->cs_wallet);
+            if (local) {
+                EnsureWalletIsUnlocked(*wallet);
+                const auto managers = wallet->GetAllScriptPubKeyMans();
+                if (std::none_of(managers.begin(), managers.end(), [&](const auto* man) { return man->CanSignLIP007(pubkey); })) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "No matching local signing key");
+                }
+            }
+
+            using Profile = interfaces::Chain::LIP007Profile;
+            switch (wallet->chain().checkLIP007Profile(network, registration, tip, deposit)) {
+            case Profile::STALE: throw JSONRPCError(RPC_VERIFY_ERROR, "Stale Litecoin tip");
+            case Profile::UNAVAILABLE: throw JSONRPCError(RPC_IN_WARMUP, "LIP005 state unavailable");
+            case Profile::UNSUPPORTED: throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 registration or profile");
+            case Profile::VALID: break;
+            }
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("program", HexStr(program));
+            result.pushKV("bestblock", tip.GetHex());
+            result.pushKV("purpose", purpose);
+            return result;
+        }};
+}
+
 RPCHelpMan getnewaddress()
 {
     return RPCHelpMan{"getnewaddress",
@@ -406,6 +490,7 @@ public:
         std::vector<std::vector<unsigned char>> solutions_data;
         TxoutType which_type = Solver(subscript, solutions_data);
         obj.pushKV("script", GetTxnOutputType(which_type));
+        if (which_type == TxoutType::DRIVECHAIN) obj.pushKV("registration", HexStr(solutions_data.front()));
         obj.pushKV("hex", HexStr(subscript));
 
         CTxDestination embedded;
@@ -531,9 +616,8 @@ RPCHelpMan getaddressinfo()
                         {RPCResult::Type::BOOL, "iswitness", "If the address is a witness address."},
                         {RPCResult::Type::NUM, "witness_version", /*optional=*/true, "The version number of the witness program."},
                         {RPCResult::Type::STR_HEX, "witness_program", /*optional=*/true, "The hex value of the witness program."},
-                        {RPCResult::Type::STR, "script", /*optional=*/true, "The output script type. Only if isscript is true and the redeemscript is known. Possible\n"
-                                                                     "types: nonstandard, pubkey, pubkeyhash, scripthash, multisig, nulldata, witness_v0_keyhash,\n"
-                            "witness_v0_scripthash, witness_unknown."},
+                        {RPCResult::Type::STR, "script", /*optional=*/true, "The known redeemscript type (one of " + GetAllOutputTypes() + ")"},
+                        {RPCResult::Type::STR_HEX, "registration", /*optional=*/true, "LIP005 registration ID in wire order (drivechain scripts only)"},
                         {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "The redeemscript for the p2sh address."},
                         {RPCResult::Type::ARR, "pubkeys", /*optional=*/true, "Array of pubkeys associated with the known redeemscript (only if script is multisig).",
                         {

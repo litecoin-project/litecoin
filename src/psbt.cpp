@@ -4,6 +4,8 @@
 
 #include <psbt.h>
 
+#include <consensus/lip005.h>
+#include <interfaces/chain.h>
 #include <logging.h>
 #include <mw/consensus/ExitOnlyValidator.h>
 #include <mw/crypto/Hasher.h>
@@ -607,7 +609,7 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
     }
 
     CTxOut utxo;
-    if (!input.GetUTXO(utxo)) {
+    if (!input.GetUTXO(utxo) || lip005::DecodeTreasury(utxo.scriptPubKey)) {
         return false;
     }
 
@@ -744,6 +746,7 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
         return false;
     }
 
+    if (lip005::DecodeTreasury(utxo.scriptPubKey)) return false;
     sigdata.witness = false;
     bool sig_complete;
     if (txdata == nullptr) {
@@ -812,7 +815,67 @@ void RemoveUnnecessaryTransactions(PartiallySignedTransaction& psbtx, const int&
     }
 }
 
-util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx)
+bool HasLIP005TreasuryOutput(const PartiallySignedTransaction& psbt)
+{
+    if (psbt.tx) return HasLIP005TreasuryOutput(*psbt.tx);
+    return std::any_of(psbt.outputs.begin(), psbt.outputs.end(), [](const PSBTOutput& out) {
+        return out.script && lip005::DecodeTreasury(*out.script);
+    });
+}
+
+// Never trust a PSBT's claim that a blank input is a treasury. Match both
+// forms of previous output data (if provided) to the same confirmed view.
+static bool MatchDepositInputs(const PartiallySignedTransaction& psbt, const CMutableTransaction& tx,
+                               const std::vector<CTxOut>& prevouts, bool allow_missing)
+{
+    if (prevouts.empty() || prevouts.size() != psbt.inputs.size() || tx.vin.size() != prevouts.size()) return false;
+    for (size_t i = 0; i < prevouts.size(); ++i) {
+        const auto& input = psbt.inputs[i];
+        if (!input.prev_out || input.GetOutPoint() != tx.vin[i].prevout || input.mweb_sig ||
+            (input.sighash_type && *input.sighash_type != SIGHASH_ALL)) return false;
+        if (!input.witness_utxo.IsNull() && input.witness_utxo != prevouts[i]) return false;
+        if (input.non_witness_utxo) {
+            CTxOut utxo;
+            if (!input.GetUTXO(utxo) || utxo != prevouts[i]) return false;
+        } else if (!allow_missing && input.witness_utxo.IsNull()) {
+            return false;
+        }
+        if (lip005::DecodeTreasury(prevouts[i].scriptPubKey) &&
+            (i != 0 || PSBTInputSigned(input) || !input.partial_sigs.empty() || !input.redeem_script.empty() ||
+             !input.witness_script.empty() || !input.m_tap_key_sig.empty() || !input.m_tap_script_sigs.empty())) return false;
+    }
+    return true;
+}
+
+TransactionError PrepareLIP005PSBT(PartiallySignedTransaction& psbt, interfaces::Chain* chain)
+{
+    if (psbt.ContainsMWEBComponents()) return TransactionError::INVALID_PSBT;
+    if (!chain) return TransactionError::MISSING_INPUTS;
+    const auto tx = psbt.GetUnsignedTx();
+    const auto prevouts = chain->checkLIP005Deposit(tx, /*require_witnesses=*/false);
+    if (prevouts.empty()) return TransactionError::MISSING_INPUTS;
+    if (!MatchDepositInputs(psbt, tx, prevouts, /*allow_missing=*/true)) return TransactionError::INVALID_PSBT;
+    for (size_t i = 0; i < prevouts.size(); ++i) psbt.inputs[i].witness_utxo = prevouts[i];
+    return TransactionError::OK;
+}
+
+util::Result<CMutableTransaction> ExtractLIP005Deposit(const PartiallySignedTransaction& psbt, interfaces::Chain* chain)
+{
+    if (!chain || psbt.ContainsMWEBComponents()) return util::Error{};
+    CMutableTransaction tx = psbt.GetUnsignedTx();
+    if (tx.vin.size() != psbt.inputs.size()) return util::Error{};
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        tx.vin[i].scriptSig = psbt.inputs[i].final_script_sig;
+        tx.vin[i].scriptWitness = psbt.inputs[i].final_script_witness;
+    }
+    const auto prevouts = chain->checkLIP005Deposit(tx, /*require_witnesses=*/true);
+    if (!MatchDepositInputs(psbt, tx, prevouts, /*allow_missing=*/false) || !VerifyLIP005Funding(tx, prevouts)) {
+        return util::Error{};
+    }
+    return tx;
+}
+
+util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx, interfaces::Chain* chain)
 {
     // Finalize input signatures -- in case we have partial signatures that add up to a complete
     //   signature, but have not combined them yet (e.g. because the combiner that created this
@@ -823,6 +886,10 @@ util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         complete &= SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, SIGHASH_ALL, nullptr, true);
     }
+
+    // Script-only finalization cannot authorize a blank treasury. Preserve the
+    // generic signed test and check the entire deposit on a fresh parent view.
+    if (HasLIP005TreasuryOutput(psbtx)) return ExtractLIP005Deposit(psbtx, chain);
 
     if (!complete || !psbtx.IsComplete() || !VerifyPSBTInputSignatures(psbtx, &txdata) || !VerifyPeginOutputs(psbtx, /*require_final=*/true)) {
         return util::Error{};

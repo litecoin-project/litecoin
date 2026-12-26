@@ -8,6 +8,7 @@
 #include <chain.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/lip005.h>
 #include <consensus/validation.h>
 #include <external_signer.h>
 #include <fs.h>
@@ -29,6 +30,7 @@
 #include <mw/wallet/sign.h>
 #include <script/descriptor.h>
 #include <script/script.h>
+#include <script/sign.h>
 #include <script/signingprovider.h>
 #include <txmempool.h>
 #include <util/bip32.h>
@@ -774,6 +776,7 @@ bool CWallet::IsSpent(const AnyOutputID& idx) const
         const auto mit = mapWallet.find(wtxid);
         if (mit != mapWallet.end()) {
             const CWalletTx& spend_tx = mit->second;
+            if (spend_tx.m_lip005_hold && !spend_tx.isConfirmed() && !spend_tx.InMempool()) continue;
             // Partial MWEB spends are tracked using synthetic wallet txids, so
             // rely on wallet tx state instead of chain depth arithmetic.
             if (!spend_tx.isConflicted() && !spend_tx.isAbandoned())
@@ -1351,6 +1354,21 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
         }
     }
 
+    if (UpdateLIP005Deposit(wtx)) fUpdated = true;
+    if (wtx.isConfirmed() && wtx.m_lip005_hold) {
+        wtx.m_lip005_hold = false;
+        fUpdated = true;
+    } else if (fInsertedNew && !wtx.isConfirmed()) {
+        // A child learned after the original conflict inherits the same hold.
+        for (const auto& input : wtx.GetInputs()) {
+            const auto* parent = FindPrevTx(input);
+            if (parent && parent->m_lip005_hold) {
+                wtx.m_lip005_hold = true;
+                break;
+            }
+        }
+    }
+
     //// debug print
     WalletLogPrintf("AddToWallet %s  %s%s\n", hash.ToString(), (fInsertedNew ? "new" : ""), (fUpdated ? "update" : ""));
 
@@ -1447,6 +1465,10 @@ bool CWallet::LoadToWallet(const CWalletTx& wtx_in)
     wtx.fFromMe = wtx_in.fFromMe;
     wtx.nOrderPos = wtx_in.nOrderPos;
     wtx.pegout_indices = wtx_in.pegout_indices;
+    wtx.m_lip005_deposit = wtx_in.m_lip005_deposit;
+    wtx.m_lip005_previous = wtx_in.m_lip005_previous;
+    wtx.m_lip005_hold = wtx_in.m_lip005_hold;
+    wtx.m_lip005_checked = wtx_in.m_lip005_checked;
 
     // If wallet doesn't have a chain (e.g when using litecoin-wallet tool),
     // don't bother to update txn.
@@ -1973,7 +1995,10 @@ bool CWallet::RebroadcastTransaction(const uint256& hashTx)
     // Can't mark abandoned if confirmed or in mempool
     auto it = mapWallet.find(hashTx);
     assert(it != mapWallet.end());
-    const CWalletTx& wtx = it->second;
+    CWalletTx& wtx = it->second;
+    uint256 checked_tip;
+    if (wtx.m_lip005_hold && wtx.m_lip005_deposit &&
+        chain().checkLIP005Deposit(CMutableTransaction{*wtx.tx}, /*require_witnesses=*/true, &checked_tip).empty()) return false;
 
     // Don't relay abandoned transactions
     if (wtx.isAbandoned()) return false;
@@ -1990,6 +2015,15 @@ bool CWallet::RebroadcastTransaction(const uint256& hashTx)
     const bool ret = chain().broadcastTransaction(wtx.tx, m_default_max_tx_fee, true, err_string);
     if (!ret) {
         WalletLogPrintf("RebroadcastTransaction(): Transaction cannot be broadcast immediately, %s\n", err_string);
+    } else if (wtx.m_lip005_hold) {
+        // Only this explicit user action or confirmation can lift a hold.
+        wtx.m_lip005_hold = false;
+        wtx.m_state = TxStateInMempool{};
+        if (wtx.m_lip005_deposit) wtx.m_lip005_checked = checked_tip;
+        UpdateLIP005Deposit(wtx);
+        MarkInputsDirty(wtx.tx, wtx.mweb_wtx_info);
+        if (!WalletBatch(GetDatabase()).WriteTx(wtx)) throw std::runtime_error("Cannot clear LIP005 wallet hold");
+        NotifyTransactionChanged(hashTx, CT_UPDATED);
     }
 
     return ret;
@@ -2080,6 +2114,7 @@ void CWallet::transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRe
     auto it = mapWallet.find(tx->GetHash());
     if (it != mapWallet.end()) {
         RefreshMempoolStatus(it->second, chain());
+        if (it->second.m_lip005_hold) MarkInputsDirty(it->second.tx, it->second.mweb_wtx_info);
     }
     // Handle transactions that were removed from the mempool because they
     // conflict with transactions in a newly connected block.
@@ -2112,6 +2147,96 @@ void CWallet::transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRe
     }
 }
 
+// A confirmed deposit can arrive directly in a block during rescan. Read its
+// spent output from undo once, then retain the amount beside the transaction
+// (which already stores the old outpoint). Never infer the old value from the
+// new treasury or an unrelated transaction with a similar script.
+bool CWallet::UpdateLIP005Deposit(CWalletTx& wtx)
+{
+    AssertLockHeld(cs_wallet);
+    const auto& tx = *wtx.tx;
+    if (!HaveChain() || tx.vin.empty() || (tx.vout.size() != 2 && tx.vout.size() != 3)) return false;
+    const auto id = lip005::DecodeTreasury(tx.vout[0].scriptPubKey);
+    if (!id) return false;
+    const auto message = lip005::DecodeScript(tx.vout[1].scriptPubKey);
+    const auto* deposit = message ? std::get_if<lip005::Deposit>(&*message) : nullptr;
+    if (!deposit || deposit->registration != *id || tx.vout[1].nValue != 0) return false;
+
+    const bool known = wtx.m_lip005_deposit;
+    const auto previous = wtx.m_lip005_previous;
+    const auto checked = wtx.m_lip005_checked;
+    std::optional<CTxOut> first;
+    if (const auto* conf = wtx.state<TxStateConfirmed>()) {
+        if (!Params().GetConsensus().IsLIP005Active(conf->confirmed_block_height)) return false;
+        first = chain().confirmedLIP005Input(conf->confirmed_block_hash, conf->position_in_block, tx);
+        wtx.m_lip005_deposit = true;
+        wtx.m_lip005_checked = conf->confirmed_block_hash;
+        m_pending_lip005.erase(wtx.GetHash());
+    } else {
+        // Do not reset a known deposit's history during rescan or mempool
+        // admission. Its treasury may have cycled back to empty while offline.
+        const auto inputs = chain().checkLIP005Deposit(CMutableTransaction{tx}, /*require_witnesses=*/true,
+                                                      known ? nullptr : &wtx.m_lip005_checked);
+        if (!inputs.empty()) {
+            first = inputs.front();
+            wtx.m_lip005_deposit = true;
+        }
+        if (wtx.m_lip005_deposit && !wtx.m_lip005_hold && IsFromMe(tx, std::nullopt)) {
+            m_pending_lip005.insert(wtx.GetHash());
+        }
+    }
+    if (first) wtx.m_lip005_previous = first->scriptPubKey == tx.vout[0].scriptPubKey ? first->nValue : 0;
+    return known != wtx.m_lip005_deposit || previous != wtx.m_lip005_previous || checked != wtx.m_lip005_checked;
+}
+
+void CWallet::CheckLIP005Holds()
+{
+    AssertLockHeld(cs_wallet);
+    if (!HaveChain() || m_pending_lip005.empty()) return;
+
+    // Reconcile after processing all confirmations. A competing first deposit
+    // may have no wallet inputs, so ordinary spend conflicts are insufficient.
+    std::set<uint256> todo;
+    const auto queue_children = [&](const CWalletTx& parent) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        for (const auto& output : parent.GetOutputIDs()) {
+            const auto range = mapTxSpends.equal_range(output);
+            for (auto spend = range.first; spend != range.second; ++spend) todo.insert(spend->second);
+        }
+    };
+    for (auto it = m_pending_lip005.begin(); it != m_pending_lip005.end();) {
+        auto* wtx = GetWalletTx(*it);
+        if (wtx && wtx->m_lip005_hold && !wtx->isConfirmed()) {
+            // Recover descendants if persistence was interrupted between rows.
+            queue_children(*wtx);
+        } else if (wtx && !wtx->isConfirmed() && !wtx->isAbandoned()) {
+            const auto& tx = *wtx->tx;
+            const auto id = lip005::DecodeTreasury(tx.vout.at(0).scriptPubKey);
+            if (id && wtx->m_lip005_previous &&
+                chain().isLIP005DepositCurrent(*id, *wtx->m_lip005_previous ? tx.vin.at(0).prevout : COutPoint{},
+                                               &wtx->m_lip005_checked)) {
+                ++it;
+                continue;
+            }
+            todo.insert(*it);
+        }
+        it = m_pending_lip005.erase(it);
+    }
+    if (todo.empty()) return;
+
+    WalletBatch batch{GetDatabase()};
+    while (!todo.empty()) {
+        auto* wtx = GetWalletTx(*todo.begin());
+        todo.erase(todo.begin());
+        if (!wtx || wtx->isConfirmed() || wtx->m_lip005_hold) continue;
+        wtx->m_lip005_hold = true;
+        wtx->MarkDirty();
+        MarkInputsDirty(wtx->tx, wtx->mweb_wtx_info);
+        if (!batch.WriteTx(*wtx)) throw std::runtime_error("Cannot persist LIP005 wallet hold");
+        NotifyTransactionChanged(wtx->GetHash(), CT_UPDATED);
+        queue_children(*wtx);
+    }
+}
+
 void CWallet::blockConnected(const interfaces::BlockInfo& block)
 {
     assert(block.data);
@@ -2128,6 +2253,7 @@ void CWallet::blockConnected(const interfaces::BlockInfo& block)
     if (!block.data->mweb_block.IsNull()) {
         SyncMWEBBlock(*block.data, block.hash, block.height, /*update_tx=*/true, /*rescanning_old_block=*/false, /*update_mempool_status=*/true);
     }
+    CheckLIP005Holds();
 }
 
 void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
@@ -2151,6 +2277,7 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
     if (!block.data->mweb_block.IsNull()) {
         DisconnectMWEBBlock(*block.data, block.hash);
     }
+    CheckLIP005Holds();
 }
 
 void CWallet::updatedBlockTip()
@@ -2674,6 +2801,9 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
             }
         }
     }
+    if (result.status == ScanResult::SUCCESS) {
+        WITH_LOCK(cs_wallet, CheckLIP005Holds());
+    }
     if (!max_height) {
         WalletLogPrintf("Scanning current mempool transactions.\n");
         WITH_LOCK(cs_wallet, chain().requestMempoolTransactions(*this));
@@ -2697,8 +2827,8 @@ bool CWallet::SubmitTxMemoryPoolAndRelay(CWalletTx& wtx, std::string& err_string
 
     // Can't relay if wallet is not broadcasting
     if (!GetBroadcastTransactions()) return false;
-    // Don't relay abandoned transactions
-    if (wtx.isAbandoned()) return false;
+    // Automatic resubmission cannot clear an explicit LIP005 hold.
+    if (wtx.isAbandoned() || wtx.m_lip005_hold) return false;
     // Don't try to submit coinbase transactions. These would fail anyway but would
     // cause log spam.
     if (wtx.IsCoinBase()) return false;
@@ -2785,6 +2915,7 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
     { // cs_wallet scope
         LOCK(cs_wallet);
 
+        CheckLIP005Holds();
         // First filter for the transactions we want to rebroadcast.
         // We use a set with WalletTxOrderComparator so that rebroadcasting occurs in insertion order
         std::set<CWalletTx*, WalletTxOrderComparator> to_submit;
@@ -2986,8 +3117,15 @@ bool CWallet::SignTransaction(CMutableTransaction& tx) const
 {
     AssertLockHeld(cs_wallet);
 
-    // Build coins map
+    // The existing treasury need not have any wallet history.
     std::map<AnyOutputID, AnyCoin> coins;
+    if (HasLIP005TreasuryOutput(tx)) {
+        if (!m_chain) return false;
+        for (const auto& input : tx.vin) coins[input.prevout];
+        m_chain->findCoins(coins);
+        std::map<int, bilingual_str> errors;
+        return SignTransaction(tx, coins, SIGHASH_ALL, errors);
+    }
     for (const AnyInput& tx_input : tx.GetInputs()) {
         AnyOutputID input_id = tx_input.GetID();
         if (input_id.IsMWEB()) {
@@ -3027,6 +3165,9 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
 {
     AssertLockHeld(cs_wallet);
 
+    const bool deposit = HasLIP005TreasuryOutput(tx);
+    if (deposit && !CheckLIP005RawDeposit(tx, m_chain, coins, sighash, input_errors, /*complete=*/false)) return false;
+
     // Finalize the MWEB portion first. This may rewrite peg-in scriptPubKeys
     // that the canonical signing code later commits to.
     const bool mweb_complete = SignMWEBTransaction(*this, tx, coins);
@@ -3042,6 +3183,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<AnyOutputI
         }
     }
 
+    if (deposit) return CheckLIP005RawDeposit(tx, m_chain, coins, sighash, input_errors, /*complete=*/true);
     return mweb_complete && script_complete;
 }
 
@@ -3057,8 +3199,20 @@ TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& comp
     }
     LOCK(cs_wallet);
 
+    const bool deposit = HasLIP005TreasuryOutput(psbtx);
+    if (deposit) {
+        complete = false;
+        if (sighash_type != SIGHASH_DEFAULT && sighash_type != SIGHASH_ALL) return TransactionError::SIGHASH_MISMATCH;
+        sighash_type = SIGHASH_ALL;
+        const auto status = PrepareLIP005PSBT(psbtx, m_chain);
+        if (status == TransactionError::MISSING_INPUTS) return TransactionError::OK;
+        if (status != TransactionError::OK) return status;
+    }
+
     PSBTFiller filler(*this, {sighash_type, sign, bip32derivs, finalize, trust_mweb_signer, confirm_mweb_reveal});
-    return filler.Fill(psbtx, complete, n_signed);
+    const auto status = filler.Fill(psbtx, complete, n_signed);
+    if (deposit) complete = status == TransactionError::OK && ExtractLIP005Deposit(psbtx, m_chain).has_value();
+    return status;
 }
 
 SigningResult CWallet::SignMessage(const std::string& message, const PKHash& pkhash, std::string& str_sig) const
@@ -4129,6 +4283,15 @@ bool CWallet::UpgradeWallet(int version, bilingual_str& error)
 
 void CWallet::postInitProcess()
 {
+    {
+        LOCK(cs_wallet);
+        for (const auto& [txid, wtx] : mapWallet) {
+            if (!wtx.isConfirmed() && (wtx.m_lip005_hold || (wtx.m_lip005_deposit && IsFromMe(*wtx.tx, std::nullopt)))) {
+                m_pending_lip005.insert(txid);
+            }
+        }
+        CheckLIP005Holds();
+    }
     // Add wallet transactions that aren't already in a block to mempool
     // Do this here as mempool requires genesis block to be loaded
     ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
