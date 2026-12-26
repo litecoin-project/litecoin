@@ -1,6 +1,10 @@
 # Litecoin Drivechain — architecture and research
 
-**Draft project documentation.** [LIP005 — Drivechain](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md) use provisional project identifiers. Sections 1–8 cover Bitcoin Drivechain. Sections 9–11 describe the Litecoin proposals and related research.
+[LIP005 — Drivechain](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md) are independent proposals from **ALLSAGETECH, LLC** for Litecoin sidechains. LIP005 describes how LTC enters escrow and how Litecoin miners authorize withdrawals. LIP007 describes how sidechain miners produce blocks and earn transaction fees.
+
+The company uses `LIP005` and `LIP007` to identify its proposals. These identifiers do not imply official numbering, endorsement or adoption by the Litecoin project. The [experimental implementation](implementation.md#regtest-activation) runs only on regtest.
+
+Sections 1–8 cover Bitcoin Drivechain. Sections 9–11 describe the company’s proposals and related research.
 
 For the Litecoin design, start with [the architecture](#9-litecoin-drivechain-and-sidechain-mining), [mining and rewards](#10-lip007--sidechain-proof-of-work), [consensus parameters](#proposed-consensus-parameters) or [the glossary](#glossary).
 
@@ -115,7 +119,7 @@ The central trade-off is greater functionality and scalability in exchange for w
 
 ## 9. Litecoin Drivechain and sidechain mining
 
-[LIP005 — Drivechain](lip-005.md) adapts BIP 300 to Litecoin. It proposes a two-way LTC peg with miner-authorized withdrawals. [LIP007 — Sidechain Proof-of-Work](lip-007.md) replaces BIP 301's Blind Merged Mining with independent sidechain mining and optional Litecoin auxiliary proof-of-work (AuxPoW).
+In its [LIP005 — Drivechain](lip-005.md) proposal, ALLSAGETECH, LLC adapts BIP 300 to Litecoin with a two-way LTC peg and miner-authorized withdrawals. The company’s [LIP007 — Sidechain Proof-of-Work](lip-007.md) proposal replaces BIP 301's Blind Merged Mining with independent sidechain mining and optional Litecoin auxiliary proof-of-work (AuxPoW).
 
 ### Architecture and status
 

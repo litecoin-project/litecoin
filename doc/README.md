@@ -61,6 +61,7 @@ The Bitcoin repo's [root README](/README.md) contains relevant information on th
 - [Unauthenticated REST Interface](REST-interface.md)
 - [Shared Libraries](shared-libraries.md)
 - [BIPS](bips.md)
+- [Independent Litecoin sidechain proposals from ALLSAGETECH, LLC (LIP005 and LIP007)](lips/README.md)
 - [Dnsseed Policy](dnsseed-policy.md)
 - [Benchmarking](benchmarking.md)
 - [Internal Design Docs](design/)

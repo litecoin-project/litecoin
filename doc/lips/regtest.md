@@ -1,6 +1,6 @@
 # Reference regtest sidechain
 
-This draft fixes one test profile of [LIP005](lip-005.md) and [LIP007](lip-007.md) so independent implementations can compare bytes, balances and fork decisions. It describes a fresh local network. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
+This profile covers [LIP005 — Drivechain](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md), two independent proposals from **ALLSAGETECH, LLC**. It fixes the parameters of a fresh local regtest network so implementations can compare bytes, balances and fork decisions. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
 
 ## Network and genesis
 
@@ -51,7 +51,7 @@ For a positive case start with an empty treasury. Pay 0.5 LTC from MWEB to an or
 
 ### Integration checks
 
-Run these scenarios separately from the fixed settlement and cancellation histories once node implementations are available.
+Use the [experimental regtest nodes](implementation.md#regtest-activation) for these scenarios. Run them separately from the fixed settlement and cancellation histories.
 
 1. For the [wallet check](implementation.md#treasury-decoding-and-wallet-history), split the 49.99998 LTC change from block 104 into a 12.00001 LTC funding output and 37.99996 LTC of change with a 0.00001 LTC fee. Confirm it before voting on withdrawals. During voting add 10 LTC to the 100 LTC treasury and return 2 LTC of change. Verify one send of 10 LTC and a fee of 1,000 litoshis. Disconnect and rebuild against the current outpoint. With this top-up mature, processing the original 10.01 LTC withdrawal leaves 99.99 LTC.
 2. Submit the signed request and cancellation using the [sidechain interfaces](implementation.md#requests-and-cancellations) on their respective branches. Compare queued, committed and projected state. Withhold a requested payout or alter a vote after template creation. Require the pool to stop distribution even if ordinary proposal validation succeeds.
@@ -128,7 +128,9 @@ python -B doc/lips/check_vectors.py
 python -B -m unittest discover -s doc/lips -p "test_*.py"
 ```
 
-The first command reconstructs [vectors.json](vectors.json) with the repository's test-only signature helpers and compares serialized bytes and IDs. The second runs the [wire and identity tests](test_wire.py), [voting tests](test_voting.py), [peg state tests](test_peg.py), [mining tests](test_mining.py), [signed account tests](test_accounts.py), [regtest timeline checks](test_regtest.py), [wallet tests](test_wallet.py), [pool and submission tests](test_jobs.py), [sidechain interface tests](test_sidechain.py) and [peer exchanges](test_sync.py). [Cirrus CI](../../.cirrus.yml) runs both commands. These tests model the proposed rules without running nodes. The [node acceptance tests](implementation.md#end-to-end-acceptance-tests) still require an implementation. Hex fields use wire order, including Litecoin transaction IDs. All keys, block references and funding outpoints are public test fixtures. Never fund them with real LTC.
+The first command reconstructs [vectors.json](vectors.json) with the repository's test-only signature helpers and compares serialized bytes and IDs. The second runs the [wire and identity tests](test_wire.py), [voting tests](test_voting.py), [peg state tests](test_peg.py), [mining tests](test_mining.py), [signed account tests](test_accounts.py), [regtest timeline checks](test_regtest.py), [wallet tests](test_wallet.py), [pool and submission tests](test_jobs.py), [sidechain interface tests](test_sidechain.py) and [peer exchanges](test_sync.py). [Cirrus CI](../../.cirrus.yml) runs both commands. These tests model the proposed rules without running nodes. The [node acceptance tests](implementation.md#end-to-end-acceptance-tests) use the experimental regtest implementation and run separately.
+
+Hex fields use wire order, including Litecoin transaction IDs. All keys, block references and funding outpoints are public test fixtures. Never fund them with real LTC.
 
 ### Settlement path
 

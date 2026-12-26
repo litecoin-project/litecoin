@@ -1,6 +1,8 @@
 # Integrating the peg with Litecoin Core
 
-**Experimental regtest implementation.** This plan describes the interfaces and acceptance criteria, including tests and storage optimizations still under development. [LIP005](lip-005.md) defines the Litecoin rules. [LIP007](lip-007.md) defines sidechain mining and rewards. Local policy, database layout and pool interfaces can change independently of those rules.
+This fork implements two independent proposals from **ALLSAGETECH, LLC** on regtest only. [LIP005 — Drivechain](lip-005.md) defines the proposed Litecoin escrow and withdrawal rules. [LIP007 — Sidechain Proof-of-Work](lip-007.md) defines sidechain mining and rewards.
+
+This plan describes the experimental interfaces and acceptance criteria, including tests and storage optimizations still under development. Local policy, database layout and pool interfaces can change independently of the proposed rules.
 
 ## Regtest activation
 
