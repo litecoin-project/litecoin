@@ -4,6 +4,7 @@
 
 #include <qt/psbtoperationsdialog.h>
 
+#include <consensus/lip005.h>
 #include <core_io.h>
 #include <fs.h>
 #include <interfaces/node.h>
@@ -128,7 +129,10 @@ void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
 {
     m_transaction_data = psbtx;
 
-    bool complete = FinalizePSBT(psbtx).has_value(); // Make sure all existing signatures are fully combined before checking for completeness.
+    m_ui->signTransactionButton->setEnabled(false);
+    m_ui->broadcastTransactionButton->setEnabled(false);
+    // Combine on a copy so review and export preserve the supplied PSBT.
+    bool complete = m_client_model->node().finalizePSBT(psbtx).has_value();
     if (m_wallet_model) {
         size_t n_could_sign;
         TransactionError err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, false /* sign */, true /* bip32derivs */, &n_could_sign, m_transaction_data, complete);
@@ -141,8 +145,6 @@ void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
         // A locked wallet can only resolve sweep spend keys after unlocking.
         const bool locked_sweep = m_transaction_data.HasMWEBDisclosure() && m_wallet_model->wallet().isLocked();
         m_ui->signTransactionButton->setEnabled(!complete && !m_wallet_model->wallet().privateKeysDisabled() && (n_could_sign > 0 || locked_sweep));
-    } else {
-        m_ui->signTransactionButton->setEnabled(false);
     }
 
     m_ui->broadcastTransactionButton->setEnabled(complete);
@@ -189,6 +191,8 @@ void PSBTOperationsDialog::signTransaction()
         return;
     }
 
+    m_ui->broadcastTransactionButton->setEnabled(complete);
+    if (complete) m_ui->signTransactionButton->setEnabled(false);
     updateTransactionDisplay();
 
     if (!complete && !ctx.isValid()) {
@@ -201,17 +205,18 @@ void PSBTOperationsDialog::signTransaction()
     } else {
         showStatus(tr("Signed transaction successfully. Transaction is ready to broadcast."),
             StatusLevel::INFO);
-        m_ui->broadcastTransactionButton->setEnabled(true);
     }
 }
 
 void PSBTOperationsDialog::broadcastTransaction()
 {
-    util::Result<CMutableTransaction> result = FinalizePSBT(m_transaction_data);
+    // A competing transaction can replace the treasury after review.
+    auto result = m_client_model->node().finalizePSBT(m_transaction_data);
     if (!result) {
-        // This is never expected to fail unless we were given a malformed PSBT
-        // (e.g. with an invalid signature.)
-        showStatus(tr("Unknown error processing transaction."), StatusLevel::ERR);
+        m_ui->broadcastTransactionButton->setEnabled(false);
+        showStatus(HasLIP005TreasuryOutput(m_transaction_data)
+                       ? tr("Cannot finalize this sidechain deposit against the current chain.")
+                       : tr("Unknown error processing transaction."), StatusLevel::ERR);
         return;
     }
 
@@ -282,7 +287,26 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
     CAmount totalAmount = 0;
     bool has_unconfirmed = false;
     const bool foreign_pegin_kernel = pegsInThroughForeignKernel(psbtx);
-    for (const PSBTRecipient& recipient : GetPSBTRecipients(psbtx, unconfirmedMWEBOutputs(psbtx), foreign_pegin_kernel)) {
+    auto recipients = GetPSBTRecipients(psbtx, unconfirmedMWEBOutputs(psbtx), foreign_pegin_kernel);
+    bool rollover{false};
+    // Only a successful wallet preparation or contextual finalization has
+    // matched the supplied prevouts and deposit template to the active chain.
+    if (HasLIP005TreasuryOutput(psbtx) && (m_ui->signTransactionButton->isEnabled() || m_ui->broadcastTransactionButton->isEnabled())) {
+        const auto tx = psbtx.GetUnsignedTx();
+        const auto message = lip005::DecodeScript(tx.vout.at(1).scriptPubKey);
+        const auto* deposit = message ? std::get_if<lip005::Deposit>(&*message) : nullptr;
+        CTxOut first;
+        if (deposit && psbtx.inputs.at(0).GetUTXO(first) && recipients.size() >= 2) {
+            rollover = first.scriptPubKey == tx.vout[0].scriptPubKey;
+            totalAmount = tx.vout[0].nValue - (rollover ? first.nValue : 0);
+            tx_description.append(tr(" * Deposits %1 to sidechain %2 for recipient %3")
+                .arg(BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, totalAmount))
+                .arg(QString::fromStdString(HexStr(deposit->registration)))
+                .arg(QString::fromStdString(HexStr(deposit->recipient))) + "<br>");
+            recipients.erase(recipients.begin(), recipients.begin() + 2);
+        }
+    }
+    for (const PSBTRecipient& recipient : recipients) {
         QString address = QString::fromStdString(EncodeDestination(recipient.destination));
         if (address.isEmpty()) address = tr("(unknown)");
         const QString amount = BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, recipient.amount);
@@ -336,7 +360,9 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
             .arg(alternativeUnits.join(" " + tr("or") + " ")));
     }
 
+    // A verified rollover has one deliberately unsigned treasury input.
     size_t num_unsigned = CountPSBTUnsignedInputs(psbtx);
+    if (rollover && num_unsigned > 0) --num_unsigned;
     if (num_unsigned > 0) {
         tx_description.append("<br><br>");
         tx_description.append(tr("Transaction has %1 unsigned inputs.").arg(QString::number(num_unsigned)));
@@ -405,6 +431,18 @@ size_t PSBTOperationsDialog::couldSignInputs(const PartiallySignedTransaction &p
 }
 
 void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransaction &psbtx) {
+    if (HasLIP005TreasuryOutput(psbtx)) {
+        // Generic analysis cannot distinguish a valid blank treasury input
+        // from a missing signature, or check a signed first deposit for staleness.
+        if (m_ui->broadcastTransactionButton->isEnabled()) {
+            showStatus(tr("Sidechain deposit is ready for broadcast."), StatusLevel::INFO);
+        } else if (m_ui->signTransactionButton->isEnabled()) {
+            showStatus(tr("Sidechain deposit requires funding signatures."), StatusLevel::INFO);
+        } else {
+            showStatus(tr("Sidechain deposit is incomplete or no longer matches the current chain."), StatusLevel::WARN);
+        }
+        return;
+    }
     PSBTAnalysis analysis = AnalyzePSBT(psbtx);
     if (!analysis.error.empty()) {
         // Say what is wrong with the PSBT; it has no next role to report.

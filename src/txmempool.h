@@ -394,6 +394,9 @@ struct TxMempoolInfo
 
     /** The fee delta. */
     int64_t nFeeDelta;
+
+    /** Classified at admission, so pre-deployment transactions retain ordinary relay policy. */
+    bool m_lip005_operation{false};
 };
 
 /** Reason why a transaction was removed from the mempool,

@@ -88,8 +88,10 @@ struct Session {
     Clock::time_point progress{Clock::now()};
     bool close{false};
 
-    Session(std::unique_ptr<Sock> sock, uint16_t port, const Service& service)
-        : socket{std::move(sock)}, outbound{port}, peer{service.network, service.registration}, send{peer.Hello()} {}
+    // Both sides may be withholding intermediate TIPs after a disconnect.
+    // Resume from validated history once the replacement hello matches.
+    Session(std::unique_ptr<Sock> sock, uint16_t port, const Service& service, std::optional<uint256> target)
+        : socket{std::move(sock)}, outbound{port}, peer{service.network, service.registration, target}, send{peer.Hello()} {}
 
     bool Transfer()
     {
@@ -144,6 +146,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
     std::list<Session> sessions;
     Clock::time_point retry{};
     bool available{false};
+    uint64_t activation_revision{0};
     bool waiting_for_tip{!endpoints.connect.empty()};
     std::optional<uint256> initial_target;
     while (!stop) {
@@ -154,7 +157,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             if (sock && available && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
                 std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return !s.outbound; }) < MAX_INBOUND &&
                 SetSocketNonBlocking(sock->Get())) {
-                sessions.emplace_back(std::move(sock), 0, service);
+                sessions.emplace_back(std::move(sock), 0, service, initial_target);
             }
         }
         if (available && Clock::now() >= retry) {
@@ -165,19 +168,22 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                 const CService address{Loopback(port)};
                 auto sock = CreateSockTCP(address);
                 if (sock && ConnectSocketDirectly(address, *sock, 100, /*manual_connection=*/false)) {
-                    sessions.emplace_back(std::move(sock), port, service);
+                    sessions.emplace_back(std::move(sock), port, service, initial_target);
                 }
             }
-        }
-        bool busy{false};
-        for (auto& session : sessions) {
-            session.close = !session.Transfer();
-            busy |= session.received != 0 || !session.send.empty();
         }
         try {
             LOCK(cs_main);
             const uint64_t now = GetTime();
             const auto snapshot = service.Refresh(manager, now);
+            if (activation_revision != service.ActivationRevision()) {
+                // An activation rollback ends the previous sessions, including any
+                // unfinished downloads. Ordinary reconnects keep their target.
+                activation_revision = service.ActivationRevision();
+                for (auto& session : sessions) session.close = true;
+                initial_target.reset();
+                waiting_for_tip = !endpoints.connect.empty();
+            }
             auto* chain = service.GetChain();
             // A temporarily ineligible branch can recover by downloading missing history.
             available = chain != nullptr;
@@ -221,6 +227,14 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             available = false;
         }
         if (!available) sessions.clear();
+        // Discard displaced sessions before sending any buffered data. Keep
+        // socket I/O outside cs_main and validate received frames next poll.
+        bool busy{false};
+        for (auto& session : sessions) {
+            if (session.close) continue;
+            session.close = !session.Transfer();
+            busy |= session.received != 0 || !session.send.empty();
+        }
         sessions.remove_if([](const Session& session) { return session.close; });
         stop.sleep_for(!available ? 1000ms : busy ? 5ms : 100ms);
     }
@@ -250,7 +264,7 @@ Transport::Transport(ChainstateManager& manager, Service& service, const Endpoin
     auto listener = endpoints.bind ? Listen(*endpoints.bind) : nullptr;
     if (!endpoints.connect.empty()) {
         LOCK(cs_main);
-        service.SetInitialSync(true);
+        service.RequireInitialTip();
     }
     m_worker = std::thread([this, &manager, &service, endpoints, listener = std::move(listener)] {
         util::TraceThread("lip007", [&] { Run(m_interrupt, manager, service, endpoints, listener.get()); });

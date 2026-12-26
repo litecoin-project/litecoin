@@ -1824,7 +1824,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info,
                                                                uint256{ParseHex(args.GetArg("-lip007registration", ""))});
             {
                 LOCK(cs_main);
-                node.sidechain->Refresh(chainman, GetTime());
+                node.sidechain->Refresh(chainman, GetTime(), /*initializing=*/true);
             }
             const auto endpoints = lip007::ParseEndpoints(args);
             if (!endpoints.Empty()) {

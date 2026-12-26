@@ -38,6 +38,7 @@
 #include <policy/settings.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <psbt.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
 #include <shutdown.h>
@@ -344,6 +345,10 @@ public:
             }
         }
         return false;
+    }
+    util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) override
+    {
+        return FinalizePSBT(psbt, m_context->chain.get());
     }
     TransactionError broadcastTransaction(CTransactionRef tx, CAmount max_tx_fee, std::string& err_string) override
     {

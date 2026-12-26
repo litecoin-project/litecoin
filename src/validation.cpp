@@ -3304,6 +3304,8 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     m_chain.SetTip(*pindexDelete->pprev);
+    // Reconnecting the same block must not restore the sidechain queue or mining jobs.
+    if (m_lip007_activation_height == pindexDelete->nHeight) m_lip007_activation_height.reset();
 
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to

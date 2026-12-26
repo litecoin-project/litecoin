@@ -38,8 +38,8 @@ std::vector<uint256> Locator(const Chain& chain, const Branch* anchor)
 
 } // namespace
 
-Peer::Peer(const uint256& network, const uint256& registration)
-    : m_network{network}, m_registration{registration}
+Peer::Peer(const uint256& network, const uint256& registration, std::optional<uint256> resume_target)
+    : m_network{network}, m_registration{registration}, m_latest{resume_target}
 {
 }
 

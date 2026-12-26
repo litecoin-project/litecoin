@@ -15,6 +15,7 @@
 
 #include <consensus/lip005_state.h>
 #include <consensus/lip007_accounts.h>
+#include <core_io.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <node/blockstorage.h>
@@ -31,6 +32,7 @@
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
+#include <wallet/txlist.h>
 
 #include <boost/test/unit_test.hpp>
 #include <univalue.h>
@@ -159,6 +161,36 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
     deposit.vout.emplace_back(2 * COIN, mine);
     auto* first = wallet.AddToWallet(MakeTransactionRef(deposit), std::nullopt, TxStateInactive{});
     BOOST_REQUIRE(first && first->m_lip005_previous == 0);
+    // Qt and listwallettransactions must agree with the wallet amount
+    // breakdown even when the treasury input belongs to no wallet.
+    const auto check_records = [&](const CWalletTx& tx, bool own_change, bool incomplete) {
+        const auto records = TxList(wallet).List(tx, ISMINE_ALL, std::nullopt, std::nullopt);
+        BOOST_REQUIRE_EQUAL(records.size(), incomplete || own_change ? 1U : 2U);
+        const auto& record = records.front();
+        const UniValue row = record.ToUniValue();
+        const CAmount debit = (own_change ? 10 : 12) * COIN + 1000;
+        if (incomplete) {
+            BOOST_CHECK(record.deposit == WalletTxRecord::Deposit::INCOMPLETE);
+            BOOST_CHECK(row["lip005_incomplete"].get_bool());
+            BOOST_CHECK(row["amount"].isNull() && row["fee"].isNull() && row["vout"].isNull());
+            BOOST_CHECK_EQUAL(row["net"].write(), ValueFromAmount(-debit).write());
+            return;
+        }
+        BOOST_CHECK(record.deposit == WalletTxRecord::Deposit::INCREASE);
+        BOOST_CHECK(record.type == WalletTxRecord::SendToOther);
+        BOOST_CHECK_EQUAL(row["vout"].getInt<int>(), 0);
+        BOOST_CHECK_EQUAL(row["amount"].write(), ValueFromAmount(-10 * COIN).write());
+        BOOST_CHECK_EQUAL(row["fee"].write(), ValueFromAmount(-1000).write());
+        BOOST_CHECK_EQUAL(row["net"].write(), ValueFromAmount(-10 * COIN - 1000).write());
+        if (!own_change) {
+            const UniValue change = records.back().ToUniValue();
+            BOOST_CHECK_EQUAL(change["vout"].getInt<int>(), 2);
+            BOOST_CHECK_EQUAL(change["amount"].write(), ValueFromAmount(-2 * COIN).write());
+            BOOST_CHECK(change["fee"].isNull());
+        }
+        BOOST_CHECK(TxList(wallet).List(tx, ISMINE_WATCH_ONLY, std::nullopt, std::nullopt).empty());
+    };
+    check_records(*first, true, false);
     BOOST_CHECK(wallet.IsSpent(COutPoint{funding.GetHash(), 0}));
     CMutableTransaction child;
     child.vin.emplace_back(first->GetHash(), 2);
@@ -262,7 +294,10 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
         BOOST_REQUIRE_EQUAL(sent.size(), own_change ? 1U : 2U);
         BOOST_CHECK_EQUAL(sent.front().amount, 10 * COIN);
         if (!own_change) BOOST_CHECK_EQUAL(sent.back().amount, 2 * COIN);
+        check_records(*top_up, own_change, false);
         saved.m_lip005_previous.reset();
+        saved.MarkDirty(); // This scratch object is reused for both change destinations.
+        check_records(saved, own_change, true);
         BOOST_CHECK(!GetLIP005DepositAmounts(wallet, saved, ISMINE_SPENDABLE));
         CachedTxGetAmounts(wallet, saved, received, sent, fee, ISMINE_SPENDABLE, false);
         BOOST_CHECK_EQUAL(fee, 0);
@@ -275,6 +310,7 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
     auto* shared = wallet.AddToWallet(MakeTransactionRef(deposit), std::nullopt, TxStateInactive{});
     BOOST_REQUIRE(shared && shared->m_lip005_deposit);
     BOOST_CHECK(!GetLIP005DepositAmounts(wallet, *shared, ISMINE_SPENDABLE));
+    check_records(*shared, false, true);
 
     // Explicit approval cannot override a stale treasury. After a full drain,
     // ordinary startup resubmission still cannot release the deposit or child.

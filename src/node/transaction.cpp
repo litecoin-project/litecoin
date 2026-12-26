@@ -54,7 +54,11 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
             if (view.HaveCoin(o.GetID())) return TransactionError::ALREADY_IN_CHAIN;
         }
 
-        if (auto mempool_tx = node.mempool->get(txid); mempool_tx) {
+        if (auto info = node.mempool->info(GenTxid::Txid(txid)); info.tx) {
+            if (relay && info.m_lip005_operation && !node.chainman->ActiveChainstate().LIP005Ready()) {
+                err_string = "lip005-view-unavailable";
+                return TransactionError::MEMPOOL_ERROR;
+            }
             // There's already a transaction in the mempool with this txid. Don't
             // try to submit this transaction to the mempool (since it'll be
             // rejected as a TX_CONFLICT), but do attempt to reannounce the mempool
@@ -62,7 +66,7 @@ TransactionError BroadcastTransaction(NodeContext& node, const CTransactionRef t
             //
             // The mempool transaction may have the same or different witness (and
             // wtxid) as this transaction. Use the mempool's wtxid for reannouncement.
-            wtxid = mempool_tx->GetWitnessHash();
+            wtxid = info.tx->GetWitnessHash();
         } else {
             // Transaction is not already in the mempool.
             if (max_tx_fee > 0) {

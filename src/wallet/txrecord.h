@@ -72,6 +72,10 @@ public:
         SendToSelf,
     };
 
+    // Only the increase carries the fee. An incomplete record has a known
+    // net wallet movement, but no attributable deposit amount or fee.
+    enum class Deposit { NONE, INCREASE, INCOMPLETE };
+    Deposit deposit{Deposit::NONE};
     Type type{Type::Other};
     std::string address{};
     CAmount debit{0};

@@ -169,6 +169,67 @@ public:
     }
 };
 
+/** Check the height-dependent invariants of a decoded snapshot before it
+ * becomes a source of state for RPC, relay, replay or the next flush. */
+static bool CheckLifecycle(const Snapshot& snapshot)
+{
+    if (snapshot.height < 0 || snapshot.activation <= 0) return false;
+    const uint64_t tip = snapshot.height;
+    const auto valid_origin = [&](const Origin& origin) {
+        return !origin.block.IsNull() && origin.height >= uint32_t(snapshot.activation) && origin.height <= tip &&
+               (origin.height != tip || origin.block == snapshot.block);
+    };
+    for (const auto& [id, reg] : snapshot.state.registrations) {
+        const auto& origin = reg.origin;
+        if (!valid_origin(origin) || id != RegistrationId(snapshot.network, reg.proposal.slot, origin.block, origin.index)) return false;
+        if (reg.status == Status::PROPOSED) {
+            // LoadProposal already requires an activation vote and no treasury.
+            const auto& opened = reg.vote->origin;
+            if (!reg.activation.IsNull() || opened.block != origin.block || opened.index != origin.index ||
+                opened.height != origin.height || !reg.pending.empty() || reg.authorized || !reg.closed.empty()) return false;
+        } else {
+            if (reg.activation.IsNull() || reg.activation_height != origin.height + LIFECYCLE_WINDOW ||
+                reg.activation_height > tip || (reg.activation_height == tip && reg.activation != snapshot.block)) return false;
+            // Retirement can only be proposed after the activation block.
+            if (reg.vote && reg.vote->origin.height <= reg.activation_height) return false;
+            if (reg.status == Status::RETIRING && tip <= reg.activation_height + LIFECYCLE_WINDOW) return false;
+        }
+        if (reg.vote) {
+            const auto& opened = reg.vote->origin;
+            if (!valid_origin(opened) || tip >= opened.height + LIFECYCLE_WINDOW ||
+                reg.vote->approvals > tip - opened.height) return false;
+        }
+
+        // A vote cannot count in the proposal block. There is at most one
+        // admission per registration and block, in strictly increasing order.
+        uint64_t previous = reg.activation_height;
+        const auto valid_bundle = [&](const BundleState& bundle) {
+            const uint64_t height = bundle.origin.height;
+            if (!valid_origin(bundle.origin) || height <= previous || bundle.payload->payout + bundle.payload->fee > reg.escrow) return false;
+            for (const auto& entry : bundle.payload->entries) {
+                const uint64_t reference = entry.terms.reference;
+                if (reference < reg.activation_height || reference >= height || height > reference + ADMISSION_WINDOW) return false;
+            }
+            const uint64_t deadline = height + VOTING_WINDOW;
+            if (bundle.approved_height) {
+                return bundle.approved_height >= height + APPROVAL_SCORE && bundle.approved_height <= deadline &&
+                       bundle.approved_height <= tip && tip < bundle.approved_height + PAYOUT_WINDOW;
+            }
+            return bundle.score <= tip - height && tip < deadline && bundle.score + (deadline - tip) >= APPROVAL_SCORE;
+        };
+        for (const auto& pending : reg.pending) {
+            if (!valid_bundle(pending)) return false;
+            previous = pending.origin.height;
+        }
+        if (reg.authorized && !valid_bundle(*reg.authorized)) return false;
+        for (const auto& [deadline, ids] : reg.closed) {
+            if (ids.empty() || deadline < tip || deadline >= tip + ADMISSION_WINDOW ||
+                deadline < reg.activation_height + ADMISSION_WINDOW) return false;
+        }
+    }
+    return true;
+}
+
 template<typename T>
 struct DiskRead {
     T& record;
@@ -180,6 +241,9 @@ struct DiskRead {
         PayloadStream input{stream, db, payloads};
         ::Unserialize(input, record);
         if (!stream.empty()) throw std::ios_base::failure("Trailing LIP005 data");
+        if constexpr (std::is_same_v<T, Snapshot>) {
+            if (!CheckLifecycle(record)) throw std::ios_base::failure("Inconsistent LIP005 snapshot lifecycle");
+        }
     }
 };
 

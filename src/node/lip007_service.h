@@ -18,13 +18,16 @@ namespace lip007 {
 class Service
 {
     class Store;
+    const fs::path m_base;
     std::unique_ptr<Store> m_store;
     std::map<uint32_t, PegBlock> m_history;
     uint64_t m_generation{0};
+    uint64_t m_activation_revision{0};
     size_t m_persisted{0};
     bool m_replay{true};
     bool m_storage_failed{false};
     bool m_syncing{true};
+    bool m_wait_for_peer{false};
     bool m_initial_sync{false};
     std::optional<Chain> m_chain;
     Mining m_mining;
@@ -37,10 +40,18 @@ public:
 
     Service(const fs::path& base, const uint256& network, const uint256& registration);
     ~Service();
-    LitecoinSnapshot Refresh(ChainstateManager& manager, uint64_t now) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    LitecoinSnapshot Refresh(ChainstateManager& manager, uint64_t now, bool initializing = false)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     void Commit(const LitecoinSnapshot& snapshot) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     Chain* GetChain() { return !m_syncing && m_chain ? &*m_chain : nullptr; }
     Mining& Miner() { return m_mining; }
+    // A worker must discard its old sessions even if an RPC already restored the instance.
+    uint64_t ActivationRevision() const EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return m_activation_revision; }
+    void RequireInitialTip() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+    {
+        m_wait_for_peer = true;
+        SetInitialSync(true);
+    }
     // Validation and peer downloads must continue during the initial catch-up.
     void SetInitialSync(bool value) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {

@@ -301,7 +301,20 @@ QString TransactionDesc::toHTML_Amounts(interfaces::Wallet& wallet, const interf
     //
     // Amount
     //
-    if (status.blocks_to_maturity > 0 && wtx.credit == 0) // Blocks to maturity covers coinbase and pegouts (HogEx)
+    if (wtx.lip005_increase) {
+        strHTML += "<b>" + tr("Sidechain deposit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(unit, -*wtx.lip005_increase) + "<br>";
+        for (const auto& output : wtx.outputs) {
+            if (!output.is_mine && output.output_id.ToOutPoint().n == 2) {
+                strHTML += "<b>" + tr("To") + ":</b> " + GUIUtil::HtmlEscape(output.address.Encode()) + "<br>";
+                strHTML += "<b>" + tr("Debit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(unit, -output.nValue) + "<br>";
+            }
+        }
+        strHTML += "<b>" + tr("Transaction fee") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(unit, -wtx.fee) + "<br>";
+    } else if (wtx.lip005_incomplete) {
+        strHTML += tr("Incomplete sidechain deposit. The deposit amount and fee cannot be attributed to this wallet.") + "<br>";
+        strHTML += "<b>" + tr("Debit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(unit, -wtx.debit) + "<br>";
+        if (wtx.credit) strHTML += "<b>" + tr("Credit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(unit, wtx.credit) + "<br>";
+    } else if (status.blocks_to_maturity > 0 && wtx.credit == 0) // Blocks to maturity covers coinbase and pegouts (HogEx)
     {
         //
         // Coinbase & Pegouts (HogEx)

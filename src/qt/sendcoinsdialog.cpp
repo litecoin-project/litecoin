@@ -478,7 +478,7 @@ bool SendCoinsDialog::signWithExternalSigner(PartiallySignedTransaction& psbtx, 
         return false;
     }
     // fillPSBT does not always properly finalize
-    util::Result<CMutableTransaction> finalize_result = FinalizePSBT(psbtx);
+    util::Result<CMutableTransaction> finalize_result = model->node().finalizePSBT(psbtx);
     complete = finalize_result.has_value();
     if (finalize_result.has_value()) {
         mtx = finalize_result.value();

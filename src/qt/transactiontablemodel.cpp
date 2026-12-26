@@ -362,6 +362,8 @@ QString TransactionTableModel::lookupAddress(const std::string &address, bool to
 
 QString TransactionTableModel::formatTxType(const wallet::WalletTxRecord *wtx) const
 {
+    if (wtx->deposit == wallet::WalletTxRecord::Deposit::INCREASE) return tr("Sidechain deposit");
+    if (wtx->deposit == wallet::WalletTxRecord::Deposit::INCOMPLETE) return tr("Sidechain deposit (incomplete)");
     switch(wtx->type)
     {
     case wallet::WalletTxRecord::RecvWithAddress:

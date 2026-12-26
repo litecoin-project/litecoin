@@ -356,6 +356,19 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
     CachedTxGetAmounts(wallet, wtx, listReceived, listSent, nFee, filter_ismine, include_change);
 
     bool involvesWatchonly = CachedTxIsFromMe(wallet, wtx, ISMINE_WATCH_ONLY);
+    // A funded deposit always has a send for output zero when attributable.
+    // Without owned change there is no receive row to carry the incomplete flag.
+    const bool incomplete = fLong && wtx.m_lip005_deposit && listSent.empty() && CachedTxIsFromMe(wallet, wtx, filter_ismine);
+    if (incomplete && listReceived.empty() && !filter_label) {
+        UniValue entry(UniValue::VOBJ);
+        if (involvesWatchonly) entry.pushKV("involvesWatchonly", true);
+        entry.pushKV("category", "send");
+        entry.pushKV("lip005_incomplete", true);
+        entry.pushKV("net", ValueFromAmount(-CachedTxGetDebit(wallet, wtx, filter_ismine)));
+        entry.pushKV("abandoned", wtx.isAbandoned());
+        WalletTxToJSON(wallet, wtx, entry);
+        ret.push_back(entry);
+    }
 
     // Sent
     if (!filter_label)
@@ -443,7 +456,7 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
             }
 
             if (fLong) {
-                if (wtx.m_lip005_deposit && CachedTxIsFromMe(wallet, wtx, filter_ismine) && !GetLIP005DepositAmounts(wallet, wtx, filter_ismine)) {
+                if (incomplete) {
                     entry.pushKV("lip005_incomplete", true);
                 }
                 WalletTxToJSON(wallet, wtx, entry);
@@ -512,8 +525,8 @@ RPCHelpMan listtransactions()
                                 "\"generate\"              Coinbase transactions received with more than 100 confirmations.\n"
                                 "\"immature\"              Coinbase transactions received with 100 or fewer confirmations.\n"
                                 "\"orphan\"                Orphaned coinbase transactions received."},
-                            {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and is positive\n"
-                                "for all other categories"},
+                            {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted for an unattributed LIP005 debit."},
+                            {RPCResult::Type::STR_AMOUNT, "net", /*optional=*/true, "Known wallet movement for an unattributed LIP005 debit in " + CURRENCY_UNIT + "."},
                             {RPCResult::Type::STR, "label", /*optional=*/true, "A comment for the address/transaction, if any"},
                             {RPCResult::Type::NUM, "vout", /*optional=*/true, "the vout value"},
                             {RPCResult::Type::STR_HEX, "mweb_out", /*optional=*/true, "the MWEB output ID"},
@@ -612,8 +625,7 @@ RPCHelpMan listwallettransactions()
                         {RPCResult::Type::OBJ, "", "", Cat(Cat<std::vector<RPCResult>>(
                         {
                             {RPCResult::Type::STR, "type", "The transaction type (Generated, SendToAddress, SendToOther, RecvWithAddress, RecvFromOther, SendToSelf, Other)."},
-                            {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and is positive\n"
-                                "for all other categories"},
+                            {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted for an unattributed LIP005 debit."},
                             {RPCResult::Type::STR_AMOUNT, "net", "The net amount in " + CURRENCY_UNIT + "."},
                             {RPCResult::Type::BOOL, "involvesWatchonly", /*optional=*/true, "Only returns true if imported addresses were involved in transaction."},
                             {RPCResult::Type::STR, "address", /*optional=*/true, "The litecoin address of the transaction."},
@@ -714,9 +726,9 @@ RPCHelpMan listsinceblock()
                                     "\"generate\"              Coinbase transactions received with more than 100 confirmations.\n"
                                     "\"immature\"              Coinbase transactions received with 100 or fewer confirmations.\n"
                                     "\"orphan\"                Orphaned coinbase transactions received."},
-                                {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and is positive\n"
-                                    "for all other categories"},
-                                {RPCResult::Type::NUM, "vout", "the vout value"},
+                                {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted for an unattributed LIP005 debit."},
+                                {RPCResult::Type::STR_AMOUNT, "net", /*optional=*/true, "Known wallet movement for an unattributed LIP005 debit in " + CURRENCY_UNIT + "."},
+                                {RPCResult::Type::NUM, "vout", /*optional=*/true, "the vout value"},
                                 {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The amount of the fee in " + CURRENCY_UNIT + ". This is negative and only available for the\n"
                                      "'send' category of transactions."},
                             },

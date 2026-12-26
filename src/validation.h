@@ -541,6 +541,8 @@ public:
     CChain m_chain;
     //! Changes on every tip transition, including a round trip to the same tip.
     uint64_t m_lip005_generation GUARDED_BY(::cs_main){0};
+    //! Watch the single configured LIP007 instance even when no worker or RPC is refreshing it.
+    std::optional<int> m_lip007_activation_height GUARDED_BY(::cs_main);
 
     /** A configured peg can only be consumed at the fully validated active UTXO tip. */
     [[nodiscard]] LIP005Readiness GetLIP005Readiness() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);

@@ -74,6 +74,24 @@ CTxIn MineBlock(const NodeContext& node, const CScript& coinbase_scriptPubKey)
     return CTxIn{block->vtx[0]->GetHash(), 0};
 }
 
+void MineToHeight(const NodeContext& node, const CScript& script, int height)
+{
+    const int start = WITH_LOCK(cs_main, return node.chainman->ActiveChain().Height());
+    assert(start < height);
+    {
+        // Avoid a quadratic scan while constructing a long fixture. MineBlock
+        // still performs ordinary validation for every block.
+        struct RestoreIndexCheck {
+            const bool enabled{fCheckBlockIndex};
+            ~RestoreIndexCheck() { fCheckBlockIndex = enabled; }
+        } restore;
+        fCheckBlockIndex = false;
+        for (int h = start + 1; h < height; ++h) MineBlock(node, script);
+    }
+    MineBlock(node, script);
+    assert(WITH_LOCK(cs_main, return node.chainman->ActiveChain().Height()) == height);
+}
+
 std::shared_ptr<CBlock> PrepareBlock(const NodeContext& node, const CScript& coinbase_scriptPubKey)
 {
     auto block = std::make_shared<CBlock>(

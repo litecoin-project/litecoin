@@ -144,7 +144,11 @@ UniValue WalletTxRecord::ToUniValue() const
     UniValue entry(UniValue::VOBJ);
 
     entry.pushKV("type", GetType());
-    entry.pushKV("amount", ValueFromAmount(GetAmount()));
+    if (deposit == Deposit::INCOMPLETE) {
+        entry.pushKV("lip005_incomplete", true);
+    } else {
+        entry.pushKV("amount", ValueFromAmount(GetAmount()));
+    }
     entry.pushKV("net", ValueFromAmount(GetNet()));
 
     CTxDestination destination = DecodeDestination(this->address);
@@ -174,7 +178,10 @@ UniValue WalletTxRecord::ToUniValue() const
         }
     }
 
-    if (this->debit > 0) {
+    if (deposit == Deposit::INCREASE) {
+        entry.pushKV("fee", ValueFromAmount(fee));
+        entry.pushKV("abandoned", m_wtx->isAbandoned());
+    } else if (deposit == Deposit::NONE && this->debit > 0) {
         entry.pushKV("fee", ValueFromAmount(-this->fee));
         entry.pushKV("abandoned", m_wtx->isAbandoned());
     }

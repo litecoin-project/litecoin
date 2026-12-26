@@ -12,6 +12,7 @@ from pathlib import Path
 
 from test_framework.blocktools import (add_witness_commitment, create_block, create_coinbase,
                                        get_legacy_sigopcount_tx, get_witness_script)
+from test_framework.lip007_reconnect import exercise_reconnect
 from test_framework.messages import CBlockHeader, COIN, CTxOut, MWEBBlock, from_hex, hash256
 from test_framework.script import CScript, OP_RETURN, OP_TRUE
 from test_framework.util import assert_equal, assert_raises, assert_raises_rpc_error, p2p_port
@@ -106,7 +107,7 @@ def check_pool_block(template, block, commitment, script_sig, body_size):
     return size
 
 
-def aux_proof(node, job, *, payout=None):
+def aux_proof(node, job, *, payout=None, include_parent=False):
     """Roll an extranonce and submit the exact final LIP005 + LIP007 proposal."""
     child = hash256(b"LIP7/id" + bytes.fromhex(job["header"]))
     assert_equal(job["child"], child.hex())
@@ -202,7 +203,10 @@ def aux_proof(node, job, *, payout=None):
     assert_raises(ValueError, check_aux_size, 3_933_129, 65_536, 32)
     assert_raises(ValueError, check_aux_size, body_size, 1, 33)
 
-    parent = solve(CBlockHeader.serialize(block), 4, job["target"])
+    target = int.from_bytes(bytes.fromhex(job["target"]), "little")
+    if include_parent:
+        target = min(target, int(template["target"], 16))
+    parent = solve(CBlockHeader.serialize(block), 4, target.to_bytes(32, "little").hex())
     block.nNonce = int.from_bytes(parent[-4:], "little")
     assert_equal(CBlockHeader.serialize(block), parent)
     assert_equal(parent[4:36], bytes.fromhex(job["reference"]["hash"])[::-1])
@@ -222,7 +226,7 @@ def aux_proof(node, job, *, payout=None):
         "mode": "proposal", "data": block.serialize().hex(), "lip005": template["lip005"],
     }), None)
     assert_equal(node.getbestblockhash(), instructions["tip"])
-    return proof
+    return (proof, block.serialize().hex()) if include_parent else proof
 
 
 def check_handshake(port, scope):
@@ -471,6 +475,72 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
     if owner_key is not None:
         restart(0)
         exercise_votes(framework, scope, final_tips, owner_program, owner_key)
+        if not (framework.options.full_payout or framework.options.wallet_drain):
+            exercise_combined_submission(framework, scope, activation, owner_program, owner_key)
+            exercise_reconnect(framework, scope)
+
+
+def exercise_combined_submission(framework, scope, activation, owner, key):
+    """Submit identical saved bytes in opposite orders to two isolated nodes."""
+    first, second = framework.nodes[:2]
+    tips = first.getlip007info(scope)["tips"]
+    now = first.getblockheader(tips["litecoin"])["time"] + 1
+    for node in (first, second):
+        node.setmocktime(now)
+        assert_equal(node.getlip007info(scope)["tips"], tips)
+
+    def account(program):
+        return first.getlip007account(scope, tips, program)
+
+    before = account(owner)
+    sequence = before["nextsequence"]
+    amount, fee = 7000, 1234
+    action = struct.pack("<B32sQ", 0, bytes.fromhex(framework.recipient), amount)
+    transfer = sign_transaction(key, bytes.fromhex(scope["registration"]), sequence, fee, action).hex()
+    reward = framework.reward
+    previous_reward = account(reward)["immature"]
+    previous_balance = account(framework.recipient)["spendable"]
+
+    framework.log.info("Disconnect and restore activation between two sidechain calls")
+    queued = first.submitlip007transaction(scope, tips, transfer)
+    assert_equal(queued["status"], "queued")
+    assert_equal(account(owner)["queued"]["txid"], queued["txid"])
+    old = first.getlip007job(scope, tips, 1, reward)
+    first.invalidateblock(activation)
+    assert_equal(first.getblockcount(), first.getblockheader(activation)["height"] - 1)
+    first.reconsiderblock(tips["litecoin"])
+    assert_equal(first.getbestblockhash(), tips["litecoin"])
+    assert_equal(account(owner)["queued"], None)
+    assert_equal(first.submitlip007work(scope, old["jobid"], "00")["status"], "stale")
+
+    framework.log.info("Submit the Litecoin parent first and recover a stale child handle")
+    assert_equal(first.submitlip007transaction(scope, tips, transfer)["status"], "queued")
+    job = first.getlip007job(scope, tips, 1, reward)
+    assert_equal(job["fees"], fee)
+    proof, parent = aux_proof(first, job, include_parent=True)
+    child = job["header"] + job["body"] + proof.hex()
+    assert_equal(first.submitblock(parent), None)
+    assert_equal(first.submitlip007work(scope, job["jobid"], proof.hex())["status"], "stale")
+    assert_equal(first.submitlip007block(scope, child)["status"], "accepted")
+
+    framework.log.info("Submit the child first, discard its reply and retry after the parent")
+    assert_equal(second.submitlip007transaction(scope, tips, transfer)["status"], "queued")
+    other = second.getlip007job(scope, tips, 1, reward)
+    assert_equal(other["child"], job["child"])
+    second.submitlip007work(scope, other["jobid"], proof.hex())  # Simulate a lost reply.
+    assert_equal(second.submitblock(parent), None)
+    assert_equal(second.submitlip007work(scope, other["jobid"], proof.hex())["status"], "duplicate")
+
+    final = {"litecoin": first.getbestblockhash(), "sidechain": job["child"]}
+    for node in (first, second):
+        assert_equal(node.submitlip007block(scope, child)["status"], "duplicate")
+        assert_equal(node.getlip007info(scope)["tips"], final)
+        after = node.getlip007account(scope, final, owner)
+        assert_equal(after["queued"], None)
+        assert_equal(after["nextsequence"], sequence + 1)
+        assert_equal(after["spendable"], before["spendable"] - amount - fee)
+        assert_equal(node.getlip007account(scope, final, framework.recipient)["spendable"], previous_balance + amount)
+        assert_equal(node.getlip007account(scope, final, reward)["immature"], previous_reward + fee)
 
 
 def exercise_votes(framework, scope, tips, owner, key):

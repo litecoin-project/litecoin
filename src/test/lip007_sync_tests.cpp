@@ -165,6 +165,32 @@ BOOST_AUTO_TEST_CASE(headers_do_not_credit_work_and_bad_proofs_are_retriable)
     BOOST_CHECK_EQUAL(chain.Selected()->accounts.immature.size(), 1U);
 }
 
+BOOST_AUTO_TEST_CASE(reconnect_resumes_without_announcing_intermediate_tips)
+{
+    RequestAux();
+    const auto target = local.RemoteTip();
+    BOOST_REQUIRE(target);
+    local = Peer{network, registration, target};
+    local.SetPublishing(false);
+    const auto hello = peer.Hello();
+    BOOST_REQUIRE(local.Receive(Span<const unsigned char>{hello}.first(133), chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput().empty());
+    BOOST_REQUIRE(local.Receive(Span<const unsigned char>{hello}.subspan(133), chain, local_mining, tip, NOW));
+    Bytes locator;
+    CVectorWriter{SER_NETWORK, 0, locator, 0, *target, uint8_t{1}, chain.Genesis()};
+    BOOST_CHECK(local.TakeOutput() == Frame(2, locator));
+    BOOST_CHECK(!local.RemoteTip());
+
+    BOOST_REQUIRE(local.Receive(Headers(chain.Genesis(), auxiliary.header), chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput() == Frame(4, *target));
+    BOOST_REQUIRE(local.Receive(Frame(5, aux), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(chain.Lookup(*target));
+    BOOST_CHECK(local.Complete() && local.TakeOutput().empty());
+    local.SetPublishing(true);
+    BOOST_REQUIRE(local.Poll(chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput() == Frame(1, *target));
+}
+
 BOOST_AUTO_TEST_CASE(retry_deferred_download_after_eviction_or_failed_replay)
 {
     const auto early = At(CREDIT - 1);

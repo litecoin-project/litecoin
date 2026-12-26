@@ -20,6 +20,7 @@
 #include <mw/node/CoinsView.h>
 #include <node/blockstorage.h>
 #include <node/miner.h>
+#include <node/transaction.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <script/standard.h>
@@ -427,30 +428,32 @@ public:
 
     LIP005ChainstateSetup() : MWEBChainstateTestingSetup(true)
     {
-        // Start with a funded registration. All subsequent votes, spends and
-        // undo records are created by mining blocks through the normal node.
+        // Leave room for a full activation interval in the persisted test view.
+        const uint256 proposal = m_anchor.index->GetBlockHash();
+        MineToHeight(m_node, P2WSH_OP_TRUE, lip005::LIFECYCLE_WINDOW);
+        m_anchor = Mine();
         LOCK(cs_main);
         auto& coins = State().CoinsTip();
         const uint256 network = m_node.chainman->GetConsensus().hashGenesisBlock;
         const uint256 anchor = m_anchor.index->GetBlockHash();
-        registration = lip005::RegistrationId(network, 7, anchor, 1);
+        registration = lip005::RegistrationId(network, 7, proposal, 1);
         lip005::State peg;
         auto& reg = peg.registrations[registration];
         reg.proposal = {7, "Recovery", uint256{2}, uint256{3}, 1, false};
-        reg.origin = {anchor, 1, 1};
+        reg.origin = {proposal, 1, 1};
         reg.status = lip005::Status::ACTIVE;
         reg.activation = anchor;
-        reg.activation_height = 1;
+        reg.activation_height = m_anchor.index->nHeight;
         reg.escrow = 100 * COIN;
         reg.outpoint = treasury;
         coins.AddCoin(treasury, Coin{CTxOut{reg.escrow, lip005::TreasuryScript(registration)}, 1, false}, false);
         coins.AddCoin(funding, Coin{CTxOut{10 * COIN + CANONICAL_FEE, P2WSH_OP_TRUE}, 1, false}, false);
-        coins.SetLIP005State(std::move(peg), network, 1, 1, anchor, network);
+        coins.SetLIP005State(std::move(peg), network, 1, m_anchor.index->nHeight, anchor, m_anchor.index->pprev->GetBlockHash());
     }
 
     lip005::Bundle Proposal() const
     {
-        const lip005::Terms terms{uint256{4}, 0, 1, P2WSH_OP_TRUE, COIN, CANONICAL_FEE};
+        const lip005::Terms terms{uint256{4}, 0, uint32_t(m_anchor.index->nHeight), P2WSH_OP_TRUE, COIN, CANONICAL_FEE};
         return {registration, {{lip005::RequestId(registration, terms), terms}}, terms.net, terms.share};
     }
 
@@ -1307,7 +1310,8 @@ BOOST_FIXTURE_TEST_CASE(lip005_mempool_disjoint_first_deposits, LIP005Chainstate
         BOOST_REQUIRE(coins.SpendCoin(treasury));
         coins.AddCoin(other, Coin{CTxOut{10 * COIN + CANONICAL_FEE, P2WSH_OP_TRUE}, 1, false}, false);
         const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
-        coins.SetLIP005State(std::move(peg), network, 1, 1, m_anchor.index->GetBlockHash(), network);
+        coins.SetLIP005State(std::move(peg), network, 1, m_anchor.index->nHeight, m_anchor.index->GetBlockHash(),
+                            m_anchor.index->pprev->GetBlockHash());
     }
     const auto first = FirstDeposit(registration, funding);
     const auto winner = FirstDeposit(registration, other);
@@ -1396,6 +1400,10 @@ BOOST_FIXTURE_TEST_CASE(lip005_runtime_snapshot_read_failure, LIP005ChainstateSe
     rejects([](auto& tip) { ++tip.height; });
     rejects([](auto& tip) { tip.block.SetNull(); });
     rejects([&](auto& tip) { --tip.state.registrations.at(registration).escrow; });
+    rejects([&](auto& tip) { tip.state.registrations.at(registration).activation.SetNull(); });
+    rejects([&](auto& tip) { --tip.state.registrations.at(registration).activation_height; });
+    rejects([&](auto& tip) { ++tip.state.registrations.at(registration).origin.index; });
+    rejects([&](auto& tip) { tip.state.registrations.at(registration).status = lip005::Status::RETIRING; });
     BOOST_REQUIRE(db->Write(key, uint8_t{1}, true));
     BOOST_CHECK(!chainstate.LIP005Ready());
     BOOST_CHECK_THROW(coins.GetLIP005State(), std::runtime_error);
@@ -1405,6 +1413,30 @@ BOOST_FIXTURE_TEST_CASE(lip005_runtime_snapshot_read_failure, LIP005ChainstateSe
     BOOST_REQUIRE(chainstate.LoadChainTip());
     accepts();
     BOOST_REQUIRE(PrepareBlock(m_node, P2WSH_OP_TRUE));
+
+    // Readiness can change after admission. Keep the operation in the pool,
+    // but withhold a fresh announcement until all views match again.
+    std::string error;
+    const auto broadcast = [&](const CTransactionRef& candidate, bool relay = true) {
+        return node::BroadcastTransaction(m_node, candidate, error, /*max_tx_fee=*/0, relay, /*wait_callback=*/false);
+    };
+    BOOST_REQUIRE(broadcast(tx) == TransactionError::OK);
+    BOOST_CHECK(m_node.mempool->info(GenTxid::Wtxid(tx->GetWitnessHash())).m_lip005_operation);
+    const COutPoint ordinary_input{uint256{44}, 0};
+    coins.AddCoin(ordinary_input, Coin{CTxOut{COIN + CANONICAL_FEE, P2WSH_OP_TRUE}, 1, false}, false);
+    CMutableTransaction spend;
+    spend.vin.emplace_back(ordinary_input);
+    spend.vin.front().scriptWitness.stack = {WITNESS_STACK_ELEM_OP_TRUE};
+    spend.vout.emplace_back(COIN, P2WSH_OP_TRUE);
+    const auto ordinary = MakeTransactionRef(std::move(spend));
+    BOOST_REQUIRE(broadcast(ordinary) == TransactionError::OK);
+    mweb->SetBestHeader(nullptr);
+    BOOST_CHECK(broadcast(tx) == TransactionError::MEMPOOL_ERROR);
+    BOOST_CHECK_EQUAL(error, "lip005-view-unavailable");
+    BOOST_CHECK(broadcast(tx, false) == TransactionError::OK);
+    BOOST_CHECK(broadcast(ordinary) == TransactionError::OK);
+    mweb->SetBestHeader(header);
+    BOOST_CHECK(broadcast(tx) == TransactionError::OK);
 }
 
 // A clean restart needs the matching schema, network, activation and processed

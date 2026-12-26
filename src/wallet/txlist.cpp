@@ -83,6 +83,38 @@ void TxList::List(std::vector<WalletTxRecord>& tx_records, const CWalletTx& wtx,
         }
     }
 
+    if (wtx.m_lip005_deposit && nDebit > 0) {
+        // The carried treasury is neither a wallet input nor a payment. Use
+        // the same increase, change ownership and fee as listtransactions.
+        std::list<COutputEntry> received, sent;
+        CAmount fee;
+        CachedTxGetAmounts(m_wallet, wtx, received, sent, fee, filter_ismine, /*include_change=*/false);
+        const bool watch = CachedTxIsFromMe(m_wallet, wtx, ISMINE_WATCH_ONLY);
+        if (sent.empty()) {
+            WalletTxRecord record(&m_wallet, &wtx);
+            record.deposit = WalletTxRecord::Deposit::INCOMPLETE;
+            record.debit = nNet;
+            record.involvesWatchAddress = watch;
+            tx_records.push_back(std::move(record));
+        }
+        for (const auto& payment : sent) {
+            const auto& outpoint = payment.component_id.ToOutPoint();
+            WalletTxRecord record(&m_wallet, &wtx, outpoint);
+            record.debit = -payment.amount;
+            record.involvesWatchAddress = watch;
+            if (outpoint.n == 0) {
+                record.type = WalletTxRecord::SendToOther;
+                record.deposit = WalletTxRecord::Deposit::INCREASE;
+                record.fee = -fee;
+            } else {
+                record.type = WalletTxRecord::SendToAddress;
+                record.address = EncodeDestination(payment.destination);
+            }
+            tx_records.push_back(std::move(record));
+        }
+        return;
+    }
+
     // An ID-only MWEB spend has no recipient or fee information. Report the
     // known wallet debit without classifying the empty output set as a
     // payment to self.

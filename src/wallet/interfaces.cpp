@@ -112,7 +112,14 @@ WalletTx MakeWalletTx(CWallet& wallet, const CWalletTx& wtx)
     result.credit = CachedTxGetCredit(wallet, wtx, ISMINE_ALL);
     result.debit = CachedTxGetDebit(wallet, wtx, ISMINE_ALL);
     result.change = CachedTxGetChange(wallet, wtx);
-    result.fee = CachedTxGetFee(wallet, wtx, ISMINE_ALL);
+    if (wtx.m_lip005_deposit && result.debit > 0) {
+        const auto amounts = GetLIP005DepositAmounts(wallet, wtx, ISMINE_ALL);
+        result.lip005_incomplete = !amounts;
+        if (amounts) result.lip005_increase = amounts->increase;
+        result.fee = amounts ? amounts->fee : 0;
+    } else {
+        result.fee = CachedTxGetFee(wallet, wtx, ISMINE_ALL);
+    }
     result.time = wtx.GetTxTime();
     result.value_map = wtx.mapValue;
     result.is_coinbase = wtx.IsCoinBase();

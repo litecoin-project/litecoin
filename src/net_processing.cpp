@@ -1664,10 +1664,11 @@ void PeerManagerImpl::ReattemptInitialBroadcast(CScheduler& scheduler)
     std::set<uint256> unbroadcast_txids = m_mempool.GetUnbroadcastTxs();
 
     for (const auto& txid : unbroadcast_txids) {
-        CTransactionRef tx = m_mempool.get(txid);
+        const auto info = m_mempool.info(GenTxid::Txid(txid));
 
-        if (tx != nullptr) {
-            RelayTransaction(txid, tx->GetWitnessHash());
+        if (info.tx) {
+            if (info.m_lip005_operation && !WITH_LOCK(cs_main, return m_chainman.ActiveChainstate().LIP005Ready())) continue;
+            RelayTransaction(txid, info.tx->GetWitnessHash());
         } else {
             LogPrintf("ReattemptInitialBroadcast: Removing transaction %s\n", txid.GetHex());
             m_mempool.RemoveUnbroadcastTx(txid, true);
@@ -2729,6 +2730,8 @@ CTransactionRef PeerManagerImpl::FindTxForGetData(const Peer& peer, GenTxid gtxi
         return {};
     }
     if (txinfo.tx) {
+        // Check again even if this transaction was announced before recovery began.
+        if (txinfo.m_lip005_operation && !WITH_LOCK(cs_main, return m_chainman.ActiveChainstate().LIP005Ready())) return {};
         // If a TX could have been INVed in reply to a MEMPOOL request,
         // or is older than UNCONDITIONAL_RELAY_DELAY, permit the request
         // unconditionally.
@@ -6341,6 +6344,15 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     if (!tx_relay->m_relay_txs) tx_relay->m_tx_inventory_to_send.clear();
                 }
 
+                // cs_main holds the view stable for this send pass. Check it only
+                // if we actually have a treasury operation to announce.
+                std::optional<bool> peg_ready;
+                const auto can_announce = [&](const TxMempoolInfo& info) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+                    if (!info.m_lip005_operation) return true;
+                    if (!peg_ready) peg_ready = m_chainman.ActiveChainstate().LIP005Ready();
+                    return *peg_ready;
+                };
+
                 // Respond to BIP35 mempool requests
                 if (fSendTrickle && tx_relay->m_send_mempool) {
                     auto vtxinfo = m_mempool.infoAll();
@@ -6350,6 +6362,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     LOCK(tx_relay->m_bloom_filter_mutex);
 
                     for (const auto& txinfo : vtxinfo) {
+                        if (!can_announce(txinfo)) continue;
                         const uint256& hash = peer->m_wtxid_relay ? txinfo.tx->GetWitnessHash() : txinfo.tx->GetHash();
                         CInv inv(peer->m_wtxid_relay ? MSG_WTX : MSG_TX, LegacyMWEBTxid(*peer, *txinfo.tx).value_or(hash));
                         tx_relay->m_tx_inventory_to_send.erase(hash);
@@ -6397,14 +6410,15 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                         vInvTx.pop_back();
                         uint256 hash = *it;
                         CInv inv(peer->m_wtxid_relay ? MSG_WTX : MSG_TX, hash);
-                        // Remove it from the to-be-sent set
-                        tx_relay->m_tx_inventory_to_send.erase(it);
-                        // Check if not in the filter already
                         if (tx_relay->m_tx_inventory_known_filter.contains(hash)) {
+                            tx_relay->m_tx_inventory_to_send.erase(it);
                             continue;
                         }
-                        // Not in the mempool anymore? don't bother sending it.
                         auto txinfo = m_mempool.info(ToGenTxid(inv));
+                        // Keep deferred inventory queued until the peg is ready.
+                        if (!can_announce(txinfo)) continue;
+                        tx_relay->m_tx_inventory_to_send.erase(it);
+                        // Not in the mempool anymore? don't bother sending it.
                         if (!txinfo.tx) {
                             continue;
                         }

@@ -11,6 +11,7 @@
 #include <rpc/protocol.h>
 #include <rpc/server.h>
 #include <sync.h>
+#include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
 #include <txmempool.h>
@@ -171,14 +172,91 @@ BOOST_AUTO_TEST_CASE(deposit_and_top_up)
     BOOST_CHECK_EXCEPTION(Deposit({first}, 990, 10), UniValue, FundingError);
 }
 
+BOOST_AUTO_TEST_CASE(persisted_lifecycle_boundaries)
+{
+    CCoinsViewDB db{"lip005", /*nCacheSize=*/1 << 20, /*fMemory=*/true, /*fWipe=*/false};
+    const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
+    lip005::Snapshot view{1, network, 1, 1, reg.origin.block, {}};
+    auto& slot = view.state.registrations[id];
+    slot.proposal = reg.proposal;
+    slot.origin = reg.origin;
+    const auto& origin = slot.origin;
+    slot.vote = lip005::LifecycleVote{lip005::LifecycleId(lip005::Action::ACTIVATE, id, origin.block, origin.index), origin};
+    const auto readable = [&](bool expected) {
+        BOOST_REQUIRE(db.GetDB()->Write(uint8_t{'L'}, view, true));
+        const auto saved = db.GetLIP005Snapshot();
+        BOOST_REQUIRE(saved);
+        BOOST_CHECK_EQUAL(saved->version, expected ? 1U : 0U);
+        BOOST_CHECK_EQUAL(saved->state.registrations.size(), expected ? 1U : 0U);
+    };
+    readable(true);
+    ++slot.vote->approvals; // No vote on the opening block.
+    readable(false);
+    view.height = lip005::LIFECYCLE_WINDOW;
+    view.block = uint256{4};
+    readable(true);
+    ++view.height;
+    readable(false);
+
+    slot.vote.reset();
+    slot.status = lip005::Status::ACTIVE;
+    slot.activation_height = view.height;
+    slot.activation = view.block;
+    readable(true);
+    ++view.height;
+    view.block = uint256{6};
+    slot.escrow = 5000;
+    slot.outpoint = treasury;
+    const lip005::Terms terms{uint256{5}, 2, slot.activation_height, p2wpkh, 4900, 100};
+    const lip005::Bundle payload{id, {{lip005::RequestId(id, terms), terms}}, 4900, 100};
+    const lip005::Origin proposed{view.block, 2, uint32_t(view.height)};
+    const auto bundle = lip005::BundleId(id, proposed.block, proposed.index);
+    slot.pending.push_back({bundle, proposed, std::make_shared<const lip005::Bundle>(payload), 0, 0});
+    readable(true);
+    slot.pending.front().score = 1;
+    readable(false);
+    view.block = uint256{7};
+    view.height += lip005::VOTING_WINDOW;
+    readable(false);
+    slot.authorized = slot.pending.front();
+    slot.pending.clear();
+    slot.authorized->score = lip005::APPROVAL_SCORE;
+    slot.authorized->approved_height = view.height;
+    readable(true); // Approval can occur on the final voting block.
+    ++slot.authorized->approved_height;
+    readable(false);
+    slot.authorized->approved_height = proposed.height + lip005::APPROVAL_SCORE;
+    view.height = slot.authorized->approved_height - 1;
+    readable(false); // The approval is still in the future.
+    ++view.height;
+    readable(true);
+    view.height += lip005::PAYOUT_WINDOW - 1;
+    readable(true);
+    ++view.height;
+    readable(false); // Any unspent authorization has now expired.
+}
+
 BOOST_AUTO_TEST_CASE(post_flush_payload_read_failure)
 {
+    // Use a real height for the on-disk view, including all twelve votes.
+    constexpr uint32_t activated = 1 + lip005::LIFECYCLE_WINDOW;
+    constexpr uint32_t proposed = activated + 1;
+    MineToHeight(m_node, p2wpkh, proposed + 12);
+    uint256 proposed_block;
+    {
+        LOCK(cs_main);
+        const auto& chain = m_node.chainman->ActiveChain();
+        tip = chain.Tip()->GetBlockHash().GetHex();
+        reg.activation = chain[activated]->GetBlockHash();
+        reg.activation_height = activated;
+        proposed_block = chain[proposed]->GetBlockHash();
+    }
     reg.escrow = 5000;
     reg.outpoint = treasury;
-    const lip005::Terms terms{uint256{5}, 2, 9, p2wpkh, 4900, 100};
+    const lip005::Terms terms{uint256{5}, 2, activated, p2wpkh, 4900, 100};
     const auto request = lip005::RequestId(id, terms);
     const lip005::Bundle payload{id, {{request, terms}}, 4900, 100};
-    const lip005::Origin origin{uint256{6}, 2, 10};
+    const lip005::Origin origin{proposed_block, 2, proposed};
     const auto bundle = lip005::BundleId(id, origin.block, origin.index);
     reg.pending.push_back({bundle, origin, std::make_shared<const lip005::Bundle>(payload), 12, 0});
     Install();

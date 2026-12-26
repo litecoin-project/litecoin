@@ -5,6 +5,7 @@
 #include <qt/test/wallettests.h>
 #include <qt/test/util.h>
 
+#include <consensus/lip005_state.h>
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
 #include <key_io.h>
@@ -30,6 +31,7 @@
 #include <qt/walletmodel.h>
 #include <qt/walletmodeltransaction.h>
 #include <test/util/setup_common.h>
+#include <util/strencodings.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/scriptpubkeyman.h>
@@ -792,6 +794,90 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
     QVERIFY(broadcast_button->isEnabled());
 }
 
+// Exercise the real Sign and Broadcast buttons, including a treasury change
+// between review and submission. No wallet is needed to open a signed PSBT.
+void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, ClientModel& client)
+{
+    auto& manager = *test.m_node.chainman;
+    const auto& network = manager.GetConsensus().hashGenesisBlock;
+    const auto id = lip005::RegistrationId(network, 1, uint256{7}, 1);
+    const CScript treasury = lip005::TreasuryScript(id);
+    const COutPoint funding{uint256{9}, 1};
+    const COutPoint old{uint256{10}, 0};
+    const auto install = [&](const COutPoint& outpoint) {
+        lip005::State state;
+        auto& reg = state.registrations[id];
+        reg.proposal = {1, "Wallet", uint256{8}, uint256{9}, 1, false};
+        reg.status = lip005::Status::ACTIVE;
+        reg.origin = {uint256{7}, 1, 1};
+        reg.activation = uint256{11};
+        reg.activation_height = 2;
+        reg.outpoint = outpoint;
+        reg.escrow = outpoint.IsNull() ? 0 : 100 * COIN;
+        LOCK(cs_main);
+        auto& view = manager.ActiveChainstate().CoinsTip();
+        if (!outpoint.IsNull()) view.AddCoin(outpoint, Coin{CTxOut{reg.escrow, treasury}, 3, false}, true);
+        const auto* tip = manager.ActiveTip();
+        view.SetLIP005State(std::move(state), network, 1, tip->nHeight, tip->GetBlockHash(), tip->pprev->GetBlockHash());
+    };
+    {
+        LOCK(cs_main);
+        const auto script = GetScriptForDestination(WitnessV0KeyHash(test.coinbaseKey.GetPubKey()));
+        manager.ActiveChainstate().CoinsTip().AddCoin(funding, Coin{CTxOut{10 * COIN + 10000, script}, 3, false}, false);
+    }
+    for (bool topup : {false, true}) {
+        install(topup ? old : COutPoint{});
+        CMutableTransaction tx;
+        if (topup) tx.vin.emplace_back(old);
+        tx.vin.emplace_back(funding);
+        tx.vout.emplace_back((topup ? 110 : 10) * COIN, treasury);
+        tx.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{id, uint256{3}}));
+
+        PSBTOperationsDialog dialog(nullptr, &wallet, &client);
+        dialog.openWithPSBT(PartiallySignedTransaction(tx, topup ? 2 : 0));
+        auto* sign = dialog.findChild<QPushButton*>("signTransactionButton");
+        auto* broadcast = dialog.findChild<QPushButton*>("broadcastTransactionButton");
+        auto* status = dialog.findChild<QLabel*>("statusBar");
+        QVERIFY(sign && broadcast && status);
+        QVERIFY(sign->isEnabled() && !broadcast->isEnabled());
+        sign->click();
+        QVERIFY2(broadcast->isEnabled(), qPrintable(status->text()));
+        dialog.copyToClipboard();
+        PartiallySignedTransaction signed_psbt;
+        std::string error;
+        QVERIFY(DecodeBase64PSBT(signed_psbt, QApplication::clipboard()->text().toStdString(), error));
+        if (topup) QVERIFY(!PSBTInputSigned(signed_psbt.inputs[0]));
+
+        PSBTOperationsDialog review(nullptr, nullptr, &client);
+        review.openWithPSBT(signed_psbt);
+        auto* ready = review.findChild<QPushButton*>("broadcastTransactionButton");
+        auto* description = review.findChild<QTextEdit*>("transactionDescription");
+        QVERIFY(ready && ready->isEnabled() && description);
+        const auto text = description->toPlainText();
+        QVERIFY(!text.contains("unsigned inputs"));
+        QVERIFY(!text.contains("Sends "));
+        QVERIFY(text.contains("Deposits " + BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, 10 * COIN)));
+        QVERIFY(text.contains(QString::fromStdString(HexStr(id))));
+        QVERIFY(text.contains(QString::fromStdString(HexStr(uint256{3}))));
+
+        install(COutPoint{uint256{12}, 0});
+        broadcast->click();
+        QVERIFY(!broadcast->isEnabled());
+        QVERIFY(status->text().contains("Cannot finalize"));
+        QVERIFY(!test.m_node.chain->isInMempool(tx.GetHash()));
+        review.openWithPSBT(signed_psbt);
+        QVERIFY(!ready->isEnabled());
+
+        if (topup) {
+            install(old);
+            dialog.openWithPSBT(signed_psbt);
+            QVERIFY(broadcast->isEnabled());
+            broadcast->click();
+            QVERIFY2(test.m_node.chain->isInMempool(tx.GetHash()), qPrintable(status->text()));
+        }
+    }
+}
+
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.
 //
 // Test widgets can be debugged interactively calling show() on them and
@@ -808,7 +894,7 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
 void TestGUI(interfaces::Node& node)
 {
     // Set up wallet and chain with 105 blocks (5 mature blocks for spending).
-    TestChain100Setup test;
+    TestChain100Setup test{CBaseChainParams::REGTEST, {"-lip005height=1"}};
     for (int i = 0; i < 5; ++i) {
         test.CreateAndProcessBlock({}, GetScriptForRawPubKey(test.coinbaseKey.GetPubKey()));
     }
@@ -975,6 +1061,7 @@ void TestGUI(interfaces::Node& node)
     TestPSBTOperations(clientModel);
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
+    TestLIP005PSBT(test, walletModel, clientModel);
 }
 
 } // namespace

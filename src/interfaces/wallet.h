@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -449,6 +450,8 @@ struct WalletTx
     CAmount debit;
     CAmount change;
     CAmount fee;
+    std::optional<CAmount> lip005_increase;
+    bool lip005_incomplete{false};
     int64_t time;
     std::map<std::string, std::string> value_map;
     bool is_coinbase;

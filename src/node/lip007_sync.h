@@ -58,7 +58,8 @@ class Peer
     bool Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now);
 
 public:
-    Peer(const uint256& network, const uint256& registration);
+    // A retained target seeds the download. RemoteTip() still requires this peer's own TIP.
+    Peer(const uint256& network, const uint256& registration, std::optional<uint256> resume_target = std::nullopt);
     Bytes Hello() const;
     bool Ready() const { return m_ready && !m_failed; }
     // Keep the last announcement even if validation (including RPC submissions)

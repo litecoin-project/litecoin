@@ -5,6 +5,7 @@
 """Regtest LIP005 startup, full-history policy and next-block template rules."""
 
 import struct
+from pathlib import Path
 
 from test_framework.blocktools import (
     NORMAL_GBT_REQUEST_PARAMS,
@@ -159,20 +160,30 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         self.restart_node(1, extra_args=[*node.extra_args, f"-lip007registration={reg_id}"])
         assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
         scope = {"networkgenesis": bytes.fromhex(genesis)[::-1].hex(), "registration": reg_id}
+        instance = Path(node.datadir) / "sidechains" / scope["networkgenesis"] / reg_id
         proposed = node.getlip007info(scope)
         assert_equal(proposed["state"], "proposed")
         assert_equal(proposed["tips"], {"litecoin": tip, "sidechain": None})
         assert proposed["syncing"] and not proposed["eligible"]
         assert_raises_rpc_error(-28, "unavailable", node.submitlip007block, scope, "00")
+        assert not instance.exists()
         node.invalidateblock(tip)
         assert_equal(node.getlip005registration(reg_id, block), expected)
         node.invalidateblock(block)
         assert_equal(node.getlip007info(scope)["state"], None)
+        assert not instance.exists()
+        # An unverified ID must not inspect or lock even a preexisting directory.
+        instance.mkdir(parents=True)
+        self.restart_node(1, extra_args=[*node.extra_args, f"-lip007registration={reg_id}"])
+        assert_equal(node.getlip007info(scope)["state"], None)
+        assert not any(instance.iterdir())
         self.check_template(node, active=True)
         assert_raises_rpc_error(-25, "tip", node.getlip005registration, reg_id, block)
         assert_raises_rpc_error(-5, "registration", node.getlip005registration, reg_id, genesis)
         node.reconsiderblock(tip)
         assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
+        assert_equal(node.getlip007info(scope)["state"], "proposed")
+        assert not any(instance.iterdir())
 
     def run_test(self):
         disabled, immediate, delayed = self.nodes

@@ -23,6 +23,9 @@ std::vector<std::shared_ptr<CBlock>> CreateBlockChain(size_t total_height, const
 /** Returns the generated coin */
 CTxIn MineBlock(const node::NodeContext&, const CScript& coinbase_scriptPubKey);
 
+/** Mine a long test interval, running the full block-index consistency walk on the last block. */
+void MineToHeight(const node::NodeContext& node, const CScript& script, int height);
+
 /** Prepare a block to be mined */
 std::shared_ptr<CBlock> PrepareBlock(const node::NodeContext&, const CScript& coinbase_scriptPubKey);
 
