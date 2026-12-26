@@ -23,6 +23,14 @@ Run [deployment checks](../../test/functional/feature_lip005_deployment.py) and 
 
 With the daemon, CLI, tests and SQLite wallet built, use Python 3 with `blake3` and `hashlib.scrypt`. The test framework uses the bundled Litecoin Scrypt extension for block headers when available. To build that optional extension with `setuptools`, run `(cd test/functional/litecoin_scrypt && python3 setup.py build_ext --build-lib ..)` from the project root.
 
+Run the tests from the source root. By default, the framework reads `test/config.ini` in the source tree. For an out-of-tree build, append `--configfile=/path/to/build/test/config.ini` to each command to select that build's binaries. This example uses a build configured in `../build`.
+
+```sh
+python3 test/functional/feature_lip005_deployment.py --configfile=../build/test/config.ini
+```
+
+For an in-tree build, run the tests directly.
+
 ```sh
 python3 test/functional/feature_lip005_deployment.py
 python3 test/functional/feature_lip005_pruning.py --descriptors
