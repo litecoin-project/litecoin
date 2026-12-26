@@ -123,6 +123,9 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
 
         // ReplayBlocks is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate
         if (!chainstate->ReplayBlocks()) {
+            if (options.prune) {
+                return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. Restart with -reindex to rebuild the database and redownload missing blocks.")};
+            }
             return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. You will need to rebuild the database using -reindex-chainstate.")};
         }
 

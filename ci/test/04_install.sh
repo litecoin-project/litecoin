@@ -64,6 +64,10 @@ if [ -n "$DPKG_ADD_ARCH" ]; then
   CI_EXEC dpkg --add-architecture "$DPKG_ADD_ARCH"
 fi
 
+if [ "$RUN_FUNCTIONAL_TESTS" = "true" ]; then
+  DOCKER_PACKAGES="$DOCKER_PACKAGES python3-pip"
+fi
+
 if [[ $DOCKER_NAME_TAG == *centos* ]]; then
   ${CI_RETRY_EXE} CI_EXEC dnf -y install epel-release
   ${CI_RETRY_EXE} CI_EXEC dnf -y --allowerasing install "$DOCKER_PACKAGES" "$PACKAGES"
@@ -82,6 +86,11 @@ elif [ "$CI_USE_APT_INSTALL" != "no" ]; then
     # shellcheck disable=SC2086
     ${CI_RETRY_EXE} pip3 install --user $PIP_PACKAGES
   fi
+fi
+
+if [ "$RUN_FUNCTIONAL_TESTS" = "true" ]; then
+  # Install beside the build using the interpreter that runs the tests.
+  ${CI_RETRY_EXE} CI_EXEC python3 -m pip install --target="${BASE_SCRATCH_DIR}/functional-python" blake3
 fi
 
 if [ "$CI_OS_NAME" == "macos" ]; then

@@ -1972,59 +1972,65 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
     return true;
 }
 
-bool CWallet::TransactionCanBeRebroadcast(const uint256& hashTx) const
+bool CWallet::TransactionCanBeRebroadcast(const uint256& hashTx, bool& lip005_hold) const
 {
     LOCK(cs_wallet);
-
-    // Can't relay if wallet is not broadcasting
-    if (!GetBroadcastTransactions()) return false;
-
     const CWalletTx* wtx = GetWalletTx(hashTx);
-    return wtx && !wtx->isAbandoned() && GetTxDepthInMainChain(*wtx) == 0;
+    lip005_hold = wtx && wtx->m_lip005_hold && !wtx->isConfirmed();
+    return GetBroadcastTransactions() && wtx && !wtx->isAbandoned() && !wtx->IsCoinBase() &&
+           !wtx->IsHogEx() && GetTxDepthInMainChain(*wtx) == 0;
 }
 
-bool CWallet::RebroadcastTransaction(const uint256& hashTx)
+RebroadcastResult CWallet::RebroadcastTransaction(const uint256& hashTx, bool approve_lip005)
 {
     LOCK(cs_wallet);
-
-    // Can't relay if wallet is not broadcasting
-    if (!GetBroadcastTransactions()) return false;
-
-    // Can't mark abandoned if confirmed or in mempool
-    auto it = mapWallet.find(hashTx);
-    assert(it != mapWallet.end());
-    CWalletTx& wtx = it->second;
+    // A block or another approval can change the hold while the user is reviewing it.
+    bool held;
+    if (!TransactionCanBeRebroadcast(hashTx, held) || held != approve_lip005) return RebroadcastResult::FAILED;
+    CWalletTx& wtx = mapWallet.at(hashTx);
     uint256 checked_tip;
-    if (wtx.m_lip005_hold && wtx.m_lip005_deposit &&
-        chain().checkLIP005Deposit(CMutableTransaction{*wtx.tx}, /*require_witnesses=*/true, &checked_tip).empty()) return false;
-
-    // Don't relay abandoned transactions
-    if (wtx.isAbandoned()) return false;
-    // Don't try to submit coinbase or HogEx transactions. These would fail anyway but would
-    // cause log spam.
-    if (wtx.IsCoinBase() || wtx.IsHogEx()) return false;
-    // Don't try to submit conflicted or confirmed transactions.
-    if (GetTxDepthInMainChain(wtx) != 0) return false;
+    if (held && wtx.m_lip005_deposit &&
+        chain().checkLIP005Deposit(CMutableTransaction{*wtx.tx}, /*require_witnesses=*/true, &checked_tip).empty()) return RebroadcastResult::FAILED;
 
     // Submit transaction to mempool for relay
     WalletLogPrintf("Submitting wtx %s to mempool for relay\n", wtx.GetHash().ToString());
 
     std::string err_string;
-    const bool ret = chain().broadcastTransaction(wtx.tx, m_default_max_tx_fee, true, err_string);
-    if (!ret) {
+    if (!chain().broadcastTransaction(wtx.tx, m_default_max_tx_fee, true, err_string)) {
         WalletLogPrintf("RebroadcastTransaction(): Transaction cannot be broadcast immediately, %s\n", err_string);
-    } else if (wtx.m_lip005_hold) {
-        // Explicit approval applies only to the transaction just submitted.
-        wtx.m_lip005_hold = false;
-        wtx.m_state = TxStateInMempool{};
-        if (wtx.m_lip005_deposit) wtx.m_lip005_checked = checked_tip;
-        UpdateLIP005Deposit(wtx);
-        MarkInputsDirty(wtx.tx, wtx.mweb_wtx_info);
-        if (!WalletBatch(GetDatabase()).WriteTx(wtx)) throw std::runtime_error("Cannot clear LIP005 wallet hold");
-        NotifyTransactionChanged(hashTx, CT_UPDATED);
+        return RebroadcastResult::FAILED;
     }
+    if (!held) return RebroadcastResult::SUBMITTED;
 
-    return ret;
+    // Relay cannot be undone. Keep the inputs reserved even if the hold must
+    // remain in force for future automatic resubmissions.
+    wtx.m_state = TxStateInMempool{};
+    wtx.MarkDirty();
+    MarkInputsDirty(wtx.tx, wtx.mweb_wtx_info);
+    const auto old_checked = wtx.m_lip005_checked;
+    const auto old_previous = wtx.m_lip005_previous;
+    const bool old_deposit = wtx.m_lip005_deposit;
+    if (old_deposit) wtx.m_lip005_checked = checked_tip;
+    // Keep the hold during the refresh so only a durable release queues a deposit.
+    UpdateLIP005Deposit(wtx);
+    wtx.m_lip005_hold = false;
+    bool saved{false};
+    try {
+        saved = WalletBatch(GetDatabase()).WriteTx(wtx);
+    } catch (const std::runtime_error& e) {
+        WalletLogPrintf("RebroadcastTransaction(): wallet write error: %s\n", e.what());
+    }
+    if (!saved) {
+        wtx.m_lip005_hold = true;
+        wtx.m_lip005_checked = old_checked;
+        wtx.m_lip005_previous = old_previous;
+        wtx.m_lip005_deposit = old_deposit;
+        WalletLogPrintf("Submitted %s but could not save LIP005 hold release\n", hashTx.ToString());
+    } else if (wtx.m_lip005_deposit) {
+        m_pending_lip005.insert(hashTx);
+    }
+    NotifyTransactionChanged(hashTx, CT_UPDATED);
+    return saved ? RebroadcastResult::SUBMITTED : RebroadcastResult::SUBMITTED_HOLD_NOT_SAVED;
 }
 
 void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, const uint256& hashTx)

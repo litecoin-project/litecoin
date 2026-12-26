@@ -475,8 +475,14 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
         assert_equal(other.getlip007account(scope, final_tips, owner_program)["nextsequence"], 3)
     if owner_key is not None:
         restart(0)
+        if framework.options.offer_selection:
+            from test_framework.lip007_offers import exercise_offers
+            exercise_offers(framework, scope, final_tips, owner_program, owner_key)
+            return
         exercise_votes(framework, scope, final_tips, owner_program, owner_key)
         if not (framework.options.full_payout or drain):
+            from test_framework.lip007_mining import exercise_mining_boundaries
+            exercise_mining_boundaries(framework, scope, owner_program, owner_key)
             exercise_combined_submission(framework, scope, activation, owner_program, owner_key)
             exercise_reconnect(framework, scope, owner_program, owner_key)
 
@@ -645,6 +651,14 @@ def exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance
         assert_equal(node.getlip007account(scope, final, owner)["reserved"], 0)
 
 
+def check_admission(node, scope, tips, expected, *requests):
+    """Check next-block capacity separately from the list of eligible requests."""
+    page = node.listlip007requests(scope, tips, None, 64)
+    assert_equal(page["tips"], tips)
+    assert_equal(page["admission"], expected)
+    assert_equal([item["request"] for item in page["items"]], sorted(requests))
+
+
 def exercise_expiry(framework, scope, owner, key, tips, advance_sidechain, request, signed, bid, net, share):
     """Expire an unpaid authorization, retry with new consent, then undo both."""
     source, other = framework.nodes[:2]
@@ -652,7 +666,13 @@ def exercise_expiry(framework, scope, owner, key, tips, advance_sidechain, reque
     reg = bytes.fromhex(registration)
     before = source.getlip007account(scope, tips, owner)
     deadline = source.getblockcount() + 1
+    # The deadline block itself is closed to proposals. Its successor is
+    # open immediately, even before a child commits the released balance.
+    for node in (source, other):
+        check_admission(node, scope, tips, "blocked")
     expired = framework.mine(deadline)
+    for node in (source, other):
+        check_admission(node, scope, {**tips, "litecoin": expired.hash}, "open")
     released = advance_sidechain(expired.hash)
     for node in (source, other):
         state = node.getlip005registration(registration, expired.hash)
@@ -679,6 +699,8 @@ def exercise_expiry(framework, scope, owner, key, tips, advance_sidechain, reque
     fresh = sign_transaction(key, reg, sequence, 0, b"LIP5\x01\x07" + reg + terms)
     assert_equal(source.submitlip007transaction(scope, released, fresh.hex())["status"], "queued")
     retried = advance_sidechain(expired.hash)
+    for node in (source, other):
+        check_admission(node, scope, retried, "open", retry.hex())
     message = b"LIP5\x01\x05" + reg + b"\x01" + retry + terms + struct.pack("<QQ", net, share)
     proposal = framework.mine(deadline + 1, message=CScript([OP_RETURN, message]))
     for node in (source, other):
@@ -693,6 +715,82 @@ def exercise_expiry(framework, scope, owner, key, tips, advance_sidechain, reque
         assert_equal(node.getlip007info(scope)["tips"], tips)
         assert_equal(node.getlip005registration(registration, tips["litecoin"])["authorized"], bid)
         assert_equal(node.getlip007account(scope, tips, owner), before)
+        check_admission(node, scope, tips, "blocked")
+
+
+def check_unmatched_sync(framework, scope, owner, request, tips, now, args):
+    """A peer can finish a download while no branch accounts for a live authorization."""
+    from test_framework.lip007_reconnect import frame, message, receive
+
+    node = framework.nodes[1]
+    decision = tips["litecoin"]
+    height = framework.nodes[0].getblockcount() - 1
+    previous = framework.nodes[0].getblockhash(height)
+    genesis = bytes.fromhex(GENESIS)
+    body = bytes(4)
+    target = "ff" * 31 + "7f"
+    header = HEADER.pack(1, 0, bytes.fromhex(scope["registration"]), 1, genesis, height,
+                         bytes.fromhex(previous)[::-1], now, bytes.fromhex(target),
+                         hash256(b"LIP7/tx" + body), bytes.fromhex(owner), 0, 0)
+    header = solve(header, 8, target)
+    child = hash256(b"LIP7/id" + header)
+    framework.log.info("Finish a peer download without a reservation for the live authorization")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(30)
+        listener.listen(1)
+        framework.start_node(1, args + [f"-lip007connect=127.0.0.1:{listener.getsockname()[1]}"])
+        node.setmocktime(now)
+        with listener.accept()[0] as peer:
+            peer.settimeout(30)
+            peer.sendall(receive(peer, 134) + message(1, child))
+            assert_equal(frame(peer, 2)[5:37], child)
+            peer.sendall(message(3, genesis + struct.pack("<H", 1) + header))
+            assert_equal(frame(peer, 4)[5:], child)
+            peer.sendall(message(5, header + body))
+            framework.wait_until(lambda: not node.getlip007info(scope)["syncing"])
+            info = node.getlip007info(scope)
+            assert not info["eligible"]
+            assert_equal(info["tips"], {"litecoin": decision, "sidechain": None})
+            assert_equal(info["heights"]["sidechain"], None)
+            assert_equal(info["reference"], None)
+            for rpc, params in (
+                (node.getlip007account, (owner,)),
+                (node.getlip007request, (request.hex(),)),
+                (node.listlip007requests, (None, 64)),
+                (node.submitlip007transaction, ("00",)),
+                (node.getlip007job, (0, owner)),
+            ):
+                assert_raises_rpc_error(-28, "unavailable", rpc, scope, tips, *params)
+            node.invalidateblock(decision)
+            recovered = {"litecoin": previous, "sidechain": child.hex()}
+            assert_equal(node.getlip007info(scope)["tips"], recovered)
+            assert_equal(node.getlip007account(scope, tips, owner)["status"], "stale")
+            assert_equal(node.getlip007account(scope, recovered, owner)["reserved"], 0)
+            node.reconsiderblock(decision)
+            assert_equal(node.getlip007info(scope), info)
+    framework.stop_node(1)
+
+
+def check_owned_payout(node, address, txid, amount, confirmations):
+    """A payout pays the recipient exactly once. The wallet never funds its miner fee."""
+    node.syncwithvalidationinterfacequeue()
+    value = Decimal(amount) / COIN
+    tx = node.gettransaction(txid)
+    assert_equal(tx["confirmations"], confirmations)
+    assert_equal(tx["amount"], value)
+    assert "fee" not in tx
+    for entries in (tx["details"], [r for r in node.listtransactions() if r["txid"] == txid]):
+        entry, = entries
+        assert_equal(entry["category"], "receive")
+        assert_equal(entry["address"], address)
+        assert_equal(entry["amount"], value)
+        assert "fee" not in entry
+    row, = node.listwallettransactions(txid)
+    assert_equal(row["amount"], value)
+    assert_equal(row["net"], value)
+    assert "fee" not in row
+    assert_equal(node.getreceivedbyaddress(address, 1), value if confirmations else 0)
 
 
 def check_litecoin_first_sync(framework, scope, owner, request, tips, phase):
@@ -715,6 +813,9 @@ def check_litecoin_first_sync(framework, scope, owner, request, tips, phase):
     framework.stop_node(1)
     history = Path(observer.datadir) / "sidechains" / scope["networkgenesis"] / registration
     history.rename(history.with_name("before-" + phase))
+    if phase == "authorized":
+        check_unmatched_sync(framework, scope, owner, request, tips, now, args[1])
+        history.rename(history.with_name("unmatched"))
     framework.start_node(1, args[1] + [f"-lip007connect={endpoint}"])
     observer.setmocktime(now)
     waiting = observer.getlip007info(scope)
@@ -766,7 +867,11 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     reg = bytes.fromhex(registration)
     reference = source.getblockcount()
     drain = framework.options.wallet_drain or framework.options.retirement
-    destination = b"\x00\x20" + bytes.fromhex(owner)
+    if framework.options.wallet_drain:
+        recipient = source.getnewaddress(address_type="bech32")
+        destination = bytes.fromhex(source.getaddressinfo(recipient)["scriptPubKey"])
+    else:
+        destination = b"\x00\x20" + bytes.fromhex(owner)
     terms = struct.pack("<32sQIB", bytes.fromhex(owner), sequence, reference, len(destination))
     terms += destination + struct.pack("<QQ", net, share)
     request = hash256(b"LIP5/request" + reg + terms)
@@ -866,6 +971,7 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
         assert_equal(status["approvedheight"], reference + 52601)
         assert_equal(node.getlip005registration(registration, voted.hash)["authorized"], bid)
         assert_equal(node.getlip007request(scope, tips, request.hex())["projected"]["phase"], "authorized")
+        check_admission(node, scope, tips, "blocked")
 
     # Commit the authorization so rolling back only the payment retains the hold.
     advance_sidechain()
@@ -909,6 +1015,8 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     # The combined template must include the exact payout once in both cases.
     combined = source.getlip007job(scope, tips, 1, owner)
     aux_proof(source, combined, payout={**payout, "bundle": bid, "txid": txid})
+    for node in (source, other):
+        check_admission(node, scope, authorized, "blocked")
     paid = framework.mine(payout_height, job=instructions)
     assert_equal(paid.vtx[1].hash, txid)
     tips = {**tips, "litecoin": paid.hash}
@@ -916,10 +1024,12 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
         if framework.options.retirement and remaining == 0:
             assert_equal(node.getlip005info()["slots"][7], None)
             assert_equal(node.getlip007info(scope)["state"], "retired")
+            check_admission(node, scope, tips, "blocked")
         else:
             state = node.getlip005registration(registration, paid.hash)
             assert_equal(state["escrow"], remaining)
             assert_equal(state["authorized"], None)
+            check_admission(node, scope, tips, "open")
         view = node.getlip007request(scope, tips, request.hex())
         assert_equal(view["phase"], "authorized")
         assert_equal(view["projected"]["phase"], "paid")
@@ -936,7 +1046,14 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
                      remaining)
 
     if framework.options.wallet_drain:
+        check_owned_payout(source, recipient, txid, net, 1)
         check_litecoin_first_sync(framework, scope, owner, request, tips, "paid")
+        check_owned_payout(source, recipient, txid, net, 1)
+        source.invalidateblock(paid.hash)
+        check_owned_payout(source, recipient, txid, net, 0)
+        source.reconsiderblock(paid.hash)
+        check_owned_payout(source, recipient, txid, net, 1)
+        assert_equal(source.getlip007info(scope)["tips"], tips)
     if framework.options.retirement:
         if remaining:
             for node in (source, other):
@@ -949,10 +1066,12 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     assert_equal(other.getlip005registration(registration, authorized["litecoin"])["escrow"], balance)
     assert_equal(other.getlip007info(scope)["tips"], authorized)
     assert_equal(other.getlip007account(scope, authorized, owner)["reserved"], net + share)
+    check_admission(other, scope, authorized, "blocked")
     other.reconsiderblock(paid.hash)
     assert_equal(other.getlip005registration(registration, paid.hash)["escrow"], remaining)
     assert_equal(other.getlip007info(scope)["tips"], tips)
     assert_equal(other.getlip007account(scope, tips, owner)["reserved"], 0)
+    check_admission(other, scope, tips, "open")
 
 
 def sign_transaction(key, registration, sequence, fee, action):

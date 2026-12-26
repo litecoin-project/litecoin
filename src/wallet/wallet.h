@@ -59,6 +59,9 @@ class Wallet;
 namespace wallet {
 struct WalletContext;
 
+//! Submission and writing the wallet's hold release are separate operations.
+enum class RebroadcastResult { FAILED, SUBMITTED, SUBMITTED_HOLD_NOT_SAVED };
+
 //! Explicitly unload and delete the wallet.
 //! Blocks the current thread after signaling the unload intent so that all
 //! wallet pointer owners release the wallet.
@@ -756,11 +759,11 @@ public:
     /* Mark a transaction (and it in-wallet descendants) as abandoned so its inputs may be respent. */
     bool AbandonTransaction(const uint256& hashTx);
 
-    /** Return whether transaction can be rebroadcast */
-    bool TransactionCanBeRebroadcast(const uint256& hashTx) const;
+    /** Return retry eligibility and whether a LIP005 approval is required. */
+    bool TransactionCanBeRebroadcast(const uint256& hashTx, bool& lip005_hold) const;
 
-    /* Rebroadcast a transaction. */
-    bool RebroadcastTransaction(const uint256& hashTx);
+    /** Explicit LIP005 approval applies only to an unconfirmed held transaction. */
+    RebroadcastResult RebroadcastTransaction(const uint256& hashTx, bool approve_lip005 = false);
 
     /** Mark a transaction as replaced by another transaction. */
     bool MarkReplaced(const uint256& originalHash, const uint256& newHash);

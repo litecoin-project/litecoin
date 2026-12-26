@@ -965,6 +965,42 @@ RPCHelpMan gettransaction()
     };
 }
 
+RPCHelpMan approvelip005transaction()
+{
+    return RPCHelpMan{"approvelip005transaction",
+        "Recheck and submit one wallet transaction with lip005_hold set.\n"
+        "Check for earlier payments before approving a retry. Success releases only this transaction's hold.\n"
+        "Database error -20 means submission succeeded but the hold remains. Check the transaction before retrying.\n"
+        "Approve each held descendant separately after its parent is available.\n",
+        {
+            {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The held transaction id"},
+        },
+        RPCResult{RPCResult::Type::STR_HEX, "", "The transaction id accepted for relay"},
+        RPCExamples{HelpExampleCli("approvelip005transaction", "\"1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d\"")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    const auto wallet = GetWalletForJSONRPCRequest(request);
+    if (!wallet) return UniValue::VNULL;
+    const auto txid = ParseHashV(request.params[0], "txid");
+    wallet->BlockUntilSyncedToCurrentChain();
+    LOCK(wallet->cs_wallet);
+    const auto* wtx = wallet->GetWalletTx(txid);
+    if (!wtx) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid or non-wallet transaction id");
+    if (!wtx->m_lip005_hold || wtx->isConfirmed()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Transaction has no active LIP005 hold");
+    }
+    const auto result = wallet->RebroadcastTransaction(txid, /*approve_lip005=*/true);
+    if (result == RebroadcastResult::SUBMITTED_HOLD_NOT_SAVED) {
+        throw JSONRPCError(RPC_DATABASE_ERROR, strprintf("Transaction %s was submitted, but the wallet could not save the hold release. The hold remains. Check the transaction before retrying.", txid.GetHex()));
+    }
+    if (result == RebroadcastResult::FAILED) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, "LIP005 retry failed. Check the current treasury, inputs and wallet broadcast settings. The transaction remains on hold.");
+    }
+    return txid.GetHex();
+},
+    };
+}
+
 RPCHelpMan abandontransaction()
 {
     return RPCHelpMan{"abandontransaction",

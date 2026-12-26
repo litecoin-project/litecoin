@@ -11,6 +11,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <node/blockstorage.h>
 #include <node/miner.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -475,7 +476,9 @@ void RequireLIP005Ready(Chainstate& chainstate)
     case LIP005Readiness::RECOVERING:
         throw JSONRPCError(RPC_IN_WARMUP, "LIP005 chainstate not ready");
     case LIP005Readiness::DATABASE_ERROR:
-        throw JSONRPCError(RPC_DATABASE_ERROR, "LIP005 chainstate unavailable, rebuild with -reindex-chainstate");
+        throw JSONRPCError(RPC_DATABASE_ERROR, node::fPruneMode ?
+            "LIP005 chainstate unavailable, rebuild with -reindex and redownload missing blocks" :
+            "LIP005 chainstate unavailable, rebuild with -reindex-chainstate");
     }
     assert(false);
 }

@@ -78,6 +78,7 @@ TEST_FRAMEWORK_MODULES = [
 ]
 
 EXTENDED_SCRIPTS = [
+    'feature_lip005_escrow.py --descriptors --offer-selection',
     'feature_lip005_escrow.py --descriptors --final-withdrawal dust',
     'feature_lip005_escrow.py --descriptors --final-withdrawal relay',
     'feature_lip005_escrow.py --descriptors --full-payout',
@@ -390,6 +391,7 @@ BASE_SCRIPTS = [
     'p2p_i2p_sessions.py',
     'feature_config_args.py',
     'feature_lip005_deployment.py',
+    'feature_lip005_pruning.py --descriptors',
     'feature_presegwit_node_upgrade.py',
     'feature_settings.py',
     'rpc_getdescriptorinfo.py',

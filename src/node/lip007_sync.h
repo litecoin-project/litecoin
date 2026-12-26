@@ -68,7 +68,8 @@ private:
     bool ReadHeaders(Span<const unsigned char> payload, const Chain& chain);
     bool Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mining& mining,
                 const LitecoinSnapshot& snapshot, uint64_t now);
-    bool Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now);
+    bool Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
+                 const std::set<uint256>& handoffs);
 
 public:
     // A retained target seeds the download. RemoteTip() still requires this peer's own TIP.
@@ -79,6 +80,7 @@ public:
     // satisfies the request before the transport next inspects the session.
     const std::optional<uint256>& RemoteTip() const { return m_remote_tip; }
     const std::optional<uint256>& Target() const { return m_target; }
+    std::optional<uint256> DeferredTarget() const { return m_deferred ? m_target : std::nullopt; }
     void YieldDroppedProof(const Chain& chain);
     std::optional<Download> TakeUnavailable(bool disconnected);
     bool Resume(const Download& download);
@@ -89,8 +91,9 @@ public:
     void SetPublishing(bool publish, bool greet = false) { m_publish = publish; m_greet = greet; }
     bool Complete() const { return Ready() && m_in.empty() && !m_request; }
     [[nodiscard]] bool Receive(Span<const unsigned char> chunk, Chain& chain, Mining& mining,
-                               const LitecoinSnapshot& snapshot, uint64_t now);
-    [[nodiscard]] bool Poll(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now);
+                               const LitecoinSnapshot& snapshot, uint64_t now, const std::set<uint256>& handoffs = {});
+    [[nodiscard]] bool Poll(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
+                            const std::set<uint256>& handoffs = {});
     Bytes TakeOutput();
 };
 

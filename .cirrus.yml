@@ -165,7 +165,7 @@ task:
   install_tools_script:
     - choco install --yes --no-progress ccache --version=4.6.1
     - choco install --yes --no-progress python3 --version=3.9.6
-    - pip install zmq
+    - python -m pip install zmq blake3
     - ccache --version
     - python -VV
   install_vcpkg_script:

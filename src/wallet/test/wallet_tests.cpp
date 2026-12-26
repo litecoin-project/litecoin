@@ -20,6 +20,7 @@
 #include <key_io.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
+#include <rpc/protocol.h>
 #include <rpc/server.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
@@ -41,6 +42,7 @@ using node::MAX_BLOCKFILE_SIZE;
 using node::UnlinkPrunedFiles;
 
 namespace wallet {
+RPCHelpMan approvelip005transaction();
 RPCHelpMan importmulti();
 RPCHelpMan dumpwallet();
 RPCHelpMan importwallet();
@@ -102,6 +104,8 @@ static void AddKey(CWallet& wallet, const CKey& key)
 struct LIP005WalletSetup : TestChain100Setup {
     LIP005WalletSetup() : TestChain100Setup{CBaseChainParams::REGTEST, {"-lip005height=1"}} {}
 };
+
+static void CheckHoldWriteFailure(interfaces::Chain& chain, const ArgsManager& args, const CWalletTx& pending);
 
 BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
 {
@@ -366,7 +370,11 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
     // ordinary startup resubmission still cannot release the deposit or child.
     wallet.SetBroadcastTransactions(true);
     const auto& txid = pending->GetHash();
-    BOOST_CHECK(!wallet.RebroadcastTransaction(txid));
+    bool held;
+    BOOST_CHECK(!wallet.TransactionCanBeRebroadcast(uint256{}, held) && !held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(uint256{}, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
+    BOOST_CHECK(wallet.TransactionCanBeRebroadcast(txid, held) && held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
     BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
     {
         LOCK(cs_main);
@@ -377,7 +385,12 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
     }
     wallet.ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
     BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
-    BOOST_REQUIRE(wallet.RebroadcastTransaction(txid));
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid) == RebroadcastResult::FAILED); // A generic retry cannot approve a new hold.
+    BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
+    CheckHoldWriteFailure(*m_node.chain, m_args, *pending);
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED);
+    BOOST_CHECK(wallet.TransactionCanBeRebroadcast(txid, held) && !held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
     BOOST_CHECK(!pending->m_lip005_hold && m_node.chain->isInMempool(txid));
     BOOST_CHECK(wallet.IsSpent(COutPoint{funding.GetHash(), 3}));
     BOOST_CHECK(pending_child->m_lip005_hold && !m_node.chain->isInMempool(pending_child->GetHash()));
@@ -1887,6 +1900,68 @@ public:
     std::string Format() override { return "faultdb"; }
     std::unique_ptr<DatabaseBatch> MakeBatch(bool flush_on_close = true) override { return std::make_unique<FaultBatch>(m_state); }
 };
+
+static void CheckHoldWriteFailure(interfaces::Chain& chain, const ArgsManager& args, const CWalletTx& pending)
+{
+    // Submit the same held deposit from a wallet whose next transaction write fails.
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(&chain, "failed-release", args, std::make_unique<FaultDatabase>(state));
+    LOCK(wallet.cs_wallet);
+    wallet.SetBroadcastTransactions(true);
+    BOOST_REQUIRE(wallet.LoadToWallet(pending));
+    BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.WriteTx(pending));
+    const auto& id = pending.GetHash();
+    auto* tx = wallet.GetWalletTx(id);
+    BOOST_REQUIRE(tx && tx->m_lip005_hold && !chain.isInMempool(id));
+    state->fault = FaultPoint::WRITE_TX;
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(id, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED_HOLD_NOT_SAVED);
+    BOOST_CHECK(state->fault == FaultPoint::NONE);
+    BOOST_CHECK(chain.isInMempool(id) && tx->InMempool());
+    BOOST_CHECK(wallet.IsSpent(pending.tx->vin.front().prevout));
+    BOOST_CHECK(tx->m_lip005_hold && tx->m_lip005_checked == pending.m_lip005_checked);
+    CWalletTx saved(nullptr, TxStateInactive{}, std::nullopt);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, id), saved));
+    BOOST_CHECK(saved.m_lip005_hold && saved.m_lip005_checked == tx->m_lip005_checked);
+    BOOST_CHECK(wallet.RebroadcastTransaction(id) == RebroadcastResult::FAILED);
+
+    // An explicit retry after storage recovers can release this same hold.
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(id, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, id), saved));
+    BOOST_CHECK(!tx->m_lip005_hold && !saved.m_lip005_hold);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_approval_rpc_write_failure, LIP005WalletSetup)
+{
+    // A held descendant can be an ordinary wallet spend. Its RPC caller needs
+    // to know the transaction made it to the mempool despite the write error.
+    auto state = std::make_shared<FaultDatabaseState>();
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    WalletContext context;
+    context.args = &m_args;
+    BOOST_REQUIRE(AddWallet(context, wallet));
+    auto spend = TestSimpleSpend(*m_coinbase_txns[0], 0, coinbaseKey, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    CWalletTx held{MakeTransactionRef(std::move(spend)), TxStateInactive{}, std::nullopt};
+    held.m_lip005_hold = true;
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetBroadcastTransactions(true);
+        BOOST_REQUIRE(wallet->LoadToWallet(held));
+        BOOST_REQUIRE(WalletBatch{wallet->GetDatabase()}.WriteTx(held));
+    }
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    request.params.push_back(held.GetHash().GetHex());
+    state->fault = FaultPoint::WRITE_TX;
+    BOOST_CHECK_EXCEPTION(approvelip005transaction().HandleRequest(request), UniValue, [&](const UniValue& err) {
+        const auto& message = err["message"].get_str();
+        return err["code"].getInt<int>() == RPC_DATABASE_ERROR && message.find(held.GetHash().GetHex()) != std::string::npos &&
+               message.find("was submitted") != std::string::npos && message.find("hold remains") != std::string::npos;
+    });
+    BOOST_CHECK(m_node.chain->isInMempool(held.GetHash()));
+    BOOST_CHECK_EQUAL(approvelip005transaction().HandleRequest(request).get_str(), held.GetHash().GetHex());
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
 
 /**
  * Checks a wallet invalid state where the inputs (prev-txs) of a new arriving transaction are not marked dirty,

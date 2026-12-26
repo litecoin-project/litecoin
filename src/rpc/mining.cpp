@@ -616,7 +616,7 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR, "longpollid", "an id to include with a request to longpoll on an update to this template"},
                 {RPCResult::Type::STR, "target", "The hash target"},
                 {RPCResult::Type::NUM_TIME, "mintime", "The minimum timestamp appropriate for the next block time, expressed in " + UNIX_EPOCH_TIME},
-                {RPCResult::Type::ARR, "mutable", "list of ways the block template may be changed",
+                {RPCResult::Type::ARR, "mutable", "Allowed template changes. Custom lip005 jobs fix the parent and ordered transactions.",
                 {
                     {RPCResult::Type::STR, "value", "A way the block template may be changed, e.g. 'time', 'transactions', 'prevblock'"},
                 }},
@@ -890,8 +890,11 @@ static RPCHelpMan getblocktemplate()
 
     UniValue aMutable(UniValue::VARR);
     aMutable.push_back("time");
-    aMutable.push_back("transactions");
-    aMutable.push_back("prevblock");
+    // A custom job binds the pool's instructions to this parent and transaction list.
+    if (!job) {
+        aMutable.push_back("transactions");
+        aMutable.push_back("prevblock");
+    }
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("capabilities", aCaps);

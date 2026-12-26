@@ -479,7 +479,7 @@ BOOST_AUTO_TEST_CASE(IncomingPaymentFollowsReorgAndReconfirmation)
         BOOST_CHECK_EQUAL(GetBalance(m_live_wallet).m_mine_trusted, 0);
     }
 
-    BOOST_REQUIRE(m_sender.RebroadcastTransaction(payment.tx->GetHash()));
+    BOOST_REQUIRE(m_sender.RebroadcastTransaction(payment.tx->GetHash()) == RebroadcastResult::SUBMITTED);
     const CBlock reconfirming_block = MineAndScanSender();
     const std::vector<mw::Hash> output_ids = reconfirming_block.mweb_block.GetOutputIDs();
     BOOST_CHECK(std::find(output_ids.begin(), output_ids.end(), *payment.recipient_output) != output_ids.end());

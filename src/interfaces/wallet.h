@@ -39,6 +39,7 @@ struct bilingual_str;
 namespace wallet {
 class CCoinControl;
 class CWallet;
+enum class RebroadcastResult;
 enum isminetype : unsigned int;
 struct ChangePosition;
 struct CRecipient;
@@ -191,11 +192,11 @@ public:
         std::vector<bilingual_str>& errors,
         uint256& bumped_txid) = 0;
 
-    //! Return whether transaction can be rebroadcast.
-    virtual bool transactionCanBeRebroadcast(const uint256& txid) = 0;
+    //! Return whether the transaction can be retried and whether it requires LIP005 approval.
+    virtual bool transactionCanBeRebroadcast(const uint256& txid, bool& lip005_hold) = 0;
 
-    //! Rebroadcast transaction.
-    virtual bool rebroadcastTransaction(const uint256& txid) = 0;
+    //! Retry the selected transaction only if its hold status still matches the user's decision.
+    virtual wallet::RebroadcastResult rebroadcastTransaction(const uint256& txid, bool approve_lip005) = 0;
 
     //! Get a transaction.
     virtual CTransactionRef getTx(const uint256& txid) = 0;

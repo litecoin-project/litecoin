@@ -835,6 +835,7 @@ RPCHelpMan listwallettransactions();
 RPCHelpMan listsinceblock();
 RPCHelpMan gettransaction();
 RPCHelpMan abandontransaction();
+RPCHelpMan approvelip005transaction();
 RPCHelpMan rescanblockchain();
 RPCHelpMan abortrescan();
 
@@ -845,6 +846,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &abandontransaction},
         {"wallet", &abortrescan},
         {"wallet", &addmultisigaddress},
+        {"wallet", &approvelip005transaction},
         {"wallet", &backupwallet},
         {"wallet", &bumpfee},
         {"wallet", &psbtbumpfee},

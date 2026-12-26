@@ -16,6 +16,7 @@
 #include <qt/guiutil.h>
 #include <qt/optionsmodel.h>
 #include <util/strencodings.h>
+#include <wallet/ismine.h>
 
 #include <QMessageBox>
 
@@ -34,6 +35,7 @@ namespace {
 struct PSBTRecipient {
     enum class Kind {
         PAYMENT,     //!< Value the transaction pays to the destination.
+        CHANGE,      //!< A deposit returns part of the funding to this wallet.
         PEGIN,       //!< Value moved into the MWEB that the PSBT does not account for.
         UNCONFIRMED, //!< A payment the MWEB side is stated to make, which nobody here can rely on.
     };
@@ -84,6 +86,20 @@ std::vector<PSBTRecipient> GetPSBTRecipients(const PartiallySignedTransaction& p
         }
     }
     return recipients;
+}
+
+// Only attribute change when the reviewing wallet owns the optional output
+// and all ordinary funding. A rollover's treasury input belongs to the peg.
+bool IsLIP005Change(interfaces::Wallet& wallet, const PartiallySignedTransaction& psbt,
+                    const CMutableTransaction& tx, bool rollover)
+{
+    if (tx.vout.size() != 3 || !(wallet.txoutIsMine(AnyOutput{COutPoint{tx.GetHash(), 2}, tx.vout[2]}) & wallet::ISMINE_ALL)) return false;
+    for (size_t i = rollover ? 1 : 0; i < tx.vin.size(); ++i) {
+        CTxOut prevout;
+        if (!psbt.inputs.at(i).GetUTXO(prevout) ||
+            !(wallet.txoutIsMine(AnyOutput{tx.vin[i].prevout, prevout}) & wallet::ISMINE_ALL)) return false;
+    }
+    return true;
 }
 
 //! The value of the peg-in outputs that name a kernel.
@@ -322,6 +338,9 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
                 .arg(QString::fromStdString(HexStr(deposit->registration)))
                 .arg(QString::fromStdString(HexStr(deposit->recipient))) + "<br>");
             recipients.erase(recipients.begin(), recipients.begin() + 2);
+            if (m_wallet_model && recipients.size() == 1 && IsLIP005Change(m_wallet_model->wallet(), psbtx, tx, rollover)) {
+                recipients.front().kind = PSBTRecipient::Kind::CHANGE;
+            }
         }
     }
     for (const PSBTRecipient& recipient : recipients) {
@@ -332,6 +351,9 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
         case PSBTRecipient::Kind::PAYMENT:
             totalAmount += recipient.amount;
             tx_description.append(tr(" * Sends %1 to %2").arg(amount).arg(address));
+            break;
+        case PSBTRecipient::Kind::CHANGE:
+            tx_description.append(tr(" * Returns %1 in change to %2").arg(amount).arg(address));
             break;
         case PSBTRecipient::Kind::PEGIN:
             totalAmount += recipient.amount;

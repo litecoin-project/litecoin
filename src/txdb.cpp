@@ -321,6 +321,54 @@ bool CCoinsViewDB::GetLIP005Undo(const uint256& block, lip005::UndoRecord& recor
     }
 }
 
+bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
+{
+    AssertLockHeld(cs_main);
+    // Disconnecting every available block can take the tip all the way to
+    // the most recent pruned block. Keep a full undo window even at that tip.
+    const CBlockIndex* horizon = &tip;
+    while (horizon->pprev && (horizon->nStatus & BLOCK_HAVE_UNDO)) horizon = horizon->pprev;
+    const int through = horizon->nHeight - reserve;
+    if (through <= 0) return true;
+
+    // The block index is committed before the coins flush. If that flush or
+    // this cleanup is interrupted, the same prefix is rediscovered at startup
+    // without relying on dirty index entries or a DB_HEAD_BLOCKS marker.
+    const auto key = std::make_pair(DB_LIP005, uint8_t{'U'});
+    std::pair<int32_t, uint256> pruned{};
+    try {
+        if (m_flush_failed || GetBestBlock() != tip.GetBlockHash()) return false;
+        if (m_db->Exists(key) && (!m_db->Read(key, pruned) || pruned.first <= 0 || pruned.first > tip.nHeight ||
+            tip.GetAncestor(pruned.first)->GetBlockHash() != pruned.second)) {
+            return error("Inconsistent LIP005 prune position");
+        }
+        if (pruned.first >= through) return true;
+        const auto snapshot = GetLIP005Snapshot();
+        if (!snapshot || snapshot->version != 1 || snapshot->block != tip.GetBlockHash()) return false;
+        while (pruned.first < through) {
+            lip005::Batch changes;
+            changes.tip = snapshot;
+            // A block file may contain nonconsecutive heights. Advance only
+            // over a fully pruned prefix. Retry gaps on the next prune pass.
+            while (pruned.first < through && changes.undo.size() < 4096) {
+                const auto* index = tip.GetAncestor(pruned.first + 1);
+                if (index->nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO)) break;
+                pruned = {index->nHeight, index->GetBlockHash()};
+                changes.SetUndo(pruned.second, std::nullopt);
+            }
+            if (changes.undo.empty()) break;
+            CDBBatch batch{*m_db};
+            if (!lip005::WriteBatch(*m_db, batch, changes)) return false;
+            // The cursor, undo erasures and final payload releases move together.
+            batch.Write(key, pruned);
+            if (!m_db->WriteBatch(batch, true)) return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        return error("LIP005 prune cleanup failed: %s", e.what());
+    }
+}
+
 bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) {
     if (peg && peg->tip && (peg->tip->version != 1 || peg->tip->block != hashBlock)) {
         m_flush_failed = true;

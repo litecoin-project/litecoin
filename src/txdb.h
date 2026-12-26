@@ -74,6 +74,8 @@ public:
                     lip005::Batch* peg = nullptr) override;
     std::shared_ptr<const lip005::Snapshot> GetLIP005Snapshot() const override;
     bool GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const override;
+    /** Reconcile peg undo with the durable block index after pruning or an interrupted flush. */
+    [[nodiscard]] bool PruneLIP005Undo(const CBlockIndex& tip, int reserve) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     std::unique_ptr<CCoinsViewCursor> Cursor() const override;
     CDBWrapper* GetDB() noexcept { return m_db.get(); }
     bool FlushFailed() const { return m_flush_failed; }

@@ -57,6 +57,130 @@ def exchange(left, right, kind, *, forward=True):
     return first[5:], second[5:]
 
 
+def exercise_deferred_handoff(framework, scope, now, first, second):
+    """Resume on an existing backup during initial sync and a new one after sync."""
+    from test_framework.lip007 import GENESIS, HEADER
+
+    node = framework.nodes[1]
+    parent = bytes.fromhex(node.getlip007info(scope)["tips"]["sidechain"])
+    initial = parent.hex() == GENESIS
+    first_id, target = (hash256(b"LIP7/id" + block[:HEADER.size]) for block in (first, second))
+    args = node.extra_args + [f"-lip007registration={scope['registration']}"]
+    inbound = ("127.0.0.1", p2p_port(7))
+
+    def check_waiting(peer):
+        # The reply proves a full poll at the frozen time. A premature
+        # GETBLOCK or GETHEADERS would arrive before this MISSING response.
+        peer.sendall(message(4, first_id))
+        assert_equal(frame(peer, 9)[5:], b"\x04" + first_id)
+
+    def connect_backup(peer, announcement):
+        peer.sendall(receive(peer, 134))
+        if not initial:
+            assert_equal(frame(peer, 1)[5:], parent)
+        peer.sendall(message(1, announcement))
+        check_waiting(peer)
+
+    if initial:
+        framework.log.info("Keep synchronized genesis, queued payment and work during first-child deferral")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.settimeout(30)
+            listener.listen(1)
+            framework.restart_node(1, extra_args=args + [f"-lip007connect=127.0.0.1:{listener.getsockname()[1]}"])
+            with listener.accept()[0] as source:
+                source.settimeout(30)
+                source.sendall(receive(source, 134))
+                assert_equal(frame(source, 1)[5:], parent)
+                source.sendall(message(1, parent))
+                framework.wait_until(lambda: not node.getlip007info(scope)["syncing"], timeout=30)
+                info = node.getlip007info(scope)
+                assert info["eligible"]
+                assert_equal(info["tips"]["sidechain"], GENESIS)
+
+                # Recreate the first native job while its timestamp is current.
+                # Submit the nonce only after the peer has supplied the block.
+                node.setmocktime(now + 7201)
+                body = first[HEADER.size:]
+                payment = body[8:]
+                assert_equal(struct.unpack("<II", body[:8]), (1, len(payment)))
+                queued = node.submitlip007transaction(scope, info["tips"], payment.hex())
+                assert_equal(queued["status"], "queued")
+                assert_equal(frame(source, 6)[5:].hex(), queued["txid"])
+                job = node.getlip007job(scope, info["tips"], 0, framework.reward)
+                assert_equal(bytes.fromhex(job["header"])[:-8], first[:HEADER.size - 8])
+                assert_equal(bytes.fromhex(job["body"]), body)
+                node.setmocktime(now)
+                source.sendall(message(1, first_id))
+                assert_equal(frame(source, 2)[5:37], first_id)
+                source.sendall(message(3, parent + struct.pack("<H", 1) + first[:HEADER.size]))
+                assert_equal(frame(source, 4)[5:], first_id)
+                source.sendall(message(5, first))
+                check_waiting(source)
+                assert_equal(node.getlip007info(scope), info)
+                assert_equal(node.getlip007job(scope, info["tips"], 0, framework.reward)["body"], job["body"])
+                nonce = first[HEADER.size - 8:HEADER.size]
+                assert_equal(node.submitlip007work(scope, job["jobid"], nonce.hex())["status"], "deferred")
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.settimeout(30)
+        listener.listen(1)
+        framework.restart_node(1, extra_args=args + [
+            f"-lip007connect=127.0.0.1:{listener.getsockname()[1]}",
+            f"-lip007bind={inbound[0]}:{inbound[1]}",
+        ])
+        node.setmocktime(now)
+        with listener.accept()[0] as source, socket.create_connection(inbound, timeout=30) as backup:
+            listener.close()  # The original source cannot reconnect.
+            source.settimeout(30)
+            source.sendall(receive(source, 134))
+            assert_equal(frame(source, 1)[5:], parent)
+            if not initial:
+                # Complete initial sync first. No saved initial target can
+                # restart this download if the handoff loses the branch.
+                source.sendall(message(1, parent))
+                framework.wait_until(lambda: not node.getlip007info(scope)["syncing"], timeout=30)
+
+            connect_backup(backup, parent)
+            source.sendall(message(1, target))
+            assert_equal(frame(source, 2)[5:37], target)
+            source.sendall(message(3, parent + struct.pack("<H", 2) + first[:HEADER.size] + second[:HEADER.size]))
+            assert_equal(frame(source, 4)[5:], first_id)
+            source.sendall(message(5, first))
+            check_waiting(source)
+            assert_equal(node.getlip007info(scope)["syncing"], initial)
+
+            source.shutdown(socket.SHUT_WR)
+            assert_equal(source.recv(1), b"")
+            check_waiting(backup)
+            with socket.create_connection(inbound, timeout=30) as replacement:
+                # Advertising the unfinished branch cannot bypass the wait,
+                # even when this replacement becomes the only surviving peer.
+                connect_backup(replacement, target)
+                survivor, departing = (backup, replacement) if initial else (replacement, backup)
+                departing.shutdown(socket.SHUT_WR)
+                assert_equal(departing.recv(1), b"")
+                check_waiting(survivor)
+
+                node.setmocktime(now + 1)
+                if not initial:
+                    assert_equal(frame(survivor, 1)[5:], first_id)
+                request = frame(survivor, 2)[5:]
+                assert_equal(request[:32], target)
+                assert_equal(request[33:65], first_id)
+                assert_equal(node.getlip007info(scope)["syncing"], initial)
+                survivor.sendall(message(3, first_id + struct.pack("<H", 1) + second[:HEADER.size]))
+                assert_equal(frame(survivor, 4)[5:], target)
+                node.setmocktime(now + 31)
+                survivor.sendall(message(5, second))
+                assert_equal(frame(survivor, 1)[5:], target)
+                assert_equal(node.getlip007info(scope)["tips"]["sidechain"], target.hex())
+
+    framework.restart_node(1, extra_args=args)
+    node.setmocktime(now + 31)
+
+
 def exercise_reconnect(framework, scope, owner, key):
     from test_framework.lip007 import sign_transaction, solve
 

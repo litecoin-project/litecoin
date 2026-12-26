@@ -4,6 +4,8 @@
 #include <node/lip007_sync.h>
 #include <test/util/lip007.h>
 
+#include <set>
+
 namespace {
 using namespace lip007_test;
 
@@ -246,6 +248,53 @@ BOOST_AUTO_TEST_CASE(retry_deferred_download_after_eviction_or_failed_replay)
     local.SetPublishing(true);
     BOOST_REQUIRE(local.Poll(chain, local_mining, tip, NOW));
     BOOST_CHECK(local.TakeOutput() == Frame(1, id));
+}
+
+BOOST_AUTO_TEST_CASE(disconnect_during_deferred_download)
+{
+    const auto first = Mine(*remote.Selected(), tip, NOW + MAX_FUTURE_SECONDS + 1);
+    const auto child = first.header.GetID();
+    BOOST_REQUIRE(remote.Submit(EncodeBlock(first), tip, NOW + 1) == SubmitStatus::ACCEPTED);
+    const auto second = Mine(*remote.Selected(), tip, first.header.time + 1);
+    const auto target = second.header.GetID();
+    local.SetPublishing(false);
+    peer.SetPublishing(false);
+    BOOST_REQUIRE(local.Receive(peer.Hello(), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(peer.Receive(local.Hello(), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(peer.Receive(Frame(1, chain.Genesis()), chain, local_mining, tip, NOW));
+
+    BOOST_REQUIRE(local.Receive(Frame(1, target), chain, local_mining, tip, NOW));
+    BOOST_CHECK(!local.TakeOutput().empty());
+    Bytes headers;
+    CVectorWriter{SER_NETWORK, 0, headers, 0, chain.Genesis(), uint16_t{2}, first.header, second.header};
+    BOOST_REQUIRE(local.Receive(Frame(3, headers), chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput() == Frame(4, child));
+    BOOST_REQUIRE(local.Receive(Frame(5, EncodeBlock(first)), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(chain.HasDeferred(child));
+    BOOST_CHECK(local.TakeOutput().empty() && local.Complete());
+    BOOST_CHECK(!local.TakeUnavailable(false));
+
+    const auto retry = local.TakeUnavailable(true);
+    BOOST_REQUIRE(retry && retry->target == target && retry->child == child);
+    // A replacement advertises this exact target before the clock moves.
+    // Preserve the announcement without starting a second header download.
+    BOOST_REQUIRE(local.DeferredTarget() == target);
+    const std::set<uint256> handoffs{target};
+    BOOST_REQUIRE(peer.Receive(Frame(1, target), chain, local_mining, tip, NOW, handoffs));
+    BOOST_CHECK(peer.RemoteTip() == target && !peer.Target());
+    BOOST_REQUIRE(peer.Poll(chain, local_mining, tip, NOW, handoffs));
+    BOOST_CHECK(peer.TakeOutput().empty());
+    BOOST_REQUIRE_EQUAL(chain.RetryDeferred(tip, NOW + 1), 1U);
+    BOOST_REQUIRE(peer.Resume(*retry));
+    BOOST_REQUIRE(peer.Poll(chain, local_mining, tip, NOW + 1, handoffs));
+    Bytes locator;
+    CVectorWriter{SER_NETWORK, 0, locator, 0, target, uint8_t{2}, child, chain.Genesis()};
+    BOOST_CHECK(peer.TakeOutput() == Frame(2, locator));
+    BOOST_REQUIRE(peer.Receive(Headers(child, second.header), chain, local_mining, tip, NOW + 1));
+    BOOST_CHECK(peer.TakeOutput() == Frame(4, target));
+    BOOST_REQUIRE(peer.Receive(Frame(5, EncodeBlock(second)), chain, local_mining, tip, NOW + 2));
+    BOOST_REQUIRE(chain.Selected() && chain.Selected()->tip.id == target);
+    BOOST_CHECK_EQUAL(chain.Accepted().size(), 2U);
 }
 
 BOOST_AUTO_TEST_CASE(retry_rejected_deferred_proof_on_another_stream)

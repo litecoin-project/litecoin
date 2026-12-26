@@ -32,9 +32,15 @@ import struct
 import time
 from typing import List
 
-import litecoin_scrypt
 from test_framework.siphash import siphash256
 from test_framework.util import assert_equal
+
+try:
+    from litecoin_scrypt import getPoWHash as get_pow_hash
+except ImportError:
+    # The optional native extension may be absent on a clean CI worker.
+    def get_pow_hash(header):
+        return hashlib.scrypt(header, salt=header, n=1024, r=1, p=1, dklen=32)
 
 MAX_LOCATOR_SZ = 101
 MAX_BLOCK_WEIGHT = 4000000
@@ -822,7 +828,7 @@ class CBlockHeader:
             r += struct.pack("<I", self.nNonce)
             self.sha256 = uint256_from_str(hash256(r))
             self.hash = hash256(r)[::-1].hex()
-            self.scrypt256 = uint256_from_str(litecoin_scrypt.getPoWHash(r))
+            self.scrypt256 = uint256_from_str(get_pow_hash(r))
 
     def rehash(self):
         self.sha256 = None

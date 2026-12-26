@@ -51,6 +51,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
                                     {**request, "lip005": {"tip": info["bestblock"], "scripts": [], "payouts": []}})
         template = node.getblocktemplate(request)
         assert_equal(template["rules"].count("!lip005"), int(active))
+        assert_equal(template["mutable"], ["time", "transactions", "prevblock"])
         assert_equal(template["height"], info["height"] + 1)
         assert_equal(template["previousblockhash"], info["bestblock"])
 
@@ -67,11 +68,16 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         job = {"tip": before["bestblock"], "scripts": [script.hex()], "payouts": []}
         template = node.getblocktemplate({**ordinary, "lip005": {**job, "extraweight": 316}})
         assert_equal(template["lip005"], job)
+        assert_equal(template["mutable"], ["time"])
         assert_equal(template["previousblockhash"], job["tip"])
         assert_equal(template["transactions"], [])
-        assert "lip005" not in node.getblocktemplate(ordinary)
+        generic = node.getblocktemplate(ordinary)
+        assert "lip005" not in generic
+        assert_equal(generic["mutable"], ["time", "transactions", "prevblock"])
         empty = {**job, "scripts": []}
-        assert_equal(node.getblocktemplate({**ordinary, "lip005": empty})["lip005"], empty)
+        customized = node.getblocktemplate({**ordinary, "lip005": empty})
+        assert_equal(customized["lip005"], empty)
+        assert_equal(customized["mutable"], ["time"])
         for invalid in (
             {"scripts": [script.hex(), script.hex()]},
             {"scripts": [CScript([OP_RETURN, b"LIP5\x01\x03" + bytes(32)]).hex()]},

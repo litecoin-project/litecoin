@@ -15,7 +15,7 @@ from test_framework.lip007 import test_lip007
 from test_framework.messages import COIN, CTxOut, MWEBBlock, from_hex, tx_from_hex
 from test_framework.script import CScript, OP_CHECKSIG, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
 from test_framework.test_framework import LitecoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 START = 1700000000
 GENESIS = bytes.fromhex("d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e")
@@ -33,6 +33,8 @@ class LIP005EscrowTest(LitecoinTestFramework):
 
     def add_options(self, parser):
         modes = parser.add_mutually_exclusive_group()
+        modes.add_argument("--offer-selection", action="store_true",
+                           help="Exercise full withdrawal capacity and conditional voting through the last block")
         modes.add_argument("--wallet-drain", action="store_true",
                            help="Keep the losing wallet offline until the full payout drains escrow")
         modes.add_argument("--full-payout", action="store_true",
@@ -206,7 +208,8 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(active["escrow"], 0)
 
         scope = check_lip007_wallet(self, reg)
-        short_run = not (self.options.full_payout or self.options.wallet_drain or self.options.retirement)
+        short_run = not (self.options.full_payout or self.options.wallet_drain or self.options.retirement
+                         or self.options.offer_selection)
         if short_run:
             self.log.info("Decline an active registration with a different genesis before opening its history")
             self.restart_node(0, extra_args=[*miner.extra_args, f"-lip007registration={unsupported}"])
@@ -217,7 +220,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert not (Path(miner.datadir) / "sidechains" / scope["networkgenesis"] / unsupported).exists()
 
             self.log.info("Start at activation and recover that checkpoint before the first deposit")
-            args = miner.extra_args + [f"-lip007registration={reg}"]
+            args = miner.extra_args + [f"-lip007registration={reg}", "-mempoolfullrbf=1"]
             for _ in range(2):
                 self.restart_node(0, extra_args=args)
                 miner.setmocktime(START + 8065)
@@ -262,14 +265,38 @@ class LIP005EscrowTest(LitecoinTestFramework):
         loser = funder.signrawtransactionwithwallet(candidate["hex"], [], "ALL")
         assert loser["complete"]
         assert miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
+        if short_run:
+            self.log.info("Reject both package orders for disjoint deposits to the same registration")
+            for package in ([winner, loser["hex"]], [loser["hex"], winner]):
+                verdict = miner.testmempoolaccept(package)
+                assert_equal(verdict[1]["reject-reason"], "lip005-conflict")
+                assert_equal(miner.getrawmempool(), [])
+
+            # The replacement spends the winner's funding as an ordinary
+            # payment. It pays a higher fee and is valid on its own.
+            assert miner.getmempoolinfo()["fullrbf"]
+            payment = miner.createrawtransaction([{"txid": funding_id, "vout": 0}],
+                                                 [{miner.getnewaddress(address_type="bech32"): Decimal("99.999")}])
+            replacement = miner.signrawtransactionwithwallet(payment)["hex"]
+            assert miner.testmempoolaccept([replacement])[0]["allowed"]
         txid = miner.sendrawtransaction(winner)
-        assert not miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
+        assert_equal(miner.testmempoolaccept([loser["hex"]])[0]["reject-reason"], "lip005-conflict")
+        if short_run:
+            self.log.info("Keep the deposit against a higher-fee replacement under full RBF")
+            assert_raises_rpc_error(-26, "lip005-replacement-disallowed", miner.sendrawtransaction, replacement)
+            assert_equal(miner.getrawmempool(), [txid])
         losing_id = other.sendrawtransaction(loser["hex"])
         child = other.createrawtransaction([{"txid": losing_id, "vout": 2}],
                                            [{funder.getnewaddress(address_type="bech32"): coin["amount"] - Decimal("10.0002")}])
-        child_id = other.sendrawtransaction(receiver.signrawtransactionwithwallet(child)["hex"])
+        signed_child = receiver.signrawtransactionwithwallet(child)["hex"]
+        child_id = other.sendrawtransaction(signed_child)
         self.losing_branch = (losing_id, child_id)
         if short_run:
+            assert_raises_rpc_error(-26, "lip005-conflict", miner.submitpackage, [loser["hex"], signed_child])
+            assert_equal(miner.getrawmempool(), [txid])
+            assert_raises_rpc_error(-5, "non-wallet", funder.approvelip005transaction, "00" * 32)
+            other.syncwithvalidationinterfacequeue()
+            assert_raises_rpc_error(-4, "no active LIP005 hold", funder.approvelip005transaction, losing_id)
             # A peer can already have a valid block containing the losing
             # branch. Save it without changing the wallet's submission policy.
             alternate = self.build_block(8066, miner=other)
@@ -304,6 +331,11 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(other.listwallets(), [])
         else:
             self.check_losing_wallet()
+            if short_run:
+                self.log.info("Decline a stale held deposit without releasing it or its child")
+                funder = other.get_wallet_rpc(self.default_wallet_name)
+                assert_raises_rpc_error(-25, "remains on hold", funder.approvelip005transaction, losing_id)
+                self.check_losing_wallet()
             other.invalidateblock(paid.hash)
             self.check_losing_wallet()
             if short_run:
@@ -326,6 +358,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
                         assert not detail.get("lip005_hold")
                 funder = other.get_wallet_rpc(self.default_wallet_name)
                 assert any(c.get("txid") == child_id for c in funder.listunspent(1))
+                assert_raises_rpc_error(-4, "no active LIP005 hold", funder.approvelip005transaction, losing_id)
                 other.invalidateblock(alternate.hash)
                 other.syncwithvalidationinterfacequeue()
                 for name in self.losing_wallets:
@@ -336,6 +369,19 @@ class LIP005EscrowTest(LitecoinTestFramework):
                 self.restart_node(1, extra_args=other.extra_args + ["-persistmempool=0"])
                 other.setmocktime(START + 8065)
                 self.check_losing_wallet()
+
+                self.log.info("Approve the eligible deposit in one wallet and keep independent holds intact")
+                funder = other.get_wallet_rpc(self.default_wallet_name)
+                receiver = other.get_wallet_rpc("recipient")
+                assert_raises_rpc_error(-25, "remains on hold", receiver.approvelip005transaction, child_id)
+                assert_equal(funder.approvelip005transaction(losing_id), losing_id)
+                other.syncwithvalidationinterfacequeue()
+                assert_equal(other.getrawmempool(), [losing_id])
+                assert not funder.gettransaction(losing_id).get("lip005_hold")
+                assert_raises_rpc_error(-4, "no active LIP005 hold", funder.approvelip005transaction, losing_id)
+                assert funder.gettransaction(child_id)["lip005_hold"]
+                assert receiver.gettransaction(losing_id)["lip005_hold"]
+                assert receiver.gettransaction(child_id)["lip005_hold"]
         other.invalidateblock(block.hash)
         assert_equal(other.getblockcount(), 8064)
         assert_equal(other.getrawmempool(), [])

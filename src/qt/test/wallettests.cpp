@@ -36,6 +36,9 @@
 #include <wallet/coincontrol.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
+#ifdef USE_SQLITE
+#include <wallet/sqlite.h>
+#endif
 #include <wallet/test/psbt_test_utils.h>
 #include <wallet/wallet.h>
 
@@ -58,6 +61,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -803,6 +807,10 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
     const auto id = lip005::RegistrationId(network, 1, uint256{7}, 1);
     const CScript treasury = lip005::TreasuryScript(id);
     const COutPoint funding{uint256{9}, 1};
+    const COutPoint extra{uint256{9}, 2};
+    const COutPoint shared{uint256{9}, 3};
+    const CTxDestination mine = WitnessV0KeyHash(test.coinbaseKey.GetPubKey());
+    const CTxDestination external = WitnessV0KeyHash{};
     const COutPoint old{uint256{10}, 0};
     const auto install = [&](const COutPoint& outpoint) {
         lip005::State state;
@@ -822,8 +830,11 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
     };
     {
         LOCK(cs_main);
-        const auto script = GetScriptForDestination(WitnessV0KeyHash(test.coinbaseKey.GetPubKey()));
-        manager.ActiveChainstate().CoinsTip().AddCoin(funding, Coin{CTxOut{10 * COIN + 10000, script}, 3, false}, false);
+        auto& view = manager.ActiveChainstate().CoinsTip();
+        const auto script = GetScriptForDestination(mine);
+        view.AddCoin(funding, Coin{CTxOut{10 * COIN + 10000, script}, 3, false}, false);
+        view.AddCoin(extra, Coin{CTxOut{2 * COIN, script}, 3, false}, false);
+        view.AddCoin(shared, Coin{CTxOut{2 * COIN, GetScriptForDestination(external)}, 3, false}, false);
     }
     for (bool topup : {false, true}) {
         install(topup ? old : COutPoint{});
@@ -832,6 +843,33 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
         tx.vin.emplace_back(funding);
         tx.vout.emplace_back((topup ? 110 : 10) * COIN, treasury);
         tx.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{id, uint256{3}}));
+
+        // Keep output 2 visible in every preview. Only a return to the
+        // funding wallet is excluded from the total paid to others.
+        const auto check_preview = [&](WalletModel* model, const COutPoint& input, const CTxDestination& dest, bool change) {
+            auto payment = tx;
+            payment.vin.emplace_back(input);
+            payment.vout.emplace_back(2 * COIN, GetScriptForDestination(dest));
+            PSBTOperationsDialog preview(nullptr, model, &client);
+            preview.openWithPSBT(PartiallySignedTransaction(payment, topup ? 2 : 0));
+            auto* description = preview.findChild<QTextEdit*>("transactionDescription");
+            QVERIFY(description);
+            const QString text = description->toPlainText();
+            const auto ltc = [](CAmount value) { return BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, value); };
+            QVERIFY(text.contains("Deposits " + ltc(10 * COIN)));
+            const QString line = change ? "Returns %1 in change to %2" : "Sends %1 to %2";
+            QVERIFY(text.contains(line.arg(ltc(2 * COIN)).arg(QString::fromStdString(EncodeDestination(dest)))));
+            QCOMPARE(text.count("Sends "), change ? 0 : 1);
+            QVERIFY(text.contains("Pays transaction fee: " + ltc(10000)));
+            const auto unit = client.getOptionsModel()->getDisplayUnit();
+            QVERIFY(text.contains("Total Amount: " + BitcoinUnits::formatWithUnit(unit, (change ? 10 : 12) * COIN,
+                false, BitcoinUnits::SeparatorStyle::ALWAYS)));
+        };
+        check_preview(&wallet, extra, mine, true);
+        check_preview(&watch_only, extra, mine, true);
+        check_preview(&wallet, extra, external, false);
+        check_preview(nullptr, extra, mine, false);
+        check_preview(&wallet, shared, mine, false);
 
         // Review with no signing wallet. Neither button can be used, but
         // the node can verify the deposit and resolve its previous outputs.
@@ -905,6 +943,59 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
             QVERIFY2(test.m_node.chain->isInMempool(tx.GetHash()), qPrintable(status->text()));
         }
     }
+}
+
+// Exercise a held descendant through the transaction view. The native wallet
+// and functional tests cover the competing treasury which originally set the hold.
+void TestLIP005Retry(TransactionView& view, CWallet& wallet, const uint256& txid)
+{
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.mapWallet.at(txid).m_lip005_hold = true;
+        QVERIFY(wallet::WalletBatch{wallet.GetDatabase()}.WriteTx(wallet.mapWallet.at(txid)));
+    }
+    const auto held = [&] { LOCK(wallet.cs_wallet); return wallet.mapWallet.at(txid).m_lip005_hold; };
+    QSignalSpy messages(&view, &TransactionView::message);
+    QString prompt;
+    view.focusTransaction(txid);
+    AnswerMessageBox(QMessageBox::Cancel, &prompt);
+    QVERIFY(QMetaObject::invokeMethod(&view, "rebroadcastTx"));
+    QVERIFY(prompt.contains(QString::fromStdString(txid.GetHex())));
+    QVERIFY(messages.isEmpty() && held());
+
+    // A change during confirmation must be reported and leave the hold intact.
+    view.focusTransaction(txid);
+    QTimer::singleShot(0, [&wallet] { wallet.SetBroadcastTransactions(false); });
+    AnswerMessageBox(QMessageBox::Yes);
+    QVERIFY(QMetaObject::invokeMethod(&view, "rebroadcastTx"));
+    wallet.SetBroadcastTransactions(true);
+    QCOMPARE(messages.size(), 1);
+    QCOMPARE(messages.takeFirst().at(0).toString(), QString("Rebroadcast failed"));
+    QVERIFY(held());
+
+#ifdef USE_SQLITE
+    // Refuse writes on this in-memory database for one approval only.
+    auto* db = dynamic_cast<wallet::SQLiteDatabase*>(&wallet.GetDatabase());
+    QVERIFY(db);
+    view.focusTransaction(txid);
+    AnswerMessageBox(QMessageBox::Yes);
+    QCOMPARE(sqlite3_exec(db->m_db, "PRAGMA query_only = ON", nullptr, nullptr, nullptr), SQLITE_OK);
+    const bool invoked = QMetaObject::invokeMethod(&view, "rebroadcastTx");
+    QCOMPARE(sqlite3_exec(db->m_db, "PRAGMA query_only = OFF", nullptr, nullptr, nullptr), SQLITE_OK);
+    QVERIFY(invoked);
+    QCOMPARE(messages.size(), 1);
+    const auto warning = messages.takeFirst();
+    QCOMPARE(warning.at(0).toString(), QString("Transaction submitted, hold remains"));
+    QVERIFY(warning.at(1).toString().contains(QString::fromStdString(txid.GetHex())));
+    QVERIFY(held());
+#endif
+
+    view.focusTransaction(txid);
+    AnswerMessageBox(QMessageBox::Yes);
+    QVERIFY(QMetaObject::invokeMethod(&view, "rebroadcastTx"));
+    QCOMPARE(messages.size(), 1);
+    QCOMPARE(messages.takeFirst().at(0).toString(), QString("Transaction submitted"));
+    QVERIFY(!held());
 }
 
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.
@@ -988,6 +1079,7 @@ void TestGUI(interfaces::Node& node)
     QCOMPARE(transactionTableModel->rowCount({}), 107);
     QVERIFY(FindTx(*transactionTableModel, txid1).isValid());
     QVERIFY(FindTx(*transactionTableModel, txid2).isValid());
+    TestLIP005Retry(transactionView, *wallet, txid1);
 
     // Call bumpfee. Test disabled, canceled, enabled, then failing cases.
     // Litecoin: Disable BumpFee tests

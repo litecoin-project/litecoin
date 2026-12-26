@@ -2969,7 +2969,8 @@ bool Chainstate::FlushStateToDisk(
                 const auto* durable = m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock());
                 const auto* target = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
                 int peg_limit = durable && target ? LastCommonAncestor(durable, target)->nHeight : 0;
-                peg_limit = std::min(peg_limit, m_chain.Height() - static_cast<int>(MIN_BLOCKS_TO_KEEP));
+                // DisconnectTip may flush before m_chain moves to the shorter target.
+                if (target) peg_limit = std::min(peg_limit, target->nHeight - static_cast<int>(MIN_BLOCKS_TO_KEEP));
                 if (gArgs.IsArgSet("-lip007registration")) {
                     // This instance replays its journal from the deciding block.
                     peg_limit = std::min<int64_t>(peg_limit, int64_t{*activation} + int64_t{lip005::LIFECYCLE_WINDOW} - 1);
@@ -2992,14 +2993,6 @@ bool Chainstate::FlushStateToDisk(
             }
             if (!setFilesToPrune.empty()) {
                 fFlushForPrune = true;
-                if (m_params.GetConsensus().lip005_height) {
-                    for (const auto* index : m_blockman.m_dirty_blockindex) {
-                        if (index->nHeight > 0 && index->nHeight <= last_prune && !(index->nStatus & BLOCK_HAVE_UNDO) &&
-                            m_chain.Contains(index)) {
-                            CoinsTip().PruneLIP005Undo(index->GetBlockHash());
-                        }
-                    }
-                }
                 if (!m_blockman.m_have_pruned) {
                     m_blockman.m_block_tree_db->WriteFlag("prunedblockfiles", true);
                     m_blockman.m_have_pruned = true;
@@ -3069,6 +3062,12 @@ bool Chainstate::FlushStateToDisk(
             // Flush the chainstate (which may refer to block index entries).
             if (!CoinsTip().Flush())
                 return AbortNode(state, "Failed to write to coin database");
+            if (fFlushForPrune && m_params.GetConsensus().lip005_height) {
+                const auto* target = m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock());
+                if (!target || !CoinsDB().PruneLIP005Undo(*target, MIN_BLOCKS_TO_KEEP)) {
+                    return AbortNode(state, "Failed to prune LIP005 undo");
+                }
+            }
             nLastFlush = nNow;
             full_flush_completed = true;
             TRACE5(utxocache, flush,
@@ -4837,7 +4836,7 @@ bool Chainstate::LoadChainTip()
     const auto& consensus = m_params.GetConsensus();
     if (CheckLIP005View(coins_cache, consensus, pindex) != LIP005Readiness::READY ||
         (consensus.lip005_height && !CheckLIP005Origins(coins_cache.GetLIP005State(), *pindex))) {
-        return error("LoadChainTip(): LIP005 chainstate unavailable, rebuild with -reindex-chainstate");
+        return error("LoadChainTip(): LIP005 chainstate unavailable, rebuild with %s", fPruneMode ? "-reindex" : "-reindex-chainstate");
     }
     if (tip == pindex) return true;
     m_chain.SetTip(*pindex);
@@ -5032,7 +5031,7 @@ bool Chainstate::ReplayBlocks()
 {
     LOCK(cs_main);
 
-    CCoinsView& db = this->CoinsDB();
+    auto& db = this->CoinsDB();
     CCoinsViewCache cache(&db);
 
     std::vector<uint256> hashHeads = db.GetHeadBlocks();
@@ -5044,25 +5043,30 @@ bool Chainstate::ReplayBlocks()
         const auto* index = m_blockman.LookupBlockIndex(old_hash);
         if (!tip || !index || !tip->Matches(consensus, index->nHeight, old_hash) ||
             !CheckLIP005Origins(tip->state, *index)) {
-            return error("ReplayBlocks(): incompatible LIP005 history, rebuild with -reindex-chainstate");
+            return error("ReplayBlocks(): incompatible LIP005 history, rebuild with %s", fPruneMode ? "-reindex" : "-reindex-chainstate");
         }
-        // A clean tip alone does not guarantee that a disconnect can restore
-        // the parent. Verify every retained record and its payloads before
-        // exposing the view to RPC, relay or mining.
+        // Older pruned databases may have discarded peg undo at the first
+        // missing block undo. Check the entire reserve at the lowest reachable
+        // tip before exposing the view, even when the current tip is clean.
+        const CBlockIndex* lowest_tip{nullptr};
         for (const CBlockIndex* cursor = index; cursor->pprev; cursor = cursor->pprev) {
             if (ShutdownRequested()) return false;
-            const int depth = index->nHeight - cursor->nHeight;
-            if (depth >= static_cast<int>(MIN_BLOCKS_TO_KEEP) && !(cursor->nStatus & BLOCK_HAVE_UNDO)) break;
+            if (!lowest_tip && !(cursor->nStatus & BLOCK_HAVE_UNDO)) lowest_tip = cursor;
+            if (lowest_tip && lowest_tip->nHeight - cursor->nHeight >= static_cast<int>(MIN_BLOCKS_TO_KEEP)) break;
             lip005::UndoRecord undo;
             if (!db.GetLIP005Undo(cursor->GetBlockHash(), undo) || undo.height != cursor->nHeight ||
                 undo.parent != cursor->pprev->GetBlockHash() || undo.checksum != undo.Checksum(cursor->GetBlockHash())) {
-                return error("ReplayBlocks(): invalid LIP005 undo at height %d, rebuild with -reindex-chainstate", cursor->nHeight);
+                return error("ReplayBlocks(): invalid LIP005 undo at height %d, rebuild with %s", cursor->nHeight,
+                             fPruneMode ? "-reindex" : "-reindex-chainstate");
             }
+        }
+        if (hashHeads.empty() && m_blockman.m_have_pruned && !db.PruneLIP005Undo(*index, MIN_BLOCKS_TO_KEEP)) {
+            return error("ReplayBlocks(): interrupted LIP005 prune cleanup failed");
         }
     }
     if (hashHeads.empty()) return true;
     if (consensus.lip005_height && !tip) {
-        return error("ReplayBlocks(): no verified LIP005 starting point, rebuild with -reindex-chainstate");
+        return error("ReplayBlocks(): no verified LIP005 starting point, rebuild with %s", fPruneMode ? "-reindex" : "-reindex-chainstate");
     }
 
     uiInterface.ShowProgress(_("Replaying blocks…").translated, 0, false);
@@ -5126,6 +5130,9 @@ bool Chainstate::ReplayBlocks()
         return error("ReplayBlocks(): inconsistent reconstructed LIP005 chainstate");
     }
     if (!cache.Flush()) return error("ReplayBlocks(): failed to flush recovered chainstate");
+    if (consensus.lip005_height && m_blockman.m_have_pruned && !db.PruneLIP005Undo(*pindexNew, MIN_BLOCKS_TO_KEEP)) {
+        return error("ReplayBlocks(): interrupted LIP005 prune cleanup failed");
+    }
     uiInterface.ShowProgress("", 100, false);
     return true;
 }

@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -64,7 +65,12 @@ class ScopedSyncWriteFailure final : public leveldb::DB, private leveldb::WriteB
         wrote_snapshot |= key == "L";
         wrote_undo |= key.size() == 33 && key[0] == 'L';
     }
-    void Delete(const leveldb::Slice& key) override { erased_heads |= key == "H"; }
+    void Delete(const leveldb::Slice& key) override
+    {
+        erased_heads |= key == "H";
+        erased_undo |= key.size() == 33 && key[0] == 'L';
+        erased_payload |= key.size() == 34 && key[0] == 'L' && key[1] == 'P';
+    }
 
 public:
     explicit ScopedSyncWriteFailure(CDBWrapper& wrapper) : m_wrapper{wrapper}, m_db{wrapper.pdb}
@@ -74,6 +80,7 @@ public:
     ~ScopedSyncWriteFailure() override { m_wrapper.pdb = m_db; }
 
     bool wrote_best{false}, wrote_snapshot{false}, wrote_undo{false}, erased_heads{false};
+    bool erased_undo{false}, erased_payload{false};
 
     leveldb::Status Write(const leveldb::WriteOptions& options, leveldb::WriteBatch* batch) override
     {
@@ -335,6 +342,10 @@ CTransactionRef FirstDeposit(const uint256& registration, const COutPoint& fundi
 
 struct LIP005DiskSetup : ChainTestingSetup {
     LIP005DiskSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=1"}} {}
+};
+
+struct LIP005PruneSetup : ChainTestingSetup {
+    LIP005PruneSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=1", "-fastprune=1", "-vbparams=mweb:-2:0"}} {}
 };
 
 struct LIP005ActivationSetup : TestingSetup {
@@ -1656,15 +1667,30 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
         if (height % 4096 == 0 || height == voted || height == rejected) BOOST_REQUIRE(m_cache->Flush());
     }
     Reopen(nullptr);
-    // As in FlushStateToDisk, load the UTXO head before pruning at an unchanged tip.
     BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected));
     BOOST_REQUIRE(m_cache->GetLIP005State().registrations.at(registration).pending.empty());
     lip005::UndoRecord record;
     BOOST_REQUIRE(m_db->GetLIP005Undo(hash_at(voted), record));
     BOOST_CHECK_EQUAL(record.undo.changed.at(registration).scores.at(bundle), 0U);
-    m_cache->PruneLIP005Undo(hash_at(proposed));
-    m_cache->PruneLIP005Undo(hash_at(voted));
-    BOOST_REQUIRE(m_cache->Flush());
+    // Use the production cleanup path with a pruned prefix ending exactly
+    // one rollback reserve beyond the score change.
+    std::vector<CBlockIndex> indices(rejected + MIN_BLOCKS_TO_KEEP + 1);
+    std::vector<uint256> hashes(indices.size());
+    for (uint32_t height = 0; height < indices.size(); ++height) {
+        auto& index = indices[height];
+        hashes[height] = hash_at(height);
+        index.phashBlock = &hashes[height];
+        index.nHeight = height;
+        if (height) index.pprev = &indices[height - 1];
+        index.BuildSkip();
+    }
+    {
+        LOCK(cs_main);
+        for (size_t i = voted + MIN_BLOCKS_TO_KEEP + 1; i < indices.size(); ++i) {
+            indices[i].nStatus |= BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO;
+        }
+        BOOST_REQUIRE(m_db->PruneLIP005Undo(indices[rejected], MIN_BLOCKS_TO_KEEP));
+    }
     Reopen(nullptr);
     BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected));
     BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(proposed), record));
@@ -1690,12 +1716,120 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
     for (uint32_t height = rejected; height <= rejected + MIN_BLOCKS_TO_KEEP; ++height) advance(height);
     BOOST_REQUIRE(m_cache->Flush());
     BOOST_REQUIRE(m_db->GetDB()->Exists(payload));
-    m_cache->PruneLIP005Undo(hash_at(rejected));
-    BOOST_REQUIRE(m_cache->Flush());
+    {
+        LOCK(cs_main);
+        for (auto& index : indices) index.nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+        indices.back().nStatus |= BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO;
+        BOOST_REQUIRE(m_db->PruneLIP005Undo(indices.back(), MIN_BLOCKS_TO_KEEP));
+        BOOST_REQUIRE(m_db->GetLIP005Undo(hash_at(rejected), record));
+        indices.back().nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+        ScopedSyncWriteFailure failure{*m_db->GetDB()};
+        BOOST_CHECK(!m_db->PruneLIP005Undo(indices.back(), MIN_BLOCKS_TO_KEEP));
+        BOOST_CHECK(failure.erased_undo && failure.erased_payload);
+    }
+    Reopen(nullptr);
+    BOOST_REQUIRE(m_db->GetLIP005Undo(hash_at(rejected), record));
+    BOOST_REQUIRE(m_db->GetDB()->Exists(payload));
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(m_db->PruneLIP005Undo(indices.back(), MIN_BLOCKS_TO_KEEP));
+    }
     Reopen(nullptr);
     BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected + MIN_BLOCKS_TO_KEEP));
     BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(rejected), record));
     BOOST_CHECK(!m_db->GetDB()->Exists(payload));
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_interrupted_prune_restart, LIP005PruneSetup)
+{
+    node::ChainstateLoadOptions options;
+    options.mempool = m_node.mempool.get();
+    options.prune = true;
+    const auto restart = [&] {
+        SyncWithValidationInterfaceQueue();
+        m_node.chainman = std::make_unique<ChainstateManager>(ChainstateManager::Options{Params(), GetAdjustedTime});
+        return node::LoadChainstate(*m_node.chainman, m_cache_sizes, options);
+    };
+    BOOST_REQUIRE(std::get<0>(restart()) == node::ChainstateLoadStatus::SUCCESS);
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    MineToHeight(m_node, P2WSH_OP_TRUE, 900);
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().FlushStateToDisk(state, FlushStateMode::ALWAYS));
+
+    uint256 removed, retained, accessible;
+    lip005::UndoRecord oldest;
+    {
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        auto& manager = m_node.chainman->m_blockman;
+        auto& db = chain.CoinsDB();
+        // Interrupt after the block-index write and unlink. There are no
+        // dirty indices or pending coins batches to signal the missing cleanup.
+        const int last = chain.m_chain[MIN_BLOCKS_TO_KEEP + 1]->nFile;
+        BOOST_REQUIRE_LT(last, chain.m_chain[chain.m_chain.Height() - MIN_BLOCKS_TO_KEEP]->nFile);
+        std::set<int> files;
+        for (int file = 0; file <= last; ++file) {
+            manager.PruneOneBlockFile(file);
+            files.insert(file);
+        }
+        manager.m_have_pruned = true;
+        BOOST_REQUIRE(manager.m_block_tree_db->WriteFlag("prunedblockfiles", true));
+        BOOST_REQUIRE(manager.WriteBlockIndexDB());
+        node::UnlinkPrunedFiles(files);
+        const auto* first = manager.GetFirstStoredBlock(*chain.m_chain.Tip());
+        const int cutoff = first->nHeight - 1 - static_cast<int>(MIN_BLOCKS_TO_KEEP);
+        BOOST_REQUIRE_GT(cutoff, 0);
+        removed = chain.m_chain[cutoff]->GetBlockHash();
+        retained = chain.m_chain[cutoff + 1]->GetBlockHash();
+        accessible = first->GetBlockHash();
+        BOOST_REQUIRE(db.GetHeadBlocks().empty());
+        {
+            ScopedSyncWriteFailure failure{*db.GetDB()};
+            BOOST_CHECK(!chain.ReplayBlocks());
+            BOOST_CHECK(failure.erased_undo);
+        }
+        lip005::UndoRecord record;
+        BOOST_REQUIRE(db.GetLIP005Undo(removed, record));
+
+        // Simulate an upgrade with the oldest required peg undo already
+        // pruned. The current tip and every reversible block are intact.
+        BOOST_REQUIRE(db.GetLIP005Undo(retained, oldest));
+        BOOST_REQUIRE(db.GetDB()->Erase(std::make_pair(uint8_t{'L'}, retained), true));
+    }
+    {
+        const auto [status, message] = restart();
+        BOOST_REQUIRE(status == node::ChainstateLoadStatus::FAILURE);
+        BOOST_CHECK(message.original.find("-reindex ") != std::string::npos);
+        BOOST_CHECK(message.original.find("-reindex-chainstate") == std::string::npos);
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        BOOST_CHECK(!chain.LIP005Ready());
+        BOOST_CHECK(!chain.CanFlushToDisk());
+        auto& db = chain.CoinsDB();
+        lip005::UndoRecord record;
+        BOOST_CHECK(db.GetLIP005Undo(removed, record)); // No cleanup before validation.
+        BOOST_REQUIRE(db.GetDB()->Write(std::make_pair(uint8_t{'L'}, retained), oldest, true));
+    }
+
+    // A successful retry must survive a second clean reopen.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto [status, message] = restart();
+        BOOST_REQUIRE_MESSAGE(status == node::ChainstateLoadStatus::SUCCESS, message.original);
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        BOOST_CHECK(chain.LIP005Ready());
+        auto& db = chain.CoinsDB();
+        lip005::UndoRecord record;
+        BOOST_CHECK(!db.GetLIP005Undo(removed, record));
+        BOOST_CHECK(db.GetLIP005Undo(retained, record));
+        BOOST_CHECK(db.GetLIP005Undo(accessible, record));
+        if (attempt) BOOST_REQUIRE(db.GetDB()->Erase(std::make_pair(uint8_t{'L'}, accessible), true));
+    }
+    // Required undo is still mandatory even outside the last 288 heights.
+    const auto [status, message] = restart();
+    BOOST_CHECK(status == node::ChainstateLoadStatus::FAILURE);
+    BOOST_CHECK(message.original.find("-reindex ") != std::string::npos);
+    BOOST_CHECK(message.original.find("-reindex-chainstate") == std::string::npos);
 }
 
 BOOST_FIXTURE_TEST_CASE(lip005_startup_final_sync_failure, LIP005DiskSetup)

@@ -278,8 +278,11 @@ void Peer::YieldDroppedProof(const Chain& chain)
 std::optional<Peer::Download> Peer::TakeUnavailable(bool disconnected)
 {
     if (m_unavailable) return std::exchange(m_unavailable, std::nullopt);
-    // A rejected proof or interrupted stream leaves the request outstanding.
-    if (!disconnected || !m_target || !m_request || m_request->kind == Kind::GETTX) return std::nullopt;
+    if (!disconnected || !m_target) return std::nullopt;
+    // A deferred block has consumed its GETBLOCK request, but later children
+    // still need a source. Its proof lives in the shared validation queue.
+    if (m_deferred) return Download{*m_target, m_deferred};
+    if (!m_request || m_request->kind == Kind::GETTX) return std::nullopt;
     Download download{*m_target, std::nullopt};
     if (m_request->kind == Kind::GETBLOCK) download.child = m_request->id;
     return download;
@@ -315,7 +318,8 @@ bool Peer::Resume(const Download& download)
     return true;
 }
 
-bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now)
+bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
+                   const std::set<uint256>& handoffs)
 {
     if (chain.Network() != m_network || chain.GetProfile().registration != m_registration) return false;
     const auto& genesis = chain.Lookup(chain.Genesis())->tip;
@@ -350,7 +354,9 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
         ClearDownload();
     }
     if (!m_target && m_latest) {
-        if (!chain.Lookup(*m_latest)) m_target = m_latest;
+        // Keep the remote TIP for initial synchronization, but let the
+        // transport resume a handed-off target from its validated child.
+        if (!handoffs.count(*m_latest) && !chain.Lookup(*m_latest)) m_target = m_latest;
         m_latest.reset();
     }
     if (m_target && !m_deferred) {
@@ -376,9 +382,10 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
     return true;
 }
 
-bool Peer::Poll(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now)
+bool Peer::Poll(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
+                const std::set<uint256>& handoffs)
 {
-    if (m_failed || !Advance(chain, mining, snapshot, now)) {
+    if (m_failed || !Advance(chain, mining, snapshot, now, handoffs)) {
         m_failed = true;
         return false;
     }
@@ -386,9 +393,9 @@ bool Peer::Poll(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, 
 }
 
 bool Peer::Receive(Span<const unsigned char> chunk, Chain& chain, Mining& mining,
-                   const LitecoinSnapshot& snapshot, uint64_t now)
+                   const LitecoinSnapshot& snapshot, uint64_t now, const std::set<uint256>& handoffs)
 {
-    if (!Poll(chain, mining, snapshot, now)) return false;
+    if (!Poll(chain, mining, snapshot, now, handoffs)) return false;
     try {
         // Copy at most one bounded frame. Validate the prefix as soon as it
         // arrives, before buffering any bytes of its declared payload.
@@ -420,7 +427,7 @@ bool Peer::Receive(Span<const unsigned char> chunk, Chain& chain, Mining& mining
                 }
             }
             m_in.clear();
-            if (!Poll(chain, mining, snapshot, now)) return false;
+            if (!Poll(chain, mining, snapshot, now, handoffs)) return false;
         }
     } catch (const std::ios_base::failure&) {
         m_failed = true;
