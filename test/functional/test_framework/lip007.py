@@ -71,7 +71,7 @@ def check_pool_template(template, requested):
     assert_equal(template["lip005"], {**requested, "payouts": payouts})
 
 
-def check_pool_block(template, block, commitment, script_sig, body_size):
+def check_pool_block(template, block, commitment, script_sig, body_size, *, padding=None):
     """Verify the precise transaction list and output layout of this pool's final job."""
     coinbase = block.vtx[0]
     stripped = coinbase.serialize_without_witness()
@@ -95,16 +95,32 @@ def check_pool_block(template, block, commitment, script_sig, body_size):
     assert_equal(coinbase.wit.vtxinwit[0].scriptWitness.stack, [bytes(32)])
     witness = get_witness_script(block.calc_witness_merkle_root(), 0)
     assert_equal(witness.hex(), template["default_witness_commitment"])
-    assert_equal([(out.nValue, out.scriptPubKey.hex()) for out in coinbase.vout], [
-        (template["coinbasevalue"], CScript([OP_TRUE]).hex()),
-        *((0, script) for script in scripts),
-        (0, commitment.hex()), (0, witness.hex()),
-    ])
+    outputs = [(template["coinbasevalue"], CScript([OP_TRUE]).hex())]
+    if padding is not None:
+        outputs.append((0, padding.hex()))
+    outputs.extend((0, script) for script in scripts)
+    outputs.extend([(0, commitment.hex()), (0, witness.hex())])
+    assert_equal([(out.nValue, out.scriptPubKey.hex()) for out in coinbase.vout], outputs)
     assert_equal(block.hashMerkleRoot, block.calc_merkle_root())
     assert block.get_weight() <= template["weightlimit"]
     sigops = 4 * get_legacy_sigopcount_tx(coinbase, accurate=False)
     assert sigops + sum(tx["sigops"] for tx in template["transactions"]) <= template["sigoplimit"]
     return size
+
+
+def padded_parent(block, size, *, litecoin_only=False):
+    """Keep the requested LIP005 outputs and pad the stripped coinbase to an exact size."""
+    parent = deepcopy(block)
+    coinbase = parent.vtx[0]
+    if litecoin_only:
+        coinbase.vout.pop(-2)  # Remove the auxiliary commitment, leaving the witness commitment last.
+    # Eight value bytes, three CompactSize bytes, OP_RETURN and a three-byte PUSHDATA2 prefix.
+    padding = CScript([OP_RETURN, bytes(size - len(coinbase.serialize_without_witness()) - 15)])
+    coinbase.vout.insert(1, CTxOut(0, padding))
+    assert_equal(len(coinbase.serialize_without_witness()), size)
+    coinbase.rehash()
+    parent.hashMerkleRoot = parent.calc_merkle_root()
+    return parent, padding
 
 
 def aux_proof(node, job, *, payout=None, include_parent=False):
@@ -126,6 +142,8 @@ def aux_proof(node, job, *, payout=None, include_parent=False):
     # stays below 253, so its CompactSize length is unchanged.
     extranonce = CScript([bytes(8)])
     extraweight = 4 * (len(CTxOut(0, commitment).serialize()) + len(extranonce) - 1)
+    if include_parent:
+        extraweight += 4 * 65_537  # Reserve room for the largest padded variant before transaction selection.
     template = node.getblocktemplate({
         "rules": ["segwit", "mweb", "lip005"],
         "lip005": {**instructions, "extraweight": extraweight},
@@ -168,9 +186,20 @@ def aux_proof(node, job, *, payout=None, include_parent=False):
         assert_raises(error, check_pool_block, template, edited, commitment, final_sig, body_size)
 
     if payout is not None:
+        # Dropping a payout can leave a valid Litecoin block if the miner also
+        # gives up the fee and rebuilds both commitments. It still breaks this job.
+        registration = job["scope"]["registration"]
+        before = node.getlip005registration(registration, instructions["tip"])
         bad = deepcopy(block)
         bad.vtx.pop(1)
+        bad.vtx[0].vout[0].nValue -= payout["fee"]
+        bad.vtx[0].vout.pop()
+        add_witness_commitment(bad)
         reject(bad)
+        proposal = {"mode": "proposal", "data": bad.serialize().hex()}
+        assert_equal(node.getblocktemplate(proposal), None)
+        assert_equal(node.getblocktemplate({**proposal, "lip005": template["lip005"]}), "lip005-mismatch")
+        assert_equal(node.getlip005registration(registration, instructions["tip"]), before)
         bad = deepcopy(block)
         bad.vtx.insert(1, deepcopy(block.vtx[1]))
         reject(bad)
@@ -193,24 +222,31 @@ def aux_proof(node, job, *, payout=None, include_parent=False):
     bad = deepcopy(block)
     bad.vtx[0].vout.insert(-1, CTxOut(0, commitment))
     reject(bad)
-    bad = deepcopy(block)
-    # One extra output with an 8-byte value and a 3-byte script length.
-    padding = 65_537 - len(coinbase.serialize_without_witness()) - 11
-    bad.vtx[0].vout.insert(1, CTxOut(0, bytes(padding)))
-    assert_equal(len(bad.vtx[0].serialize_without_witness()), 65_537)
-    reject(bad, ValueError)
     assert_equal(check_aux_size(3_933_128, 65_536, 32), 66_645)
     assert_raises(ValueError, check_aux_size, 3_933_129, 65_536, 32)
     assert_raises(ValueError, check_aux_size, body_size, 1, 33)
 
     target = int.from_bytes(bytes.fromhex(job["target"]), "little")
+    padding = None
     if include_parent:
+        # The combined job stops one byte over the auxiliary limit. A pool
+        # can explicitly rebuild for Litecoin alone with all its peg instructions.
+        oversized, _ = padded_parent(block, 65_537)
+        reject(oversized, ValueError)
+        standalone, _ = padded_parent(block, 65_537, litecoin_only=True)
+        proposal = {"mode": "proposal", "data": standalone.serialize().hex()}
+        assert_equal(node.getblocktemplate(proposal), None)
+        assert_equal(node.getblocktemplate({**proposal, "lip005": template["lip005"]}), None)
+
+        # Solve the exact-limit job for submission to both chains in both orders.
+        block, padding = padded_parent(block, 65_536)
+        coinbase = block.vtx[0]
         target = min(target, int(template["target"], 16))
     parent = solve(CBlockHeader.serialize(block), 4, target.to_bytes(32, "little").hex())
     block.nNonce = int.from_bytes(parent[-4:], "little")
     assert_equal(CBlockHeader.serialize(block), parent)
     assert_equal(parent[4:36], bytes.fromhex(job["reference"]["hash"])[::-1])
-    proof_size = check_pool_block(template, block, commitment, final_sig, body_size)
+    proof_size = check_pool_block(template, block, commitment, final_sig, body_size, padding=padding)
     stripped = coinbase.serialize_without_witness()
     leaves = [hash256(tx.serialize_without_witness()) for tx in block.vtx]
     siblings = []
@@ -265,7 +301,7 @@ def exercise_initial_sync(framework, restart, scope, height, tip, owner):
         info = observer.getlip007info(scope)
         assert_equal(info, {
             "scope": scope, "tips": {"litecoin": tip, "sidechain": None},
-            "heights": {"litecoin": height, "sidechain": None}, "reference": None,
+            "heights": {"litecoin": height, "sidechain": None}, "reference": None, "litecoinlag": None,
             "eligible": False, "state": "active", "syncing": True,
         })
         stale = {"litecoin": tip, "sidechain": GENESIS}
@@ -379,6 +415,7 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
         assert_equal(node.getlip007info(scope), {
             "scope": scope, "tips": tips, "heights": {"litecoin": height, "sidechain": 0},
             "reference": {"height": activation_height, "hash": activation},
+            "litecoinlag": height - activation_height,
             "eligible": True, "state": "active", "syncing": False,
         })
         assert_equal(node.getlip007account(scope, tips, owner_program), {
@@ -418,6 +455,7 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
     })
     framework.wait_until(lambda: other.getlip007info(scope)["tips"] == next_tips)
     for node in (miner, other):
+        assert_equal(node.getlip007info(scope)["litecoinlag"], 0)
         account = node.getlip007account(scope, next_tips, owner_program)
         assert_equal(account["pending"], peg["escrow"])
         assert_equal(account["spendable"], 0)
@@ -469,9 +507,13 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
         other.invalidateblock(tip)
         displaced = other.getlip007info(scope)
         assert_equal(displaced["tips"]["sidechain"], aux["child"])
+        # The previous AuxPoW child references the tip before the 23-block maturity wait.
+        assert_equal(displaced["litecoinlag"], 22)
         assert_equal(other.getlip007account(scope, displaced["tips"], owner_program)["nextsequence"], 0)
         other.reconsiderblock(tip)
-        assert_equal(other.getlip007info(scope)["tips"], final_tips)
+        restored = other.getlip007info(scope)
+        assert_equal(restored["tips"], final_tips)
+        assert_equal(restored["litecoinlag"], 0)
         assert_equal(other.getlip007account(scope, final_tips, owner_program)["nextsequence"], 3)
     if owner_key is not None:
         restart(0)
@@ -482,8 +524,10 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
         exercise_votes(framework, scope, final_tips, owner_program, owner_key)
         if not (framework.options.full_payout or drain):
             from test_framework.lip007_mining import exercise_mining_boundaries
+            from test_framework.lip007_offers import exercise_queue_conflicts
             exercise_mining_boundaries(framework, scope, owner_program, owner_key)
             exercise_combined_submission(framework, scope, activation, owner_program, owner_key)
+            exercise_queue_conflicts(framework, scope, owner_program, owner_key)
             exercise_reconnect(framework, scope, owner_program, owner_key)
 
 
@@ -754,6 +798,7 @@ def check_unmatched_sync(framework, scope, owner, request, tips, now, args):
             assert_equal(info["tips"], {"litecoin": decision, "sidechain": None})
             assert_equal(info["heights"]["sidechain"], None)
             assert_equal(info["reference"], None)
+            assert_equal(info["litecoinlag"], None)
             for rpc, params in (
                 (node.getlip007account, (owner,)),
                 (node.getlip007request, (request.hex(),)),
@@ -764,7 +809,9 @@ def check_unmatched_sync(framework, scope, owner, request, tips, now, args):
                 assert_raises_rpc_error(-28, "unavailable", rpc, scope, tips, *params)
             node.invalidateblock(decision)
             recovered = {"litecoin": previous, "sidechain": child.hex()}
-            assert_equal(node.getlip007info(scope)["tips"], recovered)
+            restored = node.getlip007info(scope)
+            assert_equal(restored["tips"], recovered)
+            assert_equal(restored["litecoinlag"], 0)
             assert_equal(node.getlip007account(scope, tips, owner)["status"], "stale")
             assert_equal(node.getlip007account(scope, recovered, owner)["reserved"], 0)
             node.reconsiderblock(decision)
@@ -1132,10 +1179,13 @@ def exercise_transactions(framework, scope, tips, owner, key, escrow):
             framework.wait_until(lambda: source.getlip007info(scope)["tips"] == tips)
             assert_equal(account(owner)["queued"], None)
 
+    # The AuxPoW child still commits to the original Litecoin reference.
+    assert_equal(source.getlip007info(scope)["litecoinlag"], 23)
     queue(transfer, 0)
     conflict = sign_transaction(key, reg, 0, fee + 1, action)
     assert_equal(source.submitlip007transaction(scope, tips, conflict.hex())["status"], "conflict")
     mine_child(3, transfer)
+    assert_equal(source.getlip007info(scope)["litecoinlag"], 0)
     assert_equal(source.submitlip007transaction(scope, tips, transfer.hex())["status"], "invalid")
     assert_equal(account(owner)["nextsequence"], 1)
     assert_equal(account(owner)["pending"], 0)

@@ -292,7 +292,7 @@ After B's 52,601st voting block, B has zero points and only 52,599 votes left. R
 
 A sidechain may repeat its last Litecoin reference. Nodes [compare branches](lip-005.md#committed-balances-and-tip-comparisons) by replaying later Litecoin events on a copy. Wallets can show pending changes, but funds become spendable only when a sidechain block processes them. Wallets and miners should refresh the reference before preparing new requests.
 
-During [recovery](implementation.md#status-during-recovery), `getlip007info` reports the validated Litecoin view when available. Without an eligible branch it returns `eligible=false` and a null sidechain tip, height and reference. Height zero identifies selected genesis.
+During [recovery](implementation.md#status-during-recovery), `getlip007info` reports the validated Litecoin view when available. The `litecoinlag` field counts Litecoin blocks since the selected sidechain's committed reference. Without an eligible branch the RPC returns `eligible=false` and a null sidechain tip, height, reference and lag. Height zero identifies selected genesis.
 
 | What changes | How the sidechain responds |
 |---|---|

@@ -17,6 +17,7 @@
   <ItemGroup>
     <ClCompile Include="..\..\src\libmw\test\framework\src\TxBuilder.cpp" />
     <ClCompile Include="..\..\src\libmw\test\framework\src\models\Tx.cpp" />
+    <ClCompile Include="..\..\src\libmw\test\tests\mmr\Test_LeafSet.cpp" />
     <ClCompile Include="..\..\src\test\*_properties.cpp" />
     <ClCompile Include="..\..\src\test\*_tests.cpp" />
     <ClCompile Include="..\..\src\test\gen\*_gen.cpp" />

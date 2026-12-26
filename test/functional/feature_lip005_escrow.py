@@ -140,6 +140,81 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert row["lip005_incomplete"]
             assert_equal((row["txid"], row["vout"], row["amount"]), (txid, 2, 2))
 
+        return txid
+
+    def check_exact_topups(self, reg, program, previous):
+        self.log.info("Replace a no-change top-up with an independently funded competing branch")
+        miner, other = self.nodes
+        # Split the 2 LTC returned by the shared top-up. Each wallet can fund
+        # its entire increase and fee without a third output in the deposit.
+        amounts = (COIN // 2, COIN)
+        fees = (1000, 2000)
+        funding_values = [Decimal(amount + fee) / COIN for amount, fee in zip(amounts, fees)]
+        outputs = [{node.getnewaddress(address_type="bech32"): value}
+                   for node, value in zip(self.nodes, funding_values)]
+        outputs.append({other.getrawchangeaddress("bech32"): 2 - sum(funding_values) - Decimal("0.00001")})
+        split = other.createrawtransaction([{"txid": previous, "vout": 2}], outputs)
+        funding = miner.sendrawtransaction(other.signrawtransactionwithwallet(split)["hex"])
+        parent = self.mine(miner.getblockcount() + 1)
+        before = miner.getlip005registration(reg, parent.hash)
+        balances = [node.getbalance() for node in self.nodes]
+        candidates = []
+        for index, node in enumerate(self.nodes):
+            unsigned = node.createlip005deposit(reg, parent.hash, program, amounts[index],
+                                                [{"txid": funding, "vout": index}], fees[index], None)
+            assert_equal(unsigned["escrowinput"], {"txid": previous, "vout": 0})
+            signed = node.signrawtransactionwithwallet(unsigned["hex"], [], "ALL")
+            assert signed["complete"]
+            assert_equal(len(tx_from_hex(signed["hex"]).vout), 2)
+            candidates.append(signed["hex"])
+
+        txids = [node.sendrawtransaction(raw) for node, raw in zip(self.nodes, candidates)]
+        height = miner.getblockcount() + 1
+        branches = []
+        for index, node in enumerate(self.nodes):
+            # Both top-ups spend the same treasury. Each node keeps its first choice.
+            assert not node.testmempoolaccept([candidates[1 - index]])[0]["allowed"]
+            assert_equal(node.getrawmempool(), [txids[index]])
+            block = self.build_block(height, miner=node)
+            assert_equal(block.vtx[1].hash, txids[index])
+            branches.append(block)
+
+        def check_winner(winner):
+            for index, node in enumerate(self.nodes):
+                node.syncwithvalidationinterfacequeue()
+                state = node.getlip005registration(reg, branches[winner].hash)
+                assert_equal(state["escrow"], before["escrow"] + amounts[winner])
+                assert_equal(state["outpoint"], {"txid": txids[winner], "vout": 0})
+                txid = txids[index]
+                detail = node.gettransaction(txid)
+                if index != winner:
+                    assert detail["confirmations"] <= 0
+                    assert_equal(node.getbalance(), balances[index])
+                    continue
+                amount = -Decimal(amounts[index]) / COIN
+                fee = -Decimal(fees[index]) / COIN
+                assert_equal(detail["confirmations"], 1)
+                assert not detail.get("lip005_hold")
+                assert_equal((detail["amount"], detail["fee"]), (amount, fee))
+                assert_equal(node.getbalance(), balances[index] + amount + fee)
+                for rows in (detail["details"], [r for r in node.listtransactions() if r["txid"] == txid]):
+                    row, = rows
+                    assert_equal((row["category"], row["vout"], row["amount"], row["fee"]), ("send", 0, amount, fee))
+                row, = node.listwallettransactions(txid)
+                assert_equal((row["vout"], row["amount"], row["fee"], row["net"]), (0, amount, fee, amount + fee))
+
+        for winner, block in enumerate(branches):
+            for index, node in enumerate(self.nodes):
+                if winner == 1:
+                    node.invalidateblock(branches[0].hash)
+                    assert_equal(node.getlip005registration(reg, parent.hash), before)
+                    assert node.gettransaction(txids[index])["confirmations"] <= 0
+                assert_equal(node.submitblock(block.serialize().hex()), None)
+            check_winner(winner)
+            for index in range(2):
+                self.restart_node(index)
+            check_winner(winner)
+
     def run_test(self):
         miner, other = self.nodes
         for node in self.nodes:
@@ -447,7 +522,8 @@ class LIP005EscrowTest(LitecoinTestFramework):
 
         test_lip007(self, reg, program, owner_key)
         if short_run:
-            self.check_shared_history(reg, program, second_id, external)
+            shared = self.check_shared_history(reg, program, second_id, external)
+            self.check_exact_topups(reg, program, shared)
         if self.options.wallet_drain:
             self.log.info("Recover the losing wallet after a complete treasury drain")
             assert_equal(other.listwallets(), [])

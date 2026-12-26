@@ -648,6 +648,9 @@ static RPCHelpMan getblocktemplate()
         RPCExamples{
                     HelpExampleCli("getblocktemplate", "'{\"rules\": [\"mweb\", \"segwit\", \"signet\"]}'")
             + HelpExampleRpc("getblocktemplate", "{\"rules\": [\"mweb\", \"segwit\", \"signet\"]}")
+            + "\nOn regtest when the next block enforces LIP005\n"
+            + HelpExampleCli("-regtest getblocktemplate", "'{\"rules\": [\"segwit\", \"mweb\", \"lip005\"]}'")
+            + R"({"jsonrpc": "1.0", "id": "pool", "method": "getblocktemplate", "params": [{"rules": ["segwit", "mweb", "lip005"]}]})" + "\n"
                 },
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {

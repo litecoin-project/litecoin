@@ -108,6 +108,43 @@ def exercise_deferred_handoff(framework, scope, now, first, second):
         check_waiting(peer)
 
     if initial:
+        def check_genesis_work(source):
+            info = node.getlip007info(scope)
+            assert info["eligible"]
+            assert_equal(info["tips"]["sidechain"], GENESIS)
+
+            # Recreate the first native job while its timestamp is current.
+            # Submit the nonce only after the peer has supplied the block.
+            node.setmocktime(now + 7201)
+            body = first[HEADER.size:]
+            payment = body[8:]
+            assert_equal(struct.unpack("<II", body[:8]), (1, len(payment)))
+            queued = node.submitlip007transaction(scope, info["tips"], payment.hex())
+            assert_equal(queued["status"], "queued")
+            assert_equal(frame(source, 6)[5:].hex(), queued["txid"])
+            job = node.getlip007job(scope, info["tips"], 0, framework.reward)
+            assert_equal(bytes.fromhex(job["header"])[:-8], first[:HEADER.size - 8])
+            assert_equal(bytes.fromhex(job["body"]), body)
+            node.setmocktime(now)
+            source.sendall(message(1, first_id))
+            assert_equal(frame(source, 2)[5:37], first_id)
+            source.sendall(message(3, parent + struct.pack("<H", 1) + first[:HEADER.size]))
+            assert_equal(frame(source, 4)[5:], first_id)
+            source.sendall(message(5, first))
+            check_waiting(source)
+            assert_equal(node.getlip007info(scope), info)
+            assert_equal(node.getlip007job(scope, info["tips"], 0, framework.reward)["body"], job["body"])
+            nonce = first[HEADER.size - 8:HEADER.size]
+            assert_equal(node.submitlip007work(scope, job["jobid"], nonce.hex())["status"], "deferred")
+
+        framework.log.info("Keep listener-only genesis, queued payment and work on the first inbound TIP")
+        framework.restart_node(1, extra_args=args + [f"-lip007bind={inbound[0]}:{inbound[1]}"])
+        with socket.create_connection(inbound, timeout=30) as source:
+            source.sendall(receive(source, 134))
+            assert_equal(frame(source, 1)[5:], parent)
+            # No configured upstream and no prior remote TIP at genesis.
+            check_genesis_work(source)
+
         framework.log.info("Keep synchronized genesis, queued payment and work during first-child deferral")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -120,33 +157,7 @@ def exercise_deferred_handoff(framework, scope, now, first, second):
                 assert_equal(frame(source, 1)[5:], parent)
                 source.sendall(message(1, parent))
                 framework.wait_until(lambda: not node.getlip007info(scope)["syncing"], timeout=30)
-                info = node.getlip007info(scope)
-                assert info["eligible"]
-                assert_equal(info["tips"]["sidechain"], GENESIS)
-
-                # Recreate the first native job while its timestamp is current.
-                # Submit the nonce only after the peer has supplied the block.
-                node.setmocktime(now + 7201)
-                body = first[HEADER.size:]
-                payment = body[8:]
-                assert_equal(struct.unpack("<II", body[:8]), (1, len(payment)))
-                queued = node.submitlip007transaction(scope, info["tips"], payment.hex())
-                assert_equal(queued["status"], "queued")
-                assert_equal(frame(source, 6)[5:].hex(), queued["txid"])
-                job = node.getlip007job(scope, info["tips"], 0, framework.reward)
-                assert_equal(bytes.fromhex(job["header"])[:-8], first[:HEADER.size - 8])
-                assert_equal(bytes.fromhex(job["body"]), body)
-                node.setmocktime(now)
-                source.sendall(message(1, first_id))
-                assert_equal(frame(source, 2)[5:37], first_id)
-                source.sendall(message(3, parent + struct.pack("<H", 1) + first[:HEADER.size]))
-                assert_equal(frame(source, 4)[5:], first_id)
-                source.sendall(message(5, first))
-                check_waiting(source)
-                assert_equal(node.getlip007info(scope), info)
-                assert_equal(node.getlip007job(scope, info["tips"], 0, framework.reward)["body"], job["body"])
-                nonce = first[HEADER.size - 8:HEADER.size]
-                assert_equal(node.submitlip007work(scope, job["jobid"], nonce.hex())["status"], "deferred")
+                check_genesis_work(source)
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

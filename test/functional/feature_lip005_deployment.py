@@ -3,8 +3,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Regtest LIP005 startup, full-history policy and next-block template rules."""
 
+import json
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from test_framework.blocktools import (
     NORMAL_GBT_REQUEST_PARAMS,
@@ -14,7 +17,7 @@ from test_framework.blocktools import (
 from test_framework.messages import CTxOut, hash256
 from test_framework.script import CScript, OP_RETURN
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_equal, assert_raises_rpc_error, get_rpc_proxy
 
 
 class LIP005DeploymentTest(BitcoinTestFramework):
@@ -65,7 +68,20 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         before = node.getlip005info()
         ordinary = {"rules": NORMAL_GBT_REQUEST_PARAMS["rules"] + ["lip005"]}
         job = {"tip": before["bestblock"], "scripts": [script.hex()], "payouts": []}
-        template = node.getblocktemplate({**ordinary, "lip005": {**job, "extraweight": 316}})
+        empty = {**job, "scripts": []}
+        ready = Barrier(2, timeout=30)
+
+        def pool_template(choices):
+            # Two pools sharing a parent must get their own choices on independent RPC connections.
+            pool = get_rpc_proxy(node.url, node.index, timeout=30, coveragedir=node.coverage_dir)
+            ready.wait()
+            return pool.getblocktemplate({**ordinary, "lip005": choices})
+
+        with ThreadPoolExecutor(max_workers=2) as pools:
+            template, customized = pools.map(pool_template, ({**job, "extraweight": 316}, empty))
+        assert_equal(customized["lip005"], empty)
+        assert_equal(customized["mutable"], ["time"])
+        assert_equal(customized["previousblockhash"], job["tip"])
         assert_equal(template["lip005"], job)
         assert_equal(template["mutable"], ["time"])
         assert_equal(template["previousblockhash"], job["tip"])
@@ -73,10 +89,6 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         generic = node.getblocktemplate(ordinary)
         assert "lip005" not in generic
         assert_equal(generic["mutable"], ["time", "transactions", "prevblock"])
-        empty = {**job, "scripts": []}
-        customized = node.getblocktemplate({**ordinary, "lip005": empty})
-        assert_equal(customized["lip005"], empty)
-        assert_equal(customized["mutable"], ["time"])
         for invalid in (
             {"scripts": [script.hex(), script.hex()]},
             {"scripts": [CScript([OP_RETURN, b"LIP5\x01\x03" + bytes(32)]).hex()]},
@@ -99,9 +111,10 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         assert_equal(node.getblocktemplate({**proposal, "lip005": {**job, "tip": "00" * 32}}), "lip005-mismatch")
         assert_raises_rpc_error(-8, "lip005", node.getblocktemplate,
                                 {**proposal, "lip005": {**job, "scripts": ["xx"]}})
-        missing = create_block(tmpl=template)
+        missing = create_block(tmpl=customized)
         add_witness_commitment(missing)
         missing_job = {"mode": "proposal", "data": missing.serialize().hex(), "lip005": job}
+        assert_equal(node.getblocktemplate({**missing_job, "lip005": empty}), None)
         assert_equal(node.getblocktemplate(missing_job), "lip005-mismatch")
         assert_equal(node.getlip005info(), before)
         block.solve()
@@ -168,6 +181,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         instance = Path(node.datadir) / "sidechains" / scope["networkgenesis"] / reg_id
         proposed = node.getlip007info(scope)
         assert_equal(proposed["state"], "proposed")
+        assert_equal(proposed["litecoinlag"], None)
         assert_equal(proposed["tips"], {"litecoin": tip, "sidechain": None})
         assert proposed["syncing"] and not proposed["eligible"]
         assert_raises_rpc_error(-28, "unavailable", node.submitlip007block, scope, "00")
@@ -196,7 +210,15 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         self.check_template(immediate, active=True)
         self.check_template(delayed, active=False)
 
-        self.log.info("Read a registration and its acknowledgment across restart and reorg")
+        self.log.info("Run the enforcing regtest examples from getblocktemplate help")
+        examples = immediate.help("getblocktemplate").splitlines()
+        cli = next(line for line in examples if "-regtest getblocktemplate" in line)
+        rpc = next(json.loads(line) for line in examples if line.startswith('{"jsonrpc"'))
+        assert_equal(rpc["method"], "getblocktemplate")
+        assert_equal(rpc["params"], [json.loads(cli.split("'")[1])])
+        assert_equal(immediate.getblocktemplate(*rpc["params"])["rules"].count("!lip005"), 1)
+
+        self.log.info("Check concurrent pool choices and read the registration and acknowledgment across reorg")
         self.check_registration(immediate)
 
         self.log.info("Require full validation even before the configured height")

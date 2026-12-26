@@ -5,10 +5,83 @@
 
 import struct
 
+from test_framework.key import ECKey
 from test_framework.lip007 import sign_transaction, solve
-from test_framework.messages import hash256
-from test_framework.script import CScript, OP_RETURN
+from test_framework.messages import hash256, sha256
+from test_framework.script import CScript, OP_CHECKSIG, OP_RETURN
 from test_framework.util import assert_equal, assert_raises_rpc_error
+
+
+def exercise_queue_conflicts(framework, scope, owner, key):
+    """Submit opposite fee orders to isolated nodes, then reconcile the same block."""
+    framework.log.info("Compare first-seen withdrawal fees and independent owner queues")
+    source, other = framework.nodes[:2]
+    tips = source.getlip007info(scope)["tips"]
+    assert_equal(other.getlip007info(scope)["tips"], tips)
+    reg = bytes.fromhex(scope["registration"])
+
+    def confirm():
+        nonlocal tips
+        job = source.getlip007job(scope, tips, 0, framework.reward)
+        header = solve(bytes.fromhex(job["header"]), 8, job["target"])
+        result = source.submitlip007work(scope, job["jobid"], header[-8:].hex())
+        assert_equal(result["status"], "accepted")
+        replay = other.submitlip007block(scope, header.hex() + job["body"])
+        assert_equal(replay["status"], "accepted")
+        tips = result["tips"]
+        assert_equal(replay["tips"], tips)
+
+    # Only a confirmed transfer can fund the independent sender.
+    sender_key = ECKey()
+    sender_key.generate(compressed=True)
+    sender = sha256(CScript([sender_key.get_pubkey().get_bytes(), OP_CHECKSIG]))
+    sequence = source.getlip007account(scope, tips, owner)["nextsequence"]
+    amount = 5000
+    funding = sign_transaction(key, reg, sequence, 0, struct.pack("<B32sQ", 0, sender, amount))
+    transfer = sign_transaction(sender_key, reg, 0, 0, struct.pack("<B32sQ", 0, bytes.fromhex(owner), amount))
+    assert_equal(source.submitlip007transaction(scope, tips, funding.hex())["status"], "queued")
+    assert_equal(source.submitlip007transaction(scope, tips, transfer.hex())["status"], "invalid")
+    confirm()
+
+    before = source.getlip007account(scope, tips, owner)
+    sequence = before["nextsequence"]
+    destination = b"\x00\x20" + bytes.fromhex(owner)
+    terms = struct.pack("<32sQIB", bytes.fromhex(owner), sequence, source.getblockcount(), len(destination))
+    net, share = 10000, 1000
+    reserved = net + share
+    terms += destination + struct.pack("<QQ", net, share)
+    request = hash256(b"LIP5/request" + reg + terms).hex()
+    action = b"LIP5\x01\x07" + reg + terms
+    variants = {fee: sign_transaction(key, reg, sequence, fee, action) for fee in (1000, 1001)}
+    txids = {fee: hash256(b"LIP7/regtest/tx" + raw).hex() for fee, raw in variants.items()}
+    assert txids[1000] != txids[1001]
+
+    for node, first, rival in ((source, 1000, 1001), (other, 1001, 1000)):
+        for fee, status in ((first, "queued"), (first, "duplicate"), (rival, "conflict")):
+            result = node.submitlip007transaction(scope, tips, variants[fee].hex())
+            assert_equal((result["status"], result["request"], result["txid"]), (status, request, txids[fee]))
+        assert_equal(node.submitlip007transaction(scope, tips, transfer.hex())["status"], "queued")
+        queued = {"sequence": sequence, "txid": txids[first]}
+        assert_equal(node.getlip007account(scope, tips, owner), {**before, "queued": queued})
+        record = node.getlip007request(scope, tips, request)
+        assert_equal((record["phase"], record["txid"], record["reserved"]), ("queued", txids[first], 0))
+        independent = node.getlip007account(scope, tips, sender.hex())
+        assert_equal(independent["queued"], {"sequence": 0, "txid": hash256(b"LIP7/regtest/tx" + transfer).hex()})
+        assert_equal(node.getlip007job(scope, tips, 0, framework.reward)["fees"], first)
+
+    # The second node must drop its local rival and reserve the winning terms once.
+    confirm()
+    for node in (source, other):
+        record = node.getlip007request(scope, tips, request)
+        assert_equal((record["phase"], record["txid"], record["reserved"]), ("unbundled", txids[1000], reserved))
+        account = node.getlip007account(scope, tips, owner)
+        assert_equal((account["nextsequence"], account["lastnonce"], account["queued"]), (sequence + 1, sequence, None))
+        assert_equal(account["reserved"], before["reserved"] + reserved)
+        assert_equal(account["spendable"], before["spendable"] + amount - reserved - 1000)
+        sender_account = node.getlip007account(scope, tips, sender.hex())
+        assert_equal(sender_account["nextsequence"], 1)
+        assert_equal(sender_account["spendable"], 0)
+        assert_equal(sender_account["queued"], None)
 
 
 def exercise_offers(framework, scope, tips, owner, key):

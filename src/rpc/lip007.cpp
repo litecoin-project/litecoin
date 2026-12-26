@@ -193,8 +193,13 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
                 state = "retired";
             }
         }
+        UniValue lag;
+        if (best && snapshot.active && best->tip.reference_height <= snapshot.height) {
+            lag = UniValue{snapshot.height - best->tip.reference_height};
+        }
         result.pushKV("heights", heights);
         result.pushKV("reference", best ? Reference(best->tip.reference, best->tip.reference_height) : UniValue{});
+        result.pushKV("litecoinlag", lag);
         result.pushKV("eligible", best != nullptr);
         result.pushKV("state", state);
         result.pushKV("syncing", service->Syncing());
@@ -326,8 +331,11 @@ RPCHelpMan Method(Action action, std::string name, std::string description, std:
 
 RPCHelpMan getlip007info()
 {
-    return Method(Action::INFO, "getlip007info", "Inspect the selected sidechain and its committed Litecoin reference.",
-                  {SCOPE}, "heights, reference, state, eligible and syncing");
+    return Method(Action::INFO, "getlip007info",
+                  "Inspect the selected sidechain and its committed Litecoin reference.\n"
+                  "litecoinlag is the number of Litecoin blocks between the committed reference and the validated tip "
+                  "(heights.litecoin - reference.height), or null if either is unavailable.",
+                  {SCOPE}, "heights, reference, litecoinlag, state, eligible and syncing");
 }
 
 RPCHelpMan getlip007account()

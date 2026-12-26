@@ -265,9 +265,10 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             available = chain != nullptr;
             if (available) {
                 const size_t accepted = chain->Accepted().size();
-                // A listener can already have local history before any peer
-                // arrives. A configured upstream must still supply its first TIP.
-                if (!waiting_for_tip && !initial_target && chain->Selected() && chain->Selected()->tip.height) caught_up = true;
+                // A listener can already be serving genesis. Its first inbound
+                // TIP must not suspend that view or discard pending work.
+                // Configured upstreams still have to complete the initial sync.
+                if (!waiting_for_tip && !initial_target && chain->Selected()) caught_up = true;
                 // A matching TIP must not race the handoff, even on the poll
                 // that discovers the source disconnect before RetryDownloads.
                 std::set<uint256> handoffs;
