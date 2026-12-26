@@ -25,6 +25,8 @@ public:
     struct Download {
         uint256 target;
         std::optional<uint256> child;
+        // A different TIP supersedes this download only for its own stream.
+        bool withdrawn{false};
     };
 
 private:

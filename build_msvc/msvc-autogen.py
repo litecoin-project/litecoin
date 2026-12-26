@@ -44,7 +44,8 @@ def parse_makefile(makefile):
                     current_lib = ''
                 continue
             for lib in libs:
-                _lib = lib.replace('-', '_')
+                # The MSVC benchmark project retains its original solution name.
+                _lib = 'bench_litecoin' if lib == 'bench_bitcoin' else lib.replace('-', '_')
                 if re.search(_lib + '.*_SOURCES \\= \\\\', line):
                     current_lib = lib
                     lib_sources[current_lib] = []

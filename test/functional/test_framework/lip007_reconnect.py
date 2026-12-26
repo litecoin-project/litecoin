@@ -5,6 +5,7 @@
 
 import socket
 import struct
+from pathlib import Path
 
 from test_framework.messages import hash256
 from test_framework.util import assert_equal, assert_raises_rpc_error, p2p_port
@@ -58,7 +59,7 @@ def exchange(left, right, kind, *, forward=True):
 
 
 def exercise_deferred_handoff(framework, scope, now, first, second):
-    """Resume on an existing backup during initial sync and a new one after sync."""
+    """Resume when the source disconnects or changes its selected branch."""
     from test_framework.lip007 import GENESIS, HEADER
 
     node = framework.nodes[1]
@@ -73,6 +74,31 @@ def exercise_deferred_handoff(framework, scope, now, first, second):
         # GETBLOCK or GETHEADERS would arrive before this MISSING response.
         peer.sendall(message(4, first_id))
         assert_equal(frame(peer, 9)[5:], b"\x04" + first_id)
+
+    def start_download(source):
+        source.sendall(message(1, target))
+        assert_equal(frame(source, 2)[5:37], target)
+        source.sendall(message(3, parent + struct.pack("<H", 2) + first[:HEADER.size] + second[:HEADER.size]))
+        assert_equal(frame(source, 4)[5:], first_id)
+        source.sendall(message(5, first))
+        check_waiting(source)
+        assert_equal(node.getlip007info(scope)["syncing"], initial)
+
+    def finish_download(survivor):
+        node.setmocktime(now + 1)
+        if not initial:
+            assert_equal(frame(survivor, 1)[5:], first_id)
+        request = frame(survivor, 2)[5:]
+        assert_equal(request[:32], target)
+        assert_equal(request[33:65], first_id)
+        assert_equal(node.getlip007info(scope)["syncing"], initial)
+        survivor.sendall(message(3, first_id + struct.pack("<H", 1) + second[:HEADER.size]))
+        assert_equal(frame(survivor, 4)[5:], target)
+        node.setmocktime(now + 31)
+        survivor.sendall(message(5, second))
+        assert_equal(frame(survivor, 1)[5:], target)
+        assert_equal(node.getlip007info(scope)["tips"]["sidechain"], target.hex())
+        assert not node.getlip007info(scope)["syncing"]
 
     def connect_backup(peer, announcement):
         peer.sendall(receive(peer, 134))
@@ -143,13 +169,7 @@ def exercise_deferred_handoff(framework, scope, now, first, second):
                 framework.wait_until(lambda: not node.getlip007info(scope)["syncing"], timeout=30)
 
             connect_backup(backup, parent)
-            source.sendall(message(1, target))
-            assert_equal(frame(source, 2)[5:37], target)
-            source.sendall(message(3, parent + struct.pack("<H", 2) + first[:HEADER.size] + second[:HEADER.size]))
-            assert_equal(frame(source, 4)[5:], first_id)
-            source.sendall(message(5, first))
-            check_waiting(source)
-            assert_equal(node.getlip007info(scope)["syncing"], initial)
+            start_download(source)
 
             source.shutdown(socket.SHUT_WR)
             assert_equal(source.recv(1), b"")
@@ -163,19 +183,75 @@ def exercise_deferred_handoff(framework, scope, now, first, second):
                 assert_equal(departing.recv(1), b"")
                 check_waiting(survivor)
 
-                node.setmocktime(now + 1)
-                if not initial:
-                    assert_equal(frame(survivor, 1)[5:], first_id)
-                request = frame(survivor, 2)[5:]
-                assert_equal(request[:32], target)
-                assert_equal(request[33:65], first_id)
-                assert_equal(node.getlip007info(scope)["syncing"], initial)
-                survivor.sendall(message(3, first_id + struct.pack("<H", 1) + second[:HEADER.size]))
-                assert_equal(frame(survivor, 4)[5:], target)
-                node.setmocktime(now + 31)
-                survivor.sendall(message(5, second))
-                assert_equal(frame(survivor, 1)[5:], target)
-                assert_equal(node.getlip007info(scope)["tips"]["sidechain"], target.hex())
+                finish_download(survivor)
+
+    def check_branch_switch(backup_action):
+        framework.log.info("Switch branches during deferral with a second upstream (%s)", backup_action)
+        # Start each two-upstream case at genesis with a separate journal.
+        framework.stop_node(1)
+        history = Path(node.datadir) / "sidechains" / scope["networkgenesis"] / scope["registration"]
+        history.rename(history.with_name(f"before-switch-{backup_action}"))
+        with socket.socket() as primary, socket.socket() as alternate:
+            endpoints = []
+            for listener in (primary, alternate):
+                listener.bind(("127.0.0.1", 0))
+                listener.settimeout(30)
+                listener.listen(1)
+                endpoints.append(f"-lip007connect=127.0.0.1:{listener.getsockname()[1]}")
+            framework.start_node(1, args + endpoints)
+            node.setmocktime(now)
+            with primary.accept()[0] as source, alternate.accept()[0] as backup:
+                handshake(source, backup)
+                for peer in (source, backup):
+                    assert_equal(frame(peer, 1)[5:], parent)
+                start_download(source)
+                backup.sendall(message(1, target))
+                check_waiting(backup)
+                source.sendall(message(1, parent))
+                check_waiting(source)
+                check_waiting(backup)
+                assert node.getlip007info(scope)["syncing"]
+
+                if backup_action == "withdraw":
+                    # Explicitly withdrawing the last TIP releases the old
+                    # target. Validation of the queued child is independent.
+                    backup.sendall(message(1, parent))
+                    for peer in (source, backup):
+                        assert_equal(frame(peer, 1)[5:], parent)
+                    assert not node.getlip007info(scope)["syncing"]
+                    node.setmocktime(now + 1)
+                    for peer in (source, backup):
+                        assert_equal(frame(peer, 1)[5:], first_id)
+                        peer.sendall(message(4, first_id))
+                        assert_equal(frame(peer, 5)[5:], first)
+                    return
+
+                if backup_action in ("offline", "reconnect"):
+                    # Retain the deferred child across EOF even if no
+                    # original advertiser is left.
+                    if backup_action == "offline":
+                        alternate.close()
+                    backup.shutdown(socket.SHUT_WR)
+                    assert_equal(backup.recv(1), b"")
+                    check_waiting(source)
+                    assert node.getlip007info(scope)["syncing"]
+                    if backup_action == "offline":
+                        # A peer can still serve history off its selected branch.
+                        finish_download(source)
+                        return
+                    with alternate.accept()[0] as replacement:
+                        replacement.settimeout(30)
+                        connect_backup(replacement, target)
+                        check_waiting(source)
+                        finish_download(replacement)
+                else:
+                    # Stay connected and resume without repeating the TIP.
+                    finish_download(backup)
+                assert_equal(frame(source, 1)[5:], target)
+
+    if initial:
+        for action in ("stay", "withdraw", "reconnect", "offline"):
+            check_branch_switch(action)
 
     framework.restart_node(1, extra_args=args)
     node.setmocktime(now + 31)

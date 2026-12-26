@@ -250,6 +250,28 @@ BOOST_AUTO_TEST_CASE(retry_deferred_download_after_eviction_or_failed_replay)
     BOOST_CHECK(local.TakeOutput() == Frame(1, id));
 }
 
+BOOST_AUTO_TEST_CASE(switch_tip_during_deferred_download)
+{
+    const auto early = At(CREDIT - 1);
+    const auto id = auxiliary.header.GetID();
+    RequestAux();
+    BOOST_REQUIRE(local.Receive(Headers(chain.Genesis(), auxiliary.header), chain, local_mining, early, NOW));
+    BOOST_REQUIRE(local.TakeOutput() == Frame(4, id));
+    BOOST_REQUIRE(local.Receive(Frame(5, aux), chain, local_mining, early, NOW));
+    BOOST_REQUIRE(local.DeferredTarget() == id);
+
+    // Repeating the same TIP retains ownership. Only a different TIP
+    // releases the continuation, without discarding the queued proof.
+    BOOST_REQUIRE(local.Receive(Frame(1, id), chain, local_mining, early, NOW));
+    BOOST_CHECK(!local.TakeUnavailable(false));
+    BOOST_REQUIRE(local.Receive(Frame(1, chain.Genesis()), chain, local_mining, early, NOW));
+    BOOST_CHECK(local.RemoteTip() == chain.Genesis() && !local.Target());
+    BOOST_CHECK(local.TakeOutput().empty() && chain.HasDeferred(id));
+    const auto retry = local.TakeUnavailable(false);
+    BOOST_REQUIRE(retry && retry->withdrawn && retry->target == id && retry->child == id);
+    BOOST_CHECK(!local.TakeUnavailable(false));
+}
+
 BOOST_AUTO_TEST_CASE(disconnect_during_deferred_download)
 {
     const auto first = Mine(*remote.Selected(), tip, NOW + MAX_FUTURE_SECONDS + 1);
@@ -275,7 +297,7 @@ BOOST_AUTO_TEST_CASE(disconnect_during_deferred_download)
     BOOST_CHECK(!local.TakeUnavailable(false));
 
     const auto retry = local.TakeUnavailable(true);
-    BOOST_REQUIRE(retry && retry->target == target && retry->child == child);
+    BOOST_REQUIRE(retry && !retry->withdrawn && retry->target == target && retry->child == child);
     // A replacement advertises this exact target before the clock moves.
     // Preserve the announcement without starting a second header download.
     BOOST_REQUIRE(local.DeferredTarget() == target);

@@ -23,6 +23,27 @@
     <ClCompile Include="..\..\src\crypto\sha256_sse4.cpp" />
     <ClCompile Include="..\..\src\crypto\sha512.cpp" />
     <ClCompile Include="..\..\src\hash.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\Bulletproofs.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\ConversionUtil.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\KeyDerivation.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\MuSig.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\Pedersen.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\PublicKeys.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\Schnorr.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\crypto\SecretKeys.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\crypto\Commitment.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\crypto\PublicKey.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\block\Block.cpp">
+      <ObjectFileName>$(IntDir)libmw_Block.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\libmw\src\models\tx\Input.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\tx\Kernel.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\tx\Output.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\tx\Transaction.cpp">
+      <ObjectFileName>$(IntDir)libmw_Transaction.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\..\src\libmw\src\models\tx\TransactionValidation.cpp" />
+    <ClCompile Include="..\..\src\libmw\src\models\tx\TxBody.cpp" />
     <ClCompile Include="..\..\src\primitives\block.cpp" />
     <ClCompile Include="..\..\src\primitives\transaction.cpp" />
     <ClCompile Include="..\..\src\pubkey.cpp" />

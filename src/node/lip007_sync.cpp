@@ -350,7 +350,12 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
     // A bounded retry queue may evict a download, or a later replay may
     // reject its proof. Keep the ID at the front until some proof validates.
     if (m_deferred && (chain.Lookup(*m_deferred) || !chain.HasDeferred(*m_deferred))) m_deferred.reset();
-    if (m_target && (chain.Lookup(*m_target) || (m_deferred && m_latest))) {
+    if (m_target && chain.Lookup(*m_target)) {
+        ClearDownload();
+    } else if (m_deferred && m_latest) {
+        // Another stream may have suppressed this same TIP while we owned
+        // the deferred child. Give the transport its continuation first.
+        m_unavailable = Download{*m_target, m_deferred, /*withdrawn=*/true};
         ClearDownload();
     }
     if (!m_target && m_latest) {

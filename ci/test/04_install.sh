@@ -72,6 +72,9 @@ if [[ $DOCKER_NAME_TAG == *centos* ]]; then
   ${CI_RETRY_EXE} CI_EXEC dnf -y install epel-release
   ${CI_RETRY_EXE} CI_EXEC dnf -y --allowerasing install "$DOCKER_PACKAGES" "$PACKAGES"
 elif [ "$CI_USE_APT_INSTALL" != "no" ]; then
+  if [ -n "$NO_DEPENDS" ]; then
+    DOCKER_PACKAGES="$DOCKER_PACKAGES libfmt-dev"
+  fi
   if [[ "${ADD_UNTRUSTED_BPFCC_PPA}" == "true" ]]; then
     # Ubuntu 22.04 LTS and Debian 11 both have an outdated bpfcc-tools packages.
     # The iovisor PPA is outdated as well. The next Ubuntu and Debian releases will contain updated

@@ -1117,6 +1117,24 @@ CLEANFILES += obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
 
+# libmw uses private headers and includes the portable BLAKE3 sources
+# directly. Automake cannot infer these dependencies from the .cpp lists.
+EXTRA_DIST += \
+  libmw/LICENSE \
+  libmw/deps \
+  libmw/include \
+  libmw/test/framework/include \
+  libmw/src/crypto/Context.h \
+  libmw/src/crypto/ConversionUtil.h \
+  libmw/src/crypto/secp256k1-zkp.h \
+  libmw/src/db/common \
+  libmw/src/node/CoinActions.h \
+  crypto/blake3/blake3.h \
+  crypto/blake3/blake3_impl.h \
+  crypto/blake3/blake3.c \
+  crypto/blake3/blake3_dispatch.c \
+  crypto/blake3/blake3_portable.c
+
 
 config/bitcoin-config.h: config/stamp-h1
 	@$(MAKE) -C $(top_builddir) $(subdir)/$(@)

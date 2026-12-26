@@ -148,8 +148,10 @@ struct Session {
 // Remember failed streams rather than taking a snapshot of available peers.
 // A replacement can join while the child is still awaiting validation.
 struct Retry {
+    enum class Source { ANY, ADVERTISER, DISCONNECTED };
     std::optional<uint256> child;
     std::set<uint64_t> failed_sources;
+    Source source{Source::ANY};
 };
 
 void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessions, const Chain& chain)
@@ -168,25 +170,37 @@ void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessi
         if (!failed || chain.Lookup(failed->target)) continue;
         if (!retries.count(failed->target) && retries.size() >= MAX_INBOUND + MAX_OUTBOUND) continue;
         auto& retry = retries[failed->target];
-        if (!session.close) retry.failed_sources.insert(session.serial);
+        // A peer can select the branch again after a TIP change.
+        if (!session.close && !failed->withdrawn) retry.failed_sources.insert(session.serial);
         retry.child = failed->child;
+        retry.source = failed->withdrawn ? Retry::Source::ADVERTISER : Retry::Source::ANY;
     }
     for (auto it = retries.begin(); it != retries.end();) {
         const auto& target = it->first;
-        const auto& retry = it->second;
+        auto& retry = it->second;
         bool pending{false};
         if (!chain.Lookup(target)) {
             pending = std::any_of(sessions.begin(), sessions.end(), [&](const Session& session) {
                 return !session.close && session.peer.Target() == target;
             });
-            // Keep the target even across a gap between peers during deferral.
-            // Resume from the child on acceptance, or fetch it again on eviction.
-            if (!pending && retry.child && !chain.Lookup(*retry.child) && chain.HasDeferred(*retry.child)) pending = true;
             if (!pending) {
+                const bool deferred = retry.child && !chain.Lookup(*retry.child) && chain.HasDeferred(*retry.child);
+                // After a TIP switch, prefer a peer still advertising this
+                // branch. Keep the child pending across a disconnect. Another
+                // peer can serve history if validation finishes first.
+                if (retry.source != Retry::Source::ANY) {
+                    for (const auto& session : sessions) {
+                        if (session.peer.RemoteTip() != target) continue;
+                        retry.source = session.close ? Retry::Source::DISCONNECTED : Retry::Source::ADVERTISER;
+                        if (!session.close) break;
+                    }
+                }
+                pending = deferred && retry.source != Retry::Source::ADVERTISER;
                 for (auto& session : sessions) {
                     if (session.close || retry.failed_sources.count(session.serial)) continue;
+                    if (retry.source == Retry::Source::ADVERTISER && session.peer.RemoteTip() != target) continue;
                     pending = true;
-                    if (session.peer.Resume({target, retry.child})) break;
+                    if (deferred || session.peer.Resume({target, retry.child})) break;
                 }
             }
         }
