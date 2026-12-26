@@ -346,6 +346,10 @@ public:
         }
         return false;
     }
+    bool prepareLIP005PSBT(PartiallySignedTransaction& psbt) override
+    {
+        return PrepareLIP005PSBT(psbt, m_context->chain.get()) == TransactionError::OK;
+    }
     util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) override
     {
         return FinalizePSBT(psbt, m_context->chain.get());

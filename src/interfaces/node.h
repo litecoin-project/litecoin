@@ -211,6 +211,9 @@ public:
     //! Get unspent outputs associated with a transaction.
     virtual bool getUnspentOutput(const AnyOutputID& index, AnyOutput& output) = 0;
 
+    //! Check a deposit against the active treasury and fill its inputs for unsigned review.
+    virtual bool prepareLIP005PSBT(PartiallySignedTransaction& psbt) = 0;
+
     //! Combine signatures and check any LIP005 deposit against the current chain.
     virtual util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) = 0;
 

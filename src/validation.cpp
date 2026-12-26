@@ -4803,6 +4803,28 @@ void Chainstate::LoadMempool(const fs::path& load_path, FopenFn mockable_fopen_f
     m_mempool->SetLoadTried(!ShutdownRequested());
 }
 
+// A well-formed peg record can still belong to a different branch. During
+// interrupted flush recovery the durable coins head may itself be on a fork.
+// Resolve against that head's ancestors, without requiring pruned block data.
+static bool CheckLIP005Origins(const lip005::State& state, const CBlockIndex& head)
+{
+    const auto matches = [&](uint32_t height, const uint256& block) {
+        if (height > static_cast<uint32_t>(head.nHeight)) return false;
+        const auto* ancestor = head.GetAncestor(static_cast<int>(height));
+        return ancestor && ancestor->GetBlockHash() == block;
+    };
+    const auto on_branch = [&](const lip005::Origin& origin) { return matches(origin.height, origin.block); };
+    for (const auto& [id, reg] : state.registrations) {
+        if (!on_branch(reg.origin) || (reg.vote && !on_branch(reg.vote->origin))) return false;
+        if (reg.status != lip005::Status::PROPOSED && !matches(reg.activation_height, reg.activation)) return false;
+        for (const auto& bundle : reg.pending) {
+            if (!on_branch(bundle.origin)) return false;
+        }
+        if (reg.authorized && !on_branch(reg.authorized->origin)) return false;
+    }
+    return true;
+}
+
 bool Chainstate::LoadChainTip()
 {
     AssertLockHeld(cs_main);
@@ -4812,7 +4834,9 @@ bool Chainstate::LoadChainTip()
 
     CBlockIndex* pindex = m_blockman.LookupBlockIndex(coins_cache.GetBestBlock());
     if (!pindex) return false;
-    if (CheckLIP005View(coins_cache, m_params.GetConsensus(), pindex) != LIP005Readiness::READY) {
+    const auto& consensus = m_params.GetConsensus();
+    if (CheckLIP005View(coins_cache, consensus, pindex) != LIP005Readiness::READY ||
+        (consensus.lip005_height && !CheckLIP005Origins(coins_cache.GetLIP005State(), *pindex))) {
         return error("LoadChainTip(): LIP005 chainstate unavailable, rebuild with -reindex-chainstate");
     }
     if (tip == pindex) return true;
@@ -5018,7 +5042,8 @@ bool Chainstate::ReplayBlocks()
     const auto old_hash = hashHeads.empty() ? db.GetBestBlock() : hashHeads[1];
     if (tip || (consensus.lip005_height && !old_hash.IsNull())) {
         const auto* index = m_blockman.LookupBlockIndex(old_hash);
-        if (!tip || !index || !tip->Matches(consensus, index->nHeight, old_hash)) {
+        if (!tip || !index || !tip->Matches(consensus, index->nHeight, old_hash) ||
+            !CheckLIP005Origins(tip->state, *index)) {
             return error("ReplayBlocks(): incompatible LIP005 history, rebuild with -reindex-chainstate");
         }
         // A clean tip alone does not guarantee that a disconnect can restore
@@ -5096,7 +5121,8 @@ bool Chainstate::ReplayBlocks()
     }
 
     cache.SetBestBlock(pindexNew->GetBlockHash());
-    if (CheckLIP005View(cache, consensus, pindexNew) != LIP005Readiness::READY) {
+    if (CheckLIP005View(cache, consensus, pindexNew) != LIP005Readiness::READY ||
+        (consensus.lip005_height && !CheckLIP005Origins(cache.GetLIP005State(), *pindexNew))) {
         return error("ReplayBlocks(): inconsistent reconstructed LIP005 chainstate");
     }
     if (!cache.Flush()) return error("ReplayBlocks(): failed to flush recovered chainstate");

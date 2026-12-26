@@ -55,17 +55,10 @@ struct UndoRecord {
 struct Batch {
     std::shared_ptr<const Snapshot> tip;
     std::map<uint256, std::optional<UndoRecord>> undo;
-    size_t bytes{0};
+    size_t undo_usage{0}; //!< Nested allocations, excluding the outer map nodes.
     bool dirty{false};
 
-    void SetUndo(const uint256& block, std::optional<UndoRecord> record)
-    {
-        dirty = true;
-        auto [it, inserted] = undo.try_emplace(block);
-        if (!inserted && it->second) bytes -= GetSerializeSize(*it->second);
-        if (record) bytes += GetSerializeSize(*record);
-        it->second = std::move(record);
-    }
+    void SetUndo(const uint256& block, std::optional<UndoRecord> record);
 };
 
 } // namespace lip005

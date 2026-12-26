@@ -32,10 +32,15 @@ class LIP005EscrowTest(LitecoinTestFramework):
                             "-checkblockindex=0"] for _ in range(2)]
 
     def add_options(self, parser):
-        parser.add_argument("--wallet-drain", action="store_true",
-                            help="Keep the losing wallet offline until the full payout drains escrow")
-        parser.add_argument("--full-payout", action="store_true",
-                            help="Mine all 52,600 votes, settle the bundle and disconnect the payment")
+        modes = parser.add_mutually_exclusive_group()
+        modes.add_argument("--wallet-drain", action="store_true",
+                           help="Keep the losing wallet offline until the full payout drains escrow")
+        modes.add_argument("--full-payout", action="store_true",
+                           help="Exercise unpaid expiry, fresh consent and payment on the last eligible block")
+        modes.add_argument("--retirement", dest="retirement", action="store_const", const="full",
+                           help="Retire the funded registration, settle its final withdrawal and reuse its slot")
+        modes.add_argument("--final-withdrawal", dest="retirement", choices=("dust", "relay"),
+                           help="Retire with only a miner reward left and settle it after maturity")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -44,11 +49,15 @@ class LIP005EscrowTest(LitecoinTestFramework):
         # Submit the exact block independently on both nodes, avoiding any relay races.
         self.setup_nodes()
 
-    def mine(self, height, *, message=None, extra_message=None, destination=None):
-        miner = self.nodes[0]
+    def build_block(self, height, *, message=None, extra_message=None, destination=None, miner=None, job=None):
+        if miner is None:
+            miner = self.nodes[0]
         for node in self.nodes:
             node.setmocktime(START + height)
-        template = miner.getblocktemplate({"rules": ["mweb", "segwit", "lip005"]})
+        request = {"rules": ["mweb", "segwit", "lip005"]}
+        if job is not None:
+            request["lip005"] = job
+        template = miner.getblocktemplate(request)
         assert_equal(template["height"], height)
         coinbase = create_coinbase(height=height, extra_output_script=message)
         if extra_message is not None:
@@ -63,6 +72,10 @@ class LIP005EscrowTest(LitecoinTestFramework):
             block.mweb_block = from_hex(MWEBBlock(), template["mweb"])
         add_witness_commitment(block)
         block.solve()
+        return block
+
+    def mine(self, height, **options):
+        block = self.build_block(height, **options)
         raw = block.serialize().hex()
         for node in self.nodes:
             assert_equal(node.submitblock(raw), None)
@@ -72,15 +85,17 @@ class LIP005EscrowTest(LitecoinTestFramework):
     def check_losing_wallet(self):
         other = self.nodes[1]
         other.syncwithvalidationinterfacequeue()
-        for txid in self.losing_branch:
-            assert other.gettransaction(txid)["lip005_hold"]
-            assert txid not in other.getrawmempool()
-        available = {(coin["txid"], coin["vout"]) for coin in other.listunspent(0) if "vout" in coin}
-        assert self.losing_input in available
-        assert not any(txid in self.losing_branch for txid, _ in available)
+        assert not set(self.losing_branch).intersection(other.getrawmempool())
+        for name in self.losing_wallets:
+            wallet = other.get_wallet_rpc(name)
+            for txid in self.losing_branch:
+                assert wallet.gettransaction(txid)["lip005_hold"]
+            available = {(coin["txid"], coin["vout"]) for coin in wallet.listunspent(0) if "vout" in coin}
+            assert_equal(self.losing_input in available, name == self.default_wallet_name)
+            assert not any(txid in self.losing_branch for txid, _ in available)
 
     def check_shared_history(self, reg, program, change_txid, change_amount):
-        self.log.info("Report only the known debit for each wallet in a jointly funded top-up")
+        self.log.info("Report the known net movement for both contributors to a top-up with change")
         miner, other = self.nodes
         split = other.createrawtransaction(
             [{"txid": change_txid, "vout": 2}],
@@ -89,8 +104,9 @@ class LIP005EscrowTest(LitecoinTestFramework):
         funding = miner.sendrawtransaction(other.signrawtransactionwithwallet(split)["hex"])
         block = self.mine(miner.getblockcount() + 1)
         inputs = [{"txid": funding, "vout": n} for n in range(2)]
-        increase = int(change_amount * COIN) - 2000
-        unsigned = miner.createlip005deposit(reg, block.hash, program, increase, inputs, 1000)
+        change = other.getaddressinfo(other.getnewaddress("shared-change", "bech32"))["scriptPubKey"]
+        increase = int(change_amount * COIN) - 2000 - 2 * COIN
+        unsigned = miner.createlip005deposit(reg, block.hash, program, increase, inputs, 1000, change)
         partial = miner.walletprocesspsbt(miner.converttopsbt(unsigned["hex"]), True, "ALL")
         assert not partial["complete"]
         signed = other.walletprocesspsbt(partial["psbt"], True, "ALL")
@@ -99,17 +115,29 @@ class LIP005EscrowTest(LitecoinTestFramework):
         assert final["complete"]
         txid = miner.sendrawtransaction(final["hex"])
         self.mine(miner.getblockcount() + 1)
-        for node, debit in ((miner, 1), (other, change_amount - Decimal("1.00001"))):
+        contribution = change_amount - Decimal("1.00001")
+        for node, net in ((miner, -1), (other, 2 - contribution)):
             detail = node.gettransaction(txid)
             assert detail["lip005_incomplete"]
+            assert_equal(detail["net"], net)
             assert "fee" not in detail and "amount" not in detail
-            for history in (node.listwallettransactions(txid), node.listtransactions(),
+            for history in (detail["details"], node.listwallettransactions(txid), node.listtransactions(),
                             node.listsinceblock(block.hash)["transactions"]):
-                rows = [row for row in history if row["txid"] == txid]
+                rows = [row for row in history if row.get("txid", txid) == txid]
                 assert_equal(len(rows), 1)
                 assert rows[0]["lip005_incomplete"]
-                assert_equal(rows[0]["net"], -debit)
+                assert_equal(rows[0]["net"], net)
                 assert not {"fee", "amount", "vout"}.intersection(rows[0])
+
+        # Explicit change and label filters retain the actual receive output.
+        expanded = other.listsinceblock(blockhash=block.hash, include_change=True)["transactions"]
+        rows = {row["category"]: row for row in expanded if row["txid"] == txid}
+        assert_equal(rows["send"]["net"], -contribution)
+        assert "fee" not in rows["send"] and "amount" not in rows["send"]
+        labelled, = other.listtransactions("shared-change")
+        for row in (rows["receive"], labelled):
+            assert row["lip005_incomplete"]
+            assert_equal((row["txid"], row["vout"], row["amount"]), (txid, 2, 2))
 
     def run_test(self):
         miner, other = self.nodes
@@ -178,7 +206,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(active["escrow"], 0)
 
         scope = check_lip007_wallet(self, reg)
-        short_run = not (self.options.full_payout or self.options.wallet_drain)
+        short_run = not (self.options.full_payout or self.options.wallet_drain or self.options.retirement)
         if short_run:
             self.log.info("Decline an active registration with a different genesis before opening its history")
             self.restart_node(0, extra_args=[*miner.extra_args, f"-lip007registration={unsupported}"])
@@ -219,22 +247,37 @@ class LIP005EscrowTest(LitecoinTestFramework):
         winner = deposit(0, 100 * COIN)
         coin = next(c for c in other.listunspent() if c.get("scriptPubKey") == separate.hex())
         self.losing_input = (coin["txid"], coin["vout"])
-        change = other.getaddressinfo(other.getrawchangeaddress("bech32"))["scriptPubKey"]
+        self.losing_wallets = [self.default_wallet_name]
+        funder = other.get_wallet_rpc(self.default_wallet_name)
+        receiver = funder
+        if short_run:
+            # A second wallet owns only output 2, and spends it back to the
+            # funding wallet. Both wallets must hold the deposit and child.
+            other.createwallet("recipient", descriptors=self.options.descriptors, load_on_startup=True)
+            self.losing_wallets.append("recipient")
+            receiver = other.get_wallet_rpc("recipient")
+        change = receiver.getaddressinfo(receiver.getrawchangeaddress("bech32"))["scriptPubKey"]
         candidate = other.createlip005deposit(reg, block.hash, program, 10 * COIN,
                                               [{"txid": coin["txid"], "vout": coin["vout"]}], 10000, change)
-        loser = other.signrawtransactionwithwallet(candidate["hex"], [], "ALL")
+        loser = funder.signrawtransactionwithwallet(candidate["hex"], [], "ALL")
         assert loser["complete"]
         assert miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
         txid = miner.sendrawtransaction(winner)
         assert not miner.testmempoolaccept([loser["hex"]])[0]["allowed"]
         losing_id = other.sendrawtransaction(loser["hex"])
         child = other.createrawtransaction([{"txid": losing_id, "vout": 2}],
-                                           [{other.getnewaddress(address_type="bech32"): coin["amount"] - Decimal("10.0002")}])
-        child_id = other.sendrawtransaction(other.signrawtransactionwithwallet(child)["hex"])
+                                           [{funder.getnewaddress(address_type="bech32"): coin["amount"] - Decimal("10.0002")}])
+        child_id = other.sendrawtransaction(receiver.signrawtransactionwithwallet(child)["hex"])
         self.losing_branch = (losing_id, child_id)
+        if short_run:
+            # A peer can already have a valid block containing the losing
+            # branch. Save it without changing the wallet's submission policy.
+            alternate = self.build_block(8066, miner=other)
+            assert_equal([tx.hash for tx in alternate.vtx[1:3]], list(self.losing_branch))
         other.syncwithvalidationinterfacequeue()
-        for pending in self.losing_branch:
-            assert not other.gettransaction(pending).get("lip005_hold")
+        for name in self.losing_wallets:
+            for pending in self.losing_branch:
+                assert not other.get_wallet_rpc(name).gettransaction(pending).get("lip005_hold")
         if self.options.wallet_drain:
             self.offline_wallet = other.getwalletinfo()["walletname"]
             other.unloadwallet(self.offline_wallet, False)
@@ -263,6 +306,36 @@ class LIP005EscrowTest(LitecoinTestFramework):
             self.check_losing_wallet()
             other.invalidateblock(paid.hash)
             self.check_losing_wallet()
+            if short_run:
+                self.log.info("Restart with an empty mempool while the losing deposit is eligible again")
+                self.restart_node(1, extra_args=other.extra_args + ["-persistmempool=0"])
+                other.setmocktime(START + 8065)
+                self.check_losing_wallet()
+
+                self.log.info("Confirm the original and child, then roll back without authorizing a retry")
+                other.setmocktime(START + 8066)
+                assert_equal(other.submitblock(alternate.serialize().hex()), None)
+                assert_equal(other.getbestblockhash(), alternate.hash)
+                self.restart_node(1, extra_args=other.extra_args + ["-persistmempool=0"])
+                other.setmocktime(START + 8066)
+                for name in self.losing_wallets:
+                    wallet = other.get_wallet_rpc(name)
+                    for original in self.losing_branch:
+                        detail = wallet.gettransaction(original)
+                        assert_equal(detail["confirmations"], 1)
+                        assert not detail.get("lip005_hold")
+                funder = other.get_wallet_rpc(self.default_wallet_name)
+                assert any(c.get("txid") == child_id for c in funder.listunspent(1))
+                other.invalidateblock(alternate.hash)
+                other.syncwithvalidationinterfacequeue()
+                for name in self.losing_wallets:
+                    for original in self.losing_branch:
+                        assert other.get_wallet_rpc(name).gettransaction(original)["lip005_hold"]
+                # The node may restore disconnected transactions to its mempool.
+                # Discard that pool to isolate automatic wallet submission.
+                self.restart_node(1, extra_args=other.extra_args + ["-persistmempool=0"])
+                other.setmocktime(START + 8065)
+                self.check_losing_wallet()
         other.invalidateblock(block.hash)
         assert_equal(other.getblockcount(), 8064)
         assert_equal(other.getrawmempool(), [])
@@ -271,6 +344,9 @@ class LIP005EscrowTest(LitecoinTestFramework):
         assert_equal(other.getlip005registration(reg, paid.hash), state)
         if not self.options.wallet_drain:
             self.check_losing_wallet()
+        if short_run:
+            other.unloadwallet("recipient", False)
+
         def check_history(txid, amounts):
             rows = miner.listwallettransactions(txid)
             assert_equal(sorted((r["vout"], r["amount"]) for r in rows), amounts)

@@ -18,8 +18,10 @@
 #include <array>
 #include <chrono>
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -80,6 +82,7 @@ bool RetryIO()
 struct Session {
     const std::unique_ptr<Sock> socket;
     const uint16_t outbound;
+    const uint64_t serial;
     Peer peer;
     Bytes send;
     size_t sent{0};
@@ -90,8 +93,8 @@ struct Session {
 
     // Both sides may be withholding intermediate TIPs after a disconnect.
     // Resume from validated history once the replacement hello matches.
-    Session(std::unique_ptr<Sock> sock, uint16_t port, const Service& service, std::optional<uint256> target)
-        : socket{std::move(sock)}, outbound{port}, peer{service.network, service.registration, target}, send{peer.Hello()} {}
+    Session(std::unique_ptr<Sock> sock, uint16_t port, uint64_t id, const Service& service, std::optional<uint256> target)
+        : socket{std::move(sock)}, outbound{port}, serial{id}, peer{service.network, service.registration, target}, send{peer.Hello()} {}
 
     bool Transfer()
     {
@@ -141,9 +144,58 @@ struct Session {
     }
 };
 
+// Keep one handoff per branch and try each connected source at most once.
+// A busy peer becomes available when it finishes its current request.
+struct Retry {
+    std::optional<uint256> child;
+    std::set<uint64_t> sources;
+};
+
+void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessions, const Chain& chain)
+{
+    for (auto& session : sessions) {
+        if (const auto id = session.peer.TakeMissingTransaction(session.close)) {
+            for (auto& source : sessions) {
+                if (!source.close && source.serial != session.serial && source.peer.RetryTransaction(*id)) break;
+            }
+        }
+        const auto failed = session.peer.TakeUnavailable(session.close);
+        if (!failed || chain.Lookup(failed->target)) continue;
+        if (!retries.count(failed->target) && retries.size() >= MAX_INBOUND + MAX_OUTBOUND) continue;
+        auto [it, fresh] = retries.try_emplace(failed->target);
+        auto& retry = it->second;
+        if (fresh) {
+            for (const auto& source : sessions) retry.sources.insert(source.serial);
+        }
+        retry.sources.erase(session.serial);
+        retry.child = failed->child;
+    }
+    for (auto it = retries.begin(); it != retries.end();) {
+        const auto& target = it->first;
+        const auto& retry = it->second;
+        bool pending{false};
+        if (!chain.Lookup(target)) {
+            pending = std::any_of(sessions.begin(), sessions.end(), [&](const Session& session) {
+                return !session.close && session.peer.Target() == target;
+            });
+            if (!pending) {
+                for (auto& session : sessions) {
+                    if (session.close || !retry.sources.count(session.serial)) continue;
+                    pending = true;
+                    if (session.peer.Resume({target, retry.child})) break;
+                }
+            }
+        }
+        if (pending) ++it;
+        else it = retries.erase(it);
+    }
+}
+
 void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, const Endpoints& endpoints, const Sock* listener)
 {
     std::list<Session> sessions;
+    std::map<uint256, Retry> retries;
+    uint64_t serial{0};
     Clock::time_point retry{};
     bool available{false};
     uint64_t activation_revision{0};
@@ -157,7 +209,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             if (sock && available && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
                 std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return !s.outbound; }) < MAX_INBOUND &&
                 SetSocketNonBlocking(sock->Get())) {
-                sessions.emplace_back(std::move(sock), 0, service, initial_target);
+                sessions.emplace_back(std::move(sock), 0, ++serial, service, initial_target);
             }
         }
         if (available && Clock::now() >= retry) {
@@ -168,7 +220,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                 const CService address{Loopback(port)};
                 auto sock = CreateSockTCP(address);
                 if (sock && ConnectSocketDirectly(address, *sock, 100, /*manual_connection=*/false)) {
-                    sessions.emplace_back(std::move(sock), port, service, initial_target);
+                    sessions.emplace_back(std::move(sock), port, ++serial, service, initial_target);
                 }
             }
         }
@@ -181,6 +233,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                 // unfinished downloads. Ordinary reconnects keep their target.
                 activation_revision = service.ActivationRevision();
                 for (auto& session : sessions) session.close = true;
+                retries.clear();
                 initial_target.reset();
                 waiting_for_tip = !endpoints.connect.empty();
             }
@@ -193,18 +246,28 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                 // child is validated, Selected() can already be non-genesis.
                 // Later fork exploration must leave the existing view usable.
                 const bool initial = waiting_for_tip || initial_target || !chain->Selected() || !chain->Selected()->tip.height;
+                const bool alternate = std::count_if(sessions.begin(), sessions.end(), [](const Session& session) {
+                    return !session.close && session.peer.Ready();
+                }) > 1;
                 bool announced{false};
                 for (auto& session : sessions) {
-                    // Allow the first TIP exchange in both directions, then
-                    // withhold announcements of intermediate download heads.
-                    session.peer.SetPublishing(!initial_target);
+                    // A downstream connection cannot use our unverified local
+                    // head to complete its sync. Permit only the one outbound
+                    // greeting needed when both endpoints await an initial TIP.
+                    session.peer.SetPublishing(!waiting_for_tip && !initial_target,
+                                               waiting_for_tip && session.outbound != 0);
+                    if (alternate && !session.close) session.peer.YieldDroppedProof(*chain);
                     const auto previous = session.peer.RemoteTip();
                     if (!session.close) session.close = !session.Advance(*chain, service.Miner(), snapshot, now);
-                    if (!session.close && previous != session.peer.RemoteTip()) announced = true;
+                    // An inbound announcement cannot replace a configured
+                    // outbound peer's first TIP or its disconnected target.
+                    if (!session.close && (session.outbound || endpoints.connect.empty()) &&
+                        previous != session.peer.RemoteTip()) announced = true;
                 }
                 // A peer may deliver a valid block followed by a malformed
                 // frame. Persist every accepted block before sending a reply.
                 if (accepted != chain->Accepted().size()) service.Commit(snapshot);
+                RetryDownloads(retries, sessions, *chain);
                 if (initial) {
                     // An advertised target is complete only when a full block
                     // validated. An idle connection, a page boundary, or a
@@ -215,7 +278,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                     if (initial_target && (announced || chain->Lookup(*initial_target))) initial_target.reset();
                     for (const auto& session : sessions) {
                         const auto& tip = session.peer.RemoteTip();
-                        if (session.close || !tip) continue;
+                        if (session.close || !tip || (!session.outbound && !endpoints.connect.empty())) continue;
                         waiting_for_tip = false;
                         if (!chain->Lookup(*tip)) initial_target = *tip;
                     }
@@ -226,16 +289,18 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             LogPrintf("LIP007 peer synchronization stopped: %s\n", e.what());
             available = false;
         }
-        if (!available) sessions.clear();
+        if (!available) {
+            retries.clear();
+            sessions.clear();
+        }
         // Discard displaced sessions before sending any buffered data. Keep
         // socket I/O outside cs_main and validate received frames next poll.
+        sessions.remove_if([](const Session& session) { return session.close; });
         bool busy{false};
         for (auto& session : sessions) {
-            if (session.close) continue;
             session.close = !session.Transfer();
             busy |= session.received != 0 || !session.send.empty();
         }
-        sessions.remove_if([](const Session& session) { return session.close; });
         stop.sleep_for(!available ? 1000ms : busy ? 5ms : 100ms);
     }
 }

@@ -47,30 +47,69 @@ bool CCoinsViewBacked::GetMWEBCoin(const mw::Hash& output_id, mw::Coin::CPtr& co
 
 CCoinsViewCache::CCoinsViewCache(CCoinsView* baseIn) : CCoinsViewBacked(baseIn), cachedCoinsUsage(0), mweb_view(baseIn->GetMWEBView() ? std::make_shared<mw::CoinsViewCache>(baseIn->GetMWEBView()) : nullptr) { }
 
-static size_t PegUsage(const lip005::Batch& peg)
+static size_t ClosedUsage(const std::map<uint64_t, std::set<uint256>>& closed)
 {
-    size_t bytes = memusage::DynamicUsage(peg.undo) + peg.bytes;
-    if (!peg.tip) return bytes;
-    const auto& regs = peg.tip->state.registrations;
-    bytes += memusage::DynamicUsage(regs);
-    const auto payload_size = [](const lip005::BundleState& b) {
-        // Count each script at its maximum native witness size.
-        return sizeof(lip005::Bundle) + memusage::DynamicUsage(b.payload->entries) +
-               b.payload->entries.size() * memusage::MallocUsage(34);
-    };
-    for (const auto& [id, reg] : regs) {
-        bytes += memusage::DynamicUsage(reg.pending) + memusage::DynamicUsage(reg.closed);
-        for (const auto& item : reg.pending) bytes += payload_size(item);
-        if (reg.authorized) bytes += payload_size(*reg.authorized);
-        for (const auto& [height, ids] : reg.closed) bytes += memusage::DynamicUsage(ids);
+    size_t bytes = memusage::DynamicUsage(closed);
+    for (const auto& [height, ids] : closed) bytes += memusage::DynamicUsage(ids);
+    return bytes;
+}
+
+static size_t BundleUsage(const lip005::BundleState& bundle)
+{
+    // Charge the maximum decoded destination per entry without walking all
+    // withdrawal scripts every time the node checks cache pressure.
+    return memusage::DynamicUsage(bundle.payload) + memusage::DynamicUsage(bundle.payload->entries) +
+           bundle.payload->entries.size() * memusage::MallocUsage(34);
+}
+
+static size_t RegistrationUsage(const std::map<uint256, lip005::RegistrationState>& registrations)
+{
+    size_t bytes = memusage::DynamicUsage(registrations);
+    for (const auto& [id, reg] : registrations) {
+        bytes += memusage::MallocUsage(reg.proposal.name.capacity() + 1) +
+                 memusage::DynamicUsage(reg.pending) + ClosedUsage(reg.closed);
+        for (const auto& bundle : reg.pending) bytes += BundleUsage(bundle);
+        if (reg.authorized) bytes += BundleUsage(*reg.authorized);
     }
     return bytes;
+}
+
+static size_t UndoUsage(const lip005::Undo& undo)
+{
+    size_t bytes = memusage::DynamicUsage(undo.created) + RegistrationUsage(undo.removed) +
+                   memusage::DynamicUsage(undo.changed);
+    for (const auto& [id, delta] : undo.changed) {
+        bytes += memusage::DynamicUsage(delta.scores) + ClosedUsage(delta.closed);
+        if (!delta.contest) continue;
+        const auto& contest = *delta.contest;
+        bytes += memusage::DynamicUsage(contest.pending) + memusage::DynamicUsage(contest.removed);
+        for (const auto& bundle : contest.removed) bytes += BundleUsage(bundle);
+        if (contest.authorized) bytes += BundleUsage(*contest.authorized);
+    }
+    return bytes;
+}
+
+void lip005::Batch::SetUndo(const uint256& block, std::optional<UndoRecord> record)
+{
+    dirty = true;
+    // Cache only nested allocations. The outer map already accounts for
+    // inline UndoRecords and for the tombstones left by disconnects.
+    auto& entry = undo[block];
+    if (entry) undo_usage -= UndoUsage(entry->undo);
+    entry = std::move(record);
+    if (entry) undo_usage += UndoUsage(entry->undo);
+}
+
+static size_t PegUsage(const lip005::Batch& peg)
+{
+    return memusage::DynamicUsage(peg.undo) + peg.undo_usage + memusage::DynamicUsage(peg.tip) +
+           (peg.tip ? RegistrationUsage(peg.tip->state.registrations) : 0);
 }
 
 size_t CCoinsViewCache::DynamicMemoryUsage() const {
     return memusage::DynamicUsage(cacheCoins) + cachedCoinsUsage +
         memusage::DynamicUsage(mweb_view) + (mweb_view ? mweb_view->DynamicMemoryUsage() : 0) +
-        (m_lip005 ? PegUsage(*m_lip005) : 0);
+        memusage::DynamicUsage(m_lip005) + (m_lip005 ? PegUsage(*m_lip005) : 0);
 }
 
 CCoinsMap::iterator CCoinsViewCache::FetchCoin(const COutPoint &outpoint) const {

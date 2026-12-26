@@ -128,6 +128,7 @@ PSBTOperationsDialog::~PSBTOperationsDialog()
 void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
 {
     m_transaction_data = psbtx;
+    m_ui->transactionDescription->clear();
 
     m_ui->signTransactionButton->setEnabled(false);
     m_ui->broadcastTransactionButton->setEnabled(false);
@@ -247,11 +248,16 @@ void PSBTOperationsDialog::saveTransaction() {
 
     QString selected_filter;
     QStringList filename_parts;
-    for (const PSBTRecipient& recipient : GetPSBTRecipients(m_transaction_data, unconfirmedMWEBOutputs(m_transaction_data), pegsInThroughForeignKernel(m_transaction_data))) {
-        if (recipient.kind != PSBTRecipient::Kind::PAYMENT) continue;
-        QString amount = BitcoinUnits::format(m_client_model->getOptionsModel()->getDisplayUnit(), recipient.amount);
-        QString address = QString::fromStdString(EncodeDestination(recipient.destination));
-        filename_parts.append(address + "-" + amount);
+    if (HasLIP005TreasuryOutput(m_transaction_data)) {
+        // The replacement treasury and marker are not payments.
+        filename_parts.append("sidechain-deposit");
+    } else {
+        for (const PSBTRecipient& recipient : GetPSBTRecipients(m_transaction_data, unconfirmedMWEBOutputs(m_transaction_data), pegsInThroughForeignKernel(m_transaction_data))) {
+            if (recipient.kind != PSBTRecipient::Kind::PAYMENT) continue;
+            QString amount = BitcoinUnits::format(m_client_model->getOptionsModel()->getDisplayUnit(), recipient.amount);
+            QString address = QString::fromStdString(EncodeDestination(recipient.destination));
+            filename_parts.append(address + "-" + amount);
+        }
     }
     QString filename_suggestion = filename_parts.join("-") + ".psbt";
     QString filename = GUIUtil::getSaveFileName(this,
@@ -268,7 +274,21 @@ void PSBTOperationsDialog::saveTransaction() {
 }
 
 void PSBTOperationsDialog::updateTransactionDisplay() {
-    m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(m_transaction_data)));
+    // Review uses the current chain even when no wallet can sign. Preserve
+    // the supplied PSBT for export and repeat finalization before broadcast.
+    if (HasLIP005TreasuryOutput(m_transaction_data)) {
+        auto review = m_transaction_data;
+        if (!m_client_model->node().prepareLIP005PSBT(review)) {
+            m_ui->signTransactionButton->setEnabled(false);
+            m_ui->broadcastTransactionButton->setEnabled(false);
+            m_ui->transactionDescription->setPlainText(tr("Cannot verify this sidechain deposit against the current chain."));
+            showStatus(tr("Check the funding inputs and current treasury before continuing."), StatusLevel::WARN);
+            return;
+        }
+        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(review)));
+    } else {
+        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(m_transaction_data)));
+    }
     showTransactionStatus(m_transaction_data);
 }
 
@@ -289,9 +309,7 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
     const bool foreign_pegin_kernel = pegsInThroughForeignKernel(psbtx);
     auto recipients = GetPSBTRecipients(psbtx, unconfirmedMWEBOutputs(psbtx), foreign_pegin_kernel);
     bool rollover{false};
-    // Only a successful wallet preparation or contextual finalization has
-    // matched the supplied prevouts and deposit template to the active chain.
-    if (HasLIP005TreasuryOutput(psbtx) && (m_ui->signTransactionButton->isEnabled() || m_ui->broadcastTransactionButton->isEnabled())) {
+    if (HasLIP005TreasuryOutput(psbtx)) {
         const auto tx = psbtx.GetUnsignedTx();
         const auto message = lip005::DecodeScript(tx.vout.at(1).scriptPubKey);
         const auto* deposit = message ? std::get_if<lip005::Deposit>(&*message) : nullptr;
@@ -439,7 +457,7 @@ void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransactio
         } else if (m_ui->signTransactionButton->isEnabled()) {
             showStatus(tr("Sidechain deposit requires funding signatures."), StatusLevel::INFO);
         } else {
-            showStatus(tr("Sidechain deposit is incomplete or no longer matches the current chain."), StatusLevel::WARN);
+            showStatus(tr("This wallet cannot complete the sidechain deposit."), StatusLevel::WARN);
         }
         return;
     }

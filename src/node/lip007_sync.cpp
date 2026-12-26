@@ -200,8 +200,8 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
         if (kind == Kind::GETBLOCK) {
             const auto* branch = chain.Lookup(id);
             if (branch && branch->tip.height) return Send(Kind::BLOCK, branch->bytes);
-        } else if (const auto* entry = mining.FindTx(id)) {
-            return Send(Kind::TX, entry->bytes);
+        } else if (m_publish && chain.Selected()) {
+            if (const auto* entry = mining.FindTx(id)) return Send(Kind::TX, entry->bytes);
         }
         Bytes missing;
         CVectorWriter{SER_NETWORK, 0, missing, 0, static_cast<uint8_t>(kind), id};
@@ -235,25 +235,84 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
         m_request.reset();
         // A sequence can have confirmed or become obsolete while in flight.
         // Only queued transactions will appear in local relay inventory.
-        if (m_publish) (void)mining.SubmitTransaction(chain, snapshot, payload);
+        if (m_publish && chain.Selected()) (void)mining.SubmitTransaction(chain, snapshot, payload);
         return true;
     }
     case Kind::MISSING: {
         uint8_t requested;
         in >> requested >> id;
         if (!m_request || static_cast<uint8_t>(m_request->kind) != requested || m_request->id != id) return false;
-        if (m_request->kind != Kind::GETTX) {
+        if (m_request->kind == Kind::GETTX) {
+            m_missing_tx = id;
+        } else {
+            m_unavailable = Download{*m_target, std::nullopt};
+            if (m_request->kind == Kind::GETBLOCK) m_unavailable->child = id;
             // Reconnect or switch peers if the initial download cannot continue.
             if (!m_publish && !m_latest) return false;
-            m_download.clear();
-            m_anchor.reset();
-            m_target.reset();
+            ClearDownload();
         }
         m_request.reset();
         return true;
     }
     }
     return false;
+}
+
+void Peer::ClearDownload()
+{
+    m_target.reset();
+    m_anchor.reset();
+    m_deferred.reset();
+    m_download.clear();
+}
+
+void Peer::YieldDroppedProof(const Chain& chain)
+{
+    // Refresh may have replayed and rejected a previously deferred proof.
+    // Preserve the same-stream retry in Advance when there is no other peer.
+    if (!m_deferred || chain.Lookup(*m_deferred) || chain.HasDeferred(*m_deferred)) return;
+    m_unavailable = Download{*m_target, m_deferred};
+    ClearDownload();
+}
+
+std::optional<Peer::Download> Peer::TakeUnavailable(bool disconnected)
+{
+    if (m_unavailable) return std::exchange(m_unavailable, std::nullopt);
+    // A rejected proof or interrupted stream leaves the request outstanding.
+    if (!disconnected || !m_target || !m_request || m_request->kind == Kind::GETTX) return std::nullopt;
+    Download download{*m_target, std::nullopt};
+    if (m_request->kind == Kind::GETBLOCK) download.child = m_request->id;
+    return download;
+}
+
+std::optional<uint256> Peer::TakeMissingTransaction(bool disconnected)
+{
+    if (m_missing_tx) return std::exchange(m_missing_tx, std::nullopt);
+    if (disconnected && m_request && m_request->kind == Kind::GETTX) return m_request->id;
+    return std::nullopt;
+}
+
+bool Peer::RetryTransaction(const uint256& id)
+{
+    // Use the same queue as INVTX. A busy stream can finish its current
+    // request first, and m_seen prevents bouncing between missing sources.
+    if (!Ready() || m_tx.size() >= MAX_TX_REQUESTS || m_seen.size() >= MAX_INVENTORY ||
+        !m_seen.insert(id).second) return false;
+    m_tx.push_back(id);
+    return true;
+}
+
+bool Peer::Resume(const Download& download)
+{
+    if (!Ready() || m_request || m_target || m_latest) return false;
+    m_target = download.target;
+    if (download.child) {
+        // Request exactly the same child, even on a peer advertising a
+        // different selected tip. Resume header pagination from it afterwards.
+        m_download.push_back(*download.child);
+        m_anchor = download.child;
+    }
+    return true;
 }
 
 bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now)
@@ -267,21 +326,20 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
     if (m_request && expired(m_request->time)) return false;
 
     const auto* selected = chain.Selected();
-    if (!selected || !m_publish) {
+    if (!selected || (!m_publish && !m_greet)) {
         m_announced.reset();
+    } else if (m_publish ? m_announced != selected->tip.id : !m_announced && !m_remote_tip) {
+        if (!Send(Kind::TIP, selected->tip.id)) return false;
+        m_announced = selected->tip.id;
+    }
+    if (!selected || !m_publish) {
         m_inventory.reset();
-    } else {
-        if (m_announced != selected->tip.id) {
-            if (!Send(Kind::TIP, selected->tip.id)) return false;
-            m_announced = selected->tip.id;
+    } else if (m_inventory != mining.Revision()) {
+        for (const auto& [id, owner] : mining.Inventory()) {
+            if (m_seen.insert(id).second && !Send(Kind::INVTX, id)) return false;
+            if (m_seen.size() > MAX_INVENTORY) return false;
         }
-        if (m_inventory != mining.Revision()) {
-            for (const auto& [id, owner] : mining.Inventory()) {
-                if (m_seen.insert(id).second && !Send(Kind::INVTX, id)) return false;
-                if (m_seen.size() > MAX_INVENTORY) return false;
-            }
-            m_inventory = mining.Revision();
-        }
+        m_inventory = mining.Revision();
     }
     if (m_request) return true;
 
@@ -289,10 +347,7 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
     // reject its proof. Keep the ID at the front until some proof validates.
     if (m_deferred && (chain.Lookup(*m_deferred) || !chain.HasDeferred(*m_deferred))) m_deferred.reset();
     if (m_target && (chain.Lookup(*m_target) || (m_deferred && m_latest))) {
-        m_target.reset();
-        m_anchor.reset();
-        m_deferred.reset();
-        m_download.clear();
+        ClearDownload();
     }
     if (!m_target && m_latest) {
         if (!chain.Lookup(*m_latest)) m_target = m_latest;

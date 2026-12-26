@@ -135,6 +135,10 @@ BOOST_AUTO_TEST_CASE(one_outstanding_request_timeout_and_missing)
     Bytes missing;
     CVectorWriter{SER_NETWORK, 0, missing, 0, uint8_t{2}, auxiliary.header.GetID()};
     BOOST_REQUIRE(local.Receive(Frame(9, missing), chain, local_mining, tip, NOW));
+    const auto retry = local.TakeUnavailable(false);
+    BOOST_REQUIRE(retry && retry->target == auxiliary.header.GetID() && !retry->child);
+    BOOST_CHECK(!local.TakeUnavailable(false));
+    BOOST_CHECK(!local.Resume(*retry)); // The transaction request is outstanding.
     BOOST_CHECK(local.TakeOutput() == Frame(7, txid));
     BOOST_CHECK(!local.Receive(Frame(9, missing), chain, local_mining, tip, NOW));
 
@@ -145,6 +149,11 @@ BOOST_AUTO_TEST_CASE(one_outstanding_request_timeout_and_missing)
 
 BOOST_AUTO_TEST_CASE(headers_do_not_credit_work_and_bad_proofs_are_retriable)
 {
+    // The alternate source only announced genesis and need not send a new TIP.
+    Peer alternate{network, registration};
+    BOOST_REQUIRE(alternate.Receive(peer.Hello(), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(alternate.Receive(Frame(1, chain.Genesis()), chain, local_mining, tip, NOW));
+    BOOST_CHECK(alternate.TakeOutput() == Frame(1, chain.Genesis()));
     RequestAux();
     BOOST_REQUIRE(local.Receive(Headers(chain.Genesis(), auxiliary.header), chain, local_mining, tip, NOW));
     BOOST_CHECK(local.TakeOutput() == Frame(4, auxiliary.header.GetID()));
@@ -154,10 +163,14 @@ BOOST_AUTO_TEST_CASE(headers_do_not_credit_work_and_bad_proofs_are_retriable)
     BOOST_CHECK(!local.Receive(Frame(5, EncodeBlock(broken)), chain, local_mining, tip, NOW));
     BOOST_CHECK(!chain.Lookup(auxiliary.header.GetID()));
 
-    local = Peer{network, registration};
-    BOOST_REQUIRE(remote.Submit(aux, tip, NOW) == SubmitStatus::ACCEPTED);
-    Open();
-    Pump();
+    const auto retry = local.TakeUnavailable(true);
+    BOOST_REQUIRE(retry && retry->target == auxiliary.header.GetID() && retry->child == retry->target);
+    BOOST_REQUIRE(alternate.Resume(*retry));
+    BOOST_REQUIRE(alternate.Poll(chain, local_mining, tip, NOW));
+    BOOST_CHECK(alternate.TakeOutput() == Frame(4, auxiliary.header.GetID()));
+    BOOST_CHECK(alternate.RemoteTip() == chain.Genesis());
+    BOOST_REQUIRE(alternate.Receive(Frame(5, aux), chain, local_mining, tip, NOW));
+    BOOST_CHECK(alternate.TakeOutput() == Frame(1, auxiliary.header.GetID()));
     BOOST_REQUIRE(chain.Selected());
     BOOST_CHECK(chain.Selected()->tip.id == auxiliary.header.GetID());
     BOOST_CHECK(chain.Selected()->bytes == aux);
@@ -233,6 +246,96 @@ BOOST_AUTO_TEST_CASE(retry_deferred_download_after_eviction_or_failed_replay)
     local.SetPublishing(true);
     BOOST_REQUIRE(local.Poll(chain, local_mining, tip, NOW));
     BOOST_CHECK(local.TakeOutput() == Frame(1, id));
+}
+
+BOOST_AUTO_TEST_CASE(retry_rejected_deferred_proof_on_another_stream)
+{
+    const auto early = At(CREDIT - 1);
+    const auto id = auxiliary.header.GetID();
+    RequestAux();
+    BOOST_REQUIRE(local.Receive(Headers(chain.Genesis(), auxiliary.header), chain, local_mining, early, NOW));
+    BOOST_CHECK(local.TakeOutput() == Frame(4, id));
+    auto broken = auxiliary;
+    broken.proof->parent[4] ^= 1;
+    BOOST_REQUIRE(local.Receive(Frame(5, EncodeBlock(broken)), chain, local_mining, early, NOW));
+    local.YieldDroppedProof(chain);
+    BOOST_CHECK(!local.TakeUnavailable(false)); // Still waiting for the reference.
+    BOOST_REQUIRE(chain.HasDeferred(id));
+    BOOST_REQUIRE_EQUAL(chain.RetryDeferred(tip, NOW), 0U);
+    local.YieldDroppedProof(chain);
+    const auto retry = local.TakeUnavailable(false);
+    BOOST_REQUIRE(retry && retry->child == id && retry->target == id);
+    BOOST_REQUIRE(local.Poll(chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput().empty());
+    BOOST_REQUIRE(peer.Receive(local.Hello(), chain, local_mining, tip, NOW));
+    BOOST_CHECK(peer.TakeOutput() == Frame(1, chain.Genesis()));
+    BOOST_REQUIRE(peer.Resume(*retry));
+    BOOST_REQUIRE(peer.Poll(chain, local_mining, tip, NOW));
+    BOOST_CHECK(peer.TakeOutput() == Frame(4, id));
+    BOOST_REQUIRE(peer.Receive(Frame(5, aux), chain, local_mining, tip, NOW));
+    BOOST_CHECK(chain.Lookup(id));
+}
+
+BOOST_AUTO_TEST_CASE(sync_withholds_publication_and_transaction_admission)
+{
+    const auto tx = remote_mining.SubmitTransaction(remote, tip, request);
+    BOOST_REQUIRE(tx.status == QueueStatus::QUEUED && tx.txid);
+    local.SetPublishing(false);
+    peer.SetPublishing(false, /*greet=*/true);
+    Open();
+    BOOST_CHECK(local.TakeOutput().empty());
+    BOOST_CHECK(peer.TakeOutput() == Frame(1, remote.Genesis()));
+    BOOST_REQUIRE(peer.Receive(Frame(7, *tx.txid), remote, remote_mining, tip, NOW));
+    Bytes missing;
+    CVectorWriter{SER_NETWORK, 0, missing, 0, uint8_t{7}, *tx.txid};
+    BOOST_CHECK(peer.TakeOutput() == Frame(9, missing));
+    BOOST_REQUIRE(remote.Submit(aux, tip, NOW) == SubmitStatus::ACCEPTED);
+    BOOST_REQUIRE(peer.Poll(remote, remote_mining, tip, NOW));
+    BOOST_CHECK(peer.TakeOutput().empty()); // No intermediate announcement.
+
+    BOOST_REQUIRE(local.Receive(Frame(6, *tx.txid), chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput().empty());
+    local.SetPublishing(true);
+    BOOST_REQUIRE(local.Poll(chain, local_mining, tip, NOW));
+    auto expected = Frame(1, chain.Genesis());
+    const auto get = Frame(7, *tx.txid);
+    expected.insert(expected.end(), get.begin(), get.end());
+    BOOST_CHECK(local.TakeOutput() == expected);
+    // A response to an earlier request can arrive after sync restarted.
+    local.SetPublishing(false);
+    BOOST_REQUIRE(local.Receive(Frame(8, request), chain, local_mining, tip, NOW));
+    BOOST_CHECK(!local_mining.FindTx(*tx.txid));
+    BOOST_CHECK(local.TakeOutput().empty());
+}
+
+BOOST_AUTO_TEST_CASE(missing_transaction_retries_without_another_inventory)
+{
+    Open();
+    Pump();
+    const auto tx = remote_mining.SubmitTransaction(remote, tip, request);
+    BOOST_REQUIRE(tx.status == QueueStatus::QUEUED && tx.txid);
+    BOOST_REQUIRE(local.Receive(Frame(6, *tx.txid), chain, local_mining, tip, NOW));
+    BOOST_CHECK(local.TakeOutput() == Frame(7, *tx.txid));
+    Bytes missing;
+    CVectorWriter{SER_NETWORK, 0, missing, 0, uint8_t{7}, *tx.txid};
+    BOOST_REQUIRE(local.Receive(Frame(9, missing), chain, local_mining, tip, NOW));
+    const auto retry = local.TakeMissingTransaction(false);
+    BOOST_REQUIRE(retry == tx.txid);
+    BOOST_CHECK(!local.TakeMissingTransaction(false));
+    BOOST_CHECK(!local.TakeUnavailable(false));
+    BOOST_CHECK(!local.RetryTransaction(*retry));
+    Peer alternate{network, registration};
+    BOOST_CHECK(!alternate.RetryTransaction(*retry));
+    BOOST_REQUIRE(alternate.Receive(peer.Hello(), chain, local_mining, tip, NOW));
+    BOOST_CHECK(alternate.TakeOutput() == Frame(1, chain.Genesis()));
+    BOOST_REQUIRE(alternate.RetryTransaction(*retry));
+    BOOST_CHECK(!alternate.RetryTransaction(*retry));
+    BOOST_REQUIRE(alternate.Poll(chain, local_mining, tip, NOW));
+    BOOST_CHECK(alternate.TakeOutput() == Frame(7, *tx.txid));
+    BOOST_REQUIRE(alternate.Receive(Frame(8, request), chain, local_mining, tip, NOW));
+    BOOST_REQUIRE(local_mining.FindTx(*tx.txid));
+    BOOST_CHECK(local_mining.FindTx(*tx.txid)->bytes == request);
+    BOOST_CHECK(alternate.TakeOutput().empty());
 }
 
 BOOST_AUTO_TEST_CASE(transaction_inventory_and_no_echo)

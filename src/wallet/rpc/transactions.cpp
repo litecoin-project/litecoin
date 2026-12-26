@@ -21,7 +21,7 @@ static void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue
     interfaces::Chain& chain = wallet.chain();
     int confirms = wallet.GetTxDepthInMainChain(wtx);
     entry.pushKV("confirmations", confirms);
-    if (wtx.m_lip005_hold) entry.pushKV("lip005_hold", true);
+    if (wtx.m_lip005_hold && !wtx.isConfirmed()) entry.pushKV("lip005_hold", true);
     if (wtx.IsCoinBase())
         entry.pushKV("generated", true);
     if (auto* conf = wtx.state<TxStateConfirmed>())
@@ -357,17 +357,21 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
 
     bool involvesWatchonly = CachedTxIsFromMe(wallet, wtx, ISMINE_WATCH_ONLY);
     // A funded deposit always has a send for output zero when attributable.
-    // Without owned change there is no receive row to carry the incomplete flag.
-    const bool incomplete = fLong && wtx.m_lip005_deposit && listSent.empty() && CachedTxIsFromMe(wallet, wtx, filter_ismine);
-    if (incomplete && listReceived.empty() && !filter_label) {
+    // Otherwise report the same known net movement as listwallettransactions.
+    // With explicit change, split out the credit exactly once as a receive row.
+    const bool incomplete = wtx.m_lip005_deposit && listSent.empty() && CachedTxIsFromMe(wallet, wtx, filter_ismine);
+    if (incomplete && !filter_label) {
+        const CAmount credit = include_change ? 0 : CachedTxGetCredit(wallet, wtx, filter_ismine);
+        const CAmount net = credit - CachedTxGetDebit(wallet, wtx, filter_ismine);
         UniValue entry(UniValue::VOBJ);
         if (involvesWatchonly) entry.pushKV("involvesWatchonly", true);
-        entry.pushKV("category", "send");
+        entry.pushKV("category", net > 0 ? "receive" : "send");
         entry.pushKV("lip005_incomplete", true);
-        entry.pushKV("net", ValueFromAmount(-CachedTxGetDebit(wallet, wtx, filter_ismine)));
-        entry.pushKV("abandoned", wtx.isAbandoned());
-        WalletTxToJSON(wallet, wtx, entry);
+        entry.pushKV("net", ValueFromAmount(net));
+        if (net <= 0) entry.pushKV("abandoned", wtx.isAbandoned());
+        if (fLong) WalletTxToJSON(wallet, wtx, entry);
         ret.push_back(entry);
+        if (!include_change) return;
     }
 
     // Sent
@@ -853,6 +857,7 @@ RPCHelpMan gettransaction()
                     RPCResult::Type::OBJ, "", "", Cat(Cat<std::vector<RPCResult>>(
                     {
                         {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted when LIP005 funding cannot be attributed."},
+                        {RPCResult::Type::STR_AMOUNT, "net", /*optional=*/true, "Known wallet movement in " + CURRENCY_UNIT + " when LIP005 funding cannot be attributed."},
                         {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The amount of the fee in " + CURRENCY_UNIT + ". This is negative and only available for the\n"
                                      "'send' category of transactions."},
                     },
@@ -870,7 +875,9 @@ RPCHelpMan gettransaction()
                                     "\"generate\"              Coinbase transactions received with more than 100 confirmations.\n"
                                     "\"immature\"              Coinbase transactions received with 100 or fewer confirmations.\n"
                                     "\"orphan\"                Orphaned coinbase transactions received."},
-                                {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT},
+                                {RPCResult::Type::STR_AMOUNT, "amount", /*optional=*/true, "The amount in " + CURRENCY_UNIT + ", omitted when LIP005 funding cannot be attributed."},
+                                {RPCResult::Type::STR_AMOUNT, "net", /*optional=*/true, "Known wallet movement in " + CURRENCY_UNIT + " when LIP005 funding cannot be attributed."},
+                                {RPCResult::Type::BOOL, "lip005_incomplete", /*optional=*/true, "Shared or missing inputs prevent full deposit and fee attribution."},
                                 {RPCResult::Type::STR, "label", /*optional=*/true, "A comment for the address/transaction, if any"},
                                 {RPCResult::Type::NUM, "vout", /*optional=*/true, "the vout value"},
                                 {RPCResult::Type::STR_HEX, "mweb_out", /*optional=*/true, "the MWEB output commitment"},
@@ -935,6 +942,7 @@ RPCHelpMan gettransaction()
         if (nDebit > 0) entry.pushKV("fee", ValueFromAmount(nFee));
     } else {
         entry.pushKV("lip005_incomplete", true);
+        entry.pushKV("net", ValueFromAmount(nNet));
     }
 
     WalletTxToJSON(*pwallet, wtx, entry);

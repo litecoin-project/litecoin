@@ -19,6 +19,8 @@
 #include <mw/models/tx/MutableTx.h>
 #include <mw/node/CoinsView.h>
 #include <node/blockstorage.h>
+#include <node/chainstate.h>
+#include <node/interface_ui.h>
 #include <node/miner.h>
 #include <node/transaction.h>
 #include <pow.h>
@@ -33,9 +35,11 @@
 #include <undo.h>
 #include <util/time.h>
 #include <validation.h>
+#include <validationinterface.h>
 
 #include <test_framework/TxBuilder.h>
 
+#include <boost/signals2/connection.hpp>
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
@@ -45,6 +49,49 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+// Substitute only the opened chainstate handle during replay. Reads and
+// partial writes still use the on-disk database. A failed synchronized write
+// reaches CDBWrapper's normal LevelDB status-to-exception conversion.
+class ScopedSyncWriteFailure final : public leveldb::DB, private leveldb::WriteBatch::Handler
+{
+    CDBWrapper& m_wrapper;
+    leveldb::DB* const m_db;
+
+    void Put(const leveldb::Slice& key, const leveldb::Slice&) override
+    {
+        wrote_best |= key == "B";
+        wrote_snapshot |= key == "L";
+        wrote_undo |= key.size() == 33 && key[0] == 'L';
+    }
+    void Delete(const leveldb::Slice& key) override { erased_heads |= key == "H"; }
+
+public:
+    explicit ScopedSyncWriteFailure(CDBWrapper& wrapper) : m_wrapper{wrapper}, m_db{wrapper.pdb}
+    {
+        m_wrapper.pdb = this;
+    }
+    ~ScopedSyncWriteFailure() override { m_wrapper.pdb = m_db; }
+
+    bool wrote_best{false}, wrote_snapshot{false}, wrote_undo{false}, erased_heads{false};
+
+    leveldb::Status Write(const leveldb::WriteOptions& options, leveldb::WriteBatch* batch) override
+    {
+        if (!options.sync) return m_db->Write(options, batch);
+        const auto status = batch->Iterate(this);
+        if (!status.ok()) return status;
+        return leveldb::Status::IOError("injected synchronized chainstate write failure");
+    }
+    leveldb::Status Put(const leveldb::WriteOptions& o, const leveldb::Slice& k, const leveldb::Slice& v) override { return m_db->Put(o, k, v); }
+    leveldb::Status Delete(const leveldb::WriteOptions& o, const leveldb::Slice& k) override { return m_db->Delete(o, k); }
+    leveldb::Status Get(const leveldb::ReadOptions& o, const leveldb::Slice& k, std::string* v) override { return m_db->Get(o, k, v); }
+    leveldb::Iterator* NewIterator(const leveldb::ReadOptions& o) override { return m_db->NewIterator(o); }
+    const leveldb::Snapshot* GetSnapshot() override { return m_db->GetSnapshot(); }
+    void ReleaseSnapshot(const leveldb::Snapshot* s) override { m_db->ReleaseSnapshot(s); }
+    bool GetProperty(const leveldb::Slice& p, std::string* v) override { return m_db->GetProperty(p, v); }
+    void GetApproximateSizes(const leveldb::Range* r, int n, uint64_t* v) override { m_db->GetApproximateSizes(r, n, v); }
+    void CompactRange(const leveldb::Slice* b, const leveldb::Slice* e) override { m_db->CompactRange(b, e); }
+};
 
 namespace {
 
@@ -285,6 +332,10 @@ CTransactionRef FirstDeposit(const uint256& registration, const COutPoint& fundi
     tx.vout.emplace_back(COIN, P2WSH_OP_TRUE);
     return MakeTransactionRef(std::move(tx));
 }
+
+struct LIP005DiskSetup : ChainTestingSetup {
+    LIP005DiskSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=1"}} {}
+};
 
 struct LIP005ActivationSetup : TestingSetup {
     LIP005ActivationSetup() : TestingSetup{CBaseChainParams::REGTEST, {"-acceptnonstdtxn=1", "-lip005height=2"}} {}
@@ -1443,7 +1494,9 @@ BOOST_FIXTURE_TEST_CASE(lip005_runtime_snapshot_read_failure, LIP005ChainstateSe
 // tip. A damaged undo must leave the caller's cache unchanged.
 BOOST_FIXTURE_TEST_CASE(lip005_restart_provenance_and_undo, LIP005ChainstateSetup)
 {
-    const auto next = Mine({}, lip005::Message{Proposal()});
+    const auto admitted = Mine({}, lip005::Message{Proposal()});
+    const auto retirement = Mine({}, lip005::Message{lip005::Retire{registration}});
+    const auto next = Mine();
     Flush();
     LOCK(cs_main);
     ReopenCoins();
@@ -1493,6 +1546,37 @@ BOOST_FIXTURE_TEST_CASE(lip005_restart_provenance_and_undo, LIP005ChainstateSetu
     rejects([](auto& tip) { ++tip.activation; });
     rejects([](auto& tip) { ++tip.height; });
     rejects([](auto& tip) { tip.block.SetNull(); });
+    // Keep the head and all derived IDs self-consistent. Only a lookup of
+    // the recorded heights on the durable branch can detect these mismatches.
+    const auto foreign_origin = [&](auto mutate) {
+        auto changed = *expected;
+        mutate(changed);
+        BOOST_REQUIRE(db.GetDB()->Write(uint8_t{'L'}, changed, true));
+        const auto decoded = db.GetLIP005Snapshot();
+        BOOST_REQUIRE(decoded && decoded->version == 1);
+        BOOST_CHECK(!State().ReplayBlocks());
+        BOOST_CHECK(db.GetBestBlock() == expected->block);
+    };
+    foreign_origin([&](auto& tip) { tip.state.registrations.at(registration).activation = uint256{91}; });
+    foreign_origin([&](auto& tip) {
+        auto entry = tip.state.registrations.extract(registration);
+        auto& reg = entry.mapped();
+        reg.vote.reset();
+        reg.pending.clear();
+        reg.origin.block = uint256{92};
+        entry.key() = lip005::RegistrationId(tip.network, reg.proposal.slot, reg.origin.block, reg.origin.index);
+        tip.state.registrations.insert(std::move(entry));
+    });
+    foreign_origin([&](auto& tip) {
+        auto& vote = *tip.state.registrations.at(registration).vote;
+        vote.origin.block = uint256{93};
+        vote.id = lip005::LifecycleId(lip005::Action::RETIRE, registration, vote.origin.block, vote.origin.index);
+    });
+    foreign_origin([&](auto& tip) {
+        auto& bundle = tip.state.registrations.at(registration).pending.front();
+        bundle.origin.block = uint256{94};
+        bundle.id = lip005::BundleId(registration, bundle.origin.block, bundle.origin.index);
+    });
     BOOST_REQUIRE(db.GetDB()->Write(uint8_t{'L'}, uint8_t{1}, true)); // Truncated metadata.
     BOOST_CHECK(!State().ReplayBlocks());
     BOOST_REQUIRE(db.GetDB()->Erase(uint8_t{'L'}, true));
@@ -1518,8 +1602,194 @@ BOOST_FIXTURE_TEST_CASE(lip005_restart_provenance_and_undo, LIP005ChainstateSetu
     BOOST_REQUIRE(db.GetDB()->Write(key, record, true));
     BOOST_REQUIRE(isolated.UndoLIP005(expected->block, record.parent, record.height));
     BOOST_CHECK(isolated.GetLIP005Snapshot()->block == record.parent);
+    for (const auto* index : {retirement.index, admitted.index}) {
+        BOOST_REQUIRE(isolated.UndoLIP005(index->GetBlockHash(), index->pprev->GetBlockHash(), index->nHeight));
+    }
     BOOST_CHECK(isolated.GetLIP005State().registrations.at(registration).pending.empty());
     BOOST_CHECK(db.GetLIP005Snapshot()->block == expected->block);
+}
+
+// Exercise the same cache and disk ownership transfers as block-file pruning.
+// Use synthetic block IDs, but advance every voting height under the v3 rules.
+BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
+{
+    const auto hash_at = [](uint32_t height) { return (HashWriter{} << height).GetHash(); };
+    const uint256 network = hash_at(0);
+    const uint256 registration = lip005::RegistrationId(network, 7, hash_at(1), 0);
+    constexpr uint32_t activation = 1 + lip005::LIFECYCLE_WINDOW;
+    constexpr uint32_t proposed = activation + 1;
+    constexpr uint32_t voted = proposed + 1;
+    // At score one the proposal becomes unwinnable with APPROVAL_SCORE - 2 blocks left.
+    constexpr uint32_t rejected = proposed + lip005::VOTING_WINDOW - lip005::APPROVAL_SCORE + 2;
+    const auto bundle = lip005::BundleId(registration, hash_at(proposed), 0);
+    const auto payload = std::make_pair(uint8_t{'L'}, std::make_pair(uint8_t{'P'}, bundle));
+    const lip005::Terms terms{uint256{4}, 0, activation, P2WSH_OP_TRUE, COIN, CANONICAL_FEE};
+    const auto script = lip005::EncodeScript(lip005::Bundle{
+        registration, {{lip005::RequestId(registration, terms), terms}}, terms.net, terms.share});
+    const auto ack = lip005::EncodeScript(lip005::Acknowledge{
+        lip005::LifecycleId(lip005::Action::ACTIVATE, registration, hash_at(1), 0)});
+
+    m_cache->SetLIP005State({}, network, 1, 0, network, {});
+    const auto advance = [&](uint32_t height) {
+        auto state = m_cache->GetLIP005State();
+        std::vector<CTxOut> outputs;
+        if (height == 1) {
+            outputs.emplace_back(0, lip005::EncodeScript(lip005::Register{7, "Prune", uint256{2}, uint256{3}, 1, false}));
+        } else if (height <= 1 + lip005::LIFECYCLE_THRESHOLD) {
+            outputs.emplace_back(0, ack);
+        } else if (height == proposed) {
+            auto& reg = state.registrations.at(registration);
+            reg.escrow = 100 * COIN;
+            reg.outpoint = COutPoint{uint256{11}, 0};
+            m_cache->AddCoin(reg.outpoint, Coin{CTxOut{reg.escrow, lip005::TreasuryScript(registration)}, int(height), false}, false);
+            outputs.emplace_back(0, script);
+        } else if (height == voted) {
+            outputs.emplace_back(0, lip005::EncodeScript(lip005::Vote{registration, lip005::Choice::SUPPORT, bundle}));
+        }
+        const auto block = hash_at(height);
+        lip005::ApplyCoinbase(state, network, block, height, outputs);
+        m_cache->SetLIP005State(std::move(state), network, 1, height, block, hash_at(height - 1));
+        m_cache->SetBestBlock(block);
+    };
+    for (uint32_t height = 1; height <= rejected; ++height) {
+        advance(height);
+        if (height % 4096 == 0 || height == voted || height == rejected) BOOST_REQUIRE(m_cache->Flush());
+    }
+    Reopen(nullptr);
+    // As in FlushStateToDisk, load the UTXO head before pruning at an unchanged tip.
+    BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected));
+    BOOST_REQUIRE(m_cache->GetLIP005State().registrations.at(registration).pending.empty());
+    lip005::UndoRecord record;
+    BOOST_REQUIRE(m_db->GetLIP005Undo(hash_at(voted), record));
+    BOOST_CHECK_EQUAL(record.undo.changed.at(registration).scores.at(bundle), 0U);
+    m_cache->PruneLIP005Undo(hash_at(proposed));
+    m_cache->PruneLIP005Undo(hash_at(voted));
+    BOOST_REQUIRE(m_cache->Flush());
+    Reopen(nullptr);
+    BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected));
+    BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(proposed), record));
+    BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(voted), record));
+    CScript stored;
+    BOOST_REQUIRE(m_db->GetDB()->Read(payload, stored));
+    BOOST_CHECK(stored == script);
+    BOOST_REQUIRE(m_cache->UndoLIP005(hash_at(rejected), hash_at(rejected - 1), rejected));
+    m_cache->SetBestBlock(hash_at(rejected - 1));
+    BOOST_REQUIRE(m_cache->Flush());
+    Reopen(nullptr);
+    BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected - 1));
+    const auto snapshot = m_db->GetLIP005Snapshot();
+    BOOST_REQUIRE(snapshot && snapshot->block == hash_at(rejected - 1));
+    const auto& pending = snapshot->state.registrations.at(registration).pending;
+    BOOST_REQUIRE_EQUAL(pending.size(), 1U);
+    BOOST_CHECK(pending.front().id == bundle);
+    BOOST_CHECK_EQUAL(pending.front().score, 1U);
+    BOOST_CHECK(lip005::EncodeScript(*pending.front().payload) == script);
+
+    // After replay only the rejection undo owns the payload. Once that block
+    // leaves the rollback window the same durable batch may remove both.
+    for (uint32_t height = rejected; height <= rejected + MIN_BLOCKS_TO_KEEP; ++height) advance(height);
+    BOOST_REQUIRE(m_cache->Flush());
+    BOOST_REQUIRE(m_db->GetDB()->Exists(payload));
+    m_cache->PruneLIP005Undo(hash_at(rejected));
+    BOOST_REQUIRE(m_cache->Flush());
+    Reopen(nullptr);
+    BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected + MIN_BLOCKS_TO_KEEP));
+    BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(rejected), record));
+    BOOST_CHECK(!m_db->GetDB()->Exists(payload));
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_startup_final_sync_failure, LIP005DiskSetup)
+{
+    node::ChainstateLoadOptions options;
+    options.mempool = m_node.mempool.get();
+    const auto restart = [&] {
+        SyncWithValidationInterfaceQueue();
+        m_node.chainman = std::make_unique<ChainstateManager>(ChainstateManager::Options{Params(), GetAdjustedTime});
+        return node::LoadChainstate(*m_node.chainman, m_cache_sizes, options);
+    };
+    BOOST_REQUIRE(std::get<0>(restart()) == node::ChainstateLoadStatus::SUCCESS);
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    MineBlock(m_node, P2WSH_OP_TRUE);
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().FlushStateToDisk(state, FlushStateMode::ALWAYS));
+
+    const auto block = PrepareBlock(m_node, P2WSH_OP_TRUE);
+    CMutableTransaction coinbase{*block->vtx.front()};
+    const lip005::Register proposal{7, "Recovery", uint256{2}, uint256{3}, 1, false};
+    coinbase.vout.emplace_back(0, lip005::EncodeScript(proposal));
+    block->vtx[0] = MakeTransactionRef(std::move(coinbase));
+    node::RegenerateCommitments(*block, *m_node.chainman);
+    SolveAndConnect(m_node, block);
+
+    const std::vector<uint256> heads{block->GetHash(), block->hashPrevBlock};
+    const COutPoint reward{block->vtx.front()->GetHash(), 0};
+    uint256 expected;
+    {
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        const auto snapshot = chain.CoinsTip().GetLIP005Snapshot();
+        BOOST_REQUIRE(snapshot && snapshot->state.registrations.size() == 1U);
+        expected = (HashWriter{} << *snapshot).GetHash();
+        // Persist the block index and a transition marker, leaving the
+        // previous snapshot durable as if interrupted before the final batch.
+        BOOST_REQUIRE(m_node.chainman->m_blockman.WriteBlockIndexDB());
+        auto& db = chain.CoinsDB();
+        BOOST_REQUIRE(db.GetBestBlock() == heads[1]);
+        CDBBatch interrupted(*db.GetDB());
+        interrupted.Erase(uint8_t{'B'});
+        interrupted.Write(uint8_t{'H'}, heads);
+        BOOST_REQUIRE(db.GetDB()->WriteBatch(interrupted, true));
+    }
+
+    // Both failed startups must leave enough durable state for the next retry.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::optional<ScopedSyncWriteFailure> failure;
+        // Replay announces its start after opening the on-disk coins view.
+        boost::signals2::scoped_connection connect{uiInterface.ShowProgress_connect(
+            [&](const std::string&, int progress, bool) {
+                if (progress != 0 || failure) return;
+                LOCK(cs_main);
+                failure.emplace(*m_node.chainman->ActiveChainstate().CoinsDB().GetDB());
+            })};
+        const auto [status, message] = restart();
+        BOOST_REQUIRE(failure);
+        BOOST_CHECK(failure->wrote_best && failure->wrote_snapshot && failure->wrote_undo && failure->erased_heads);
+        BOOST_REQUIRE(status == node::ChainstateLoadStatus::FAILURE);
+        BOOST_CHECK(message.original.find("Unable to replay blocks") != std::string::npos);
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        auto& db = chain.CoinsDB();
+        BOOST_CHECK(!chain.CanFlushToDisk());
+        BOOST_CHECK(!chain.LIP005Ready());
+        BOOST_CHECK(db.FlushFailed());
+        BOOST_CHECK(db.GetBestBlock().IsNull());
+        BOOST_CHECK(db.GetHeadBlocks() == heads);
+        const auto snapshot = db.GetLIP005Snapshot();
+        BOOST_REQUIRE(snapshot && snapshot->block == heads[1]);
+        BOOST_CHECK(!db.HaveCoin(reward));
+        lip005::UndoRecord record;
+        BOOST_CHECK(!db.GetLIP005Undo(heads[0], record));
+    }
+
+    // Recover once, then reopen the clean state to check durability.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto [status, message] = restart();
+        BOOST_REQUIRE_MESSAGE(status == node::ChainstateLoadStatus::SUCCESS, message.original);
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        auto& db = chain.CoinsDB();
+        BOOST_REQUIRE(chain.LIP005Ready());
+        BOOST_CHECK(db.GetHeadBlocks().empty());
+        BOOST_CHECK(db.GetBestBlock() == heads[0]);
+        BOOST_CHECK(db.HaveCoin(reward));
+        const auto snapshot = db.GetLIP005Snapshot();
+        BOOST_REQUIRE(snapshot);
+        BOOST_CHECK((HashWriter{} << *snapshot).GetHash() == expected);
+        lip005::UndoRecord record;
+        BOOST_REQUIRE(db.GetLIP005Undo(heads[0], record));
+        BOOST_CHECK(record.parent == heads[1]);
+        BOOST_CHECK(record.checksum == record.Checksum(heads[0]));
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(lip005_replay_fork_after_repeated_flush_failure, LIP005ChainstateSetup)
@@ -1579,14 +1849,23 @@ BOOST_FIXTURE_TEST_CASE(lip005_replay_fork_after_repeated_flush_failure, LIP005C
         ReopenCoins();
     }
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    // Repeat the interrupted fork at both write boundaries. The final sync
+    // fails after the new MWEB files are written and the peg undo is staged.
+    for (const bool final_sync : {false, false, true, true}) {
         {
             LOCK(cs_main);
             auto& db = State().CoinsDB();
-            auto failing = std::make_shared<FailingMWEBView>(db.GetMWEBView());
-            db.SetMWEBView(failing);
-            BOOST_CHECK(!State().ReplayBlocks());
-            BOOST_REQUIRE(failing->attempted_write); // The false return came from the final flush.
+            if (final_sync) {
+                ScopedSyncWriteFailure failure{*db.GetDB()};
+                BOOST_CHECK(!State().ReplayBlocks());
+                BOOST_REQUIRE(failure.wrote_best && failure.wrote_snapshot && failure.wrote_undo && failure.erased_heads);
+            } else {
+                auto failing = std::make_shared<FailingMWEBView>(db.GetMWEBView());
+                db.SetMWEBView(failing);
+                BOOST_CHECK(!State().ReplayBlocks());
+                BOOST_REQUIRE(failing->attempted_write);
+            }
+            BOOST_CHECK(db.FlushFailed());
             BOOST_CHECK(State().GetLIP005Readiness() == LIP005Readiness::DATABASE_ERROR);
             BOOST_CHECK(db.GetBestBlock().IsNull());
             BOOST_CHECK(db.GetHeadBlocks() == heads);

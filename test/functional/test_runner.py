@@ -78,7 +78,10 @@ TEST_FRAMEWORK_MODULES = [
 ]
 
 EXTENDED_SCRIPTS = [
+    'feature_lip005_escrow.py --descriptors --final-withdrawal dust',
+    'feature_lip005_escrow.py --descriptors --final-withdrawal relay',
     'feature_lip005_escrow.py --descriptors --full-payout',
+    'feature_lip005_escrow.py --descriptors --retirement',
     'feature_lip005_escrow.py --descriptors --wallet-drain',
     'feature_lip005_escrow.py --descriptors',
     # These tests are not run by default.

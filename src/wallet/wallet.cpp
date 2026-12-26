@@ -1355,14 +1355,12 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
     }
 
     if (UpdateLIP005Deposit(wtx)) fUpdated = true;
-    if (wtx.isConfirmed() && wtx.m_lip005_hold) {
-        wtx.m_lip005_hold = false;
-        fUpdated = true;
-    } else if (fInsertedNew && !wtx.isConfirmed()) {
-        // A child learned after the original conflict inherits the same hold.
+    // A confirmation lets the wallet use the actual outputs but does not
+    // authorize automatic resubmission if that confirmation disconnects.
+    if (fInsertedNew && !wtx.isConfirmed()) {
         for (const auto& input : wtx.GetInputs()) {
             const auto* parent = FindPrevTx(input);
-            if (parent && parent->m_lip005_hold) {
+            if (parent && parent->m_lip005_hold && !parent->isConfirmed()) {
                 wtx.m_lip005_hold = true;
                 break;
             }
@@ -2016,7 +2014,7 @@ bool CWallet::RebroadcastTransaction(const uint256& hashTx)
     if (!ret) {
         WalletLogPrintf("RebroadcastTransaction(): Transaction cannot be broadcast immediately, %s\n", err_string);
     } else if (wtx.m_lip005_hold) {
-        // Only this explicit user action or confirmation can lift a hold.
+        // Explicit approval applies only to the transaction just submitted.
         wtx.m_lip005_hold = false;
         wtx.m_state = TxStateInMempool{};
         if (wtx.m_lip005_deposit) wtx.m_lip005_checked = checked_tip;
@@ -2181,7 +2179,9 @@ bool CWallet::UpdateLIP005Deposit(CWalletTx& wtx)
             first = inputs.front();
             wtx.m_lip005_deposit = true;
         }
-        if (wtx.m_lip005_deposit && !wtx.m_lip005_hold && IsFromMe(tx, std::nullopt)) {
+        // A wallet owning only output 2 can also resubmit this deposit and
+        // spend its proceeds. Track it just like a wallet funding the deposit.
+        if (wtx.m_lip005_deposit && !wtx.m_lip005_hold) {
             m_pending_lip005.insert(wtx.GetHash());
         }
     }
@@ -2203,6 +2203,7 @@ void CWallet::CheckLIP005Holds()
             for (auto spend = range.first; spend != range.second; ++spend) todo.insert(spend->second);
         }
     };
+    WalletBatch batch{GetDatabase()};
     for (auto it = m_pending_lip005.begin(); it != m_pending_lip005.end();) {
         auto* wtx = GetWalletTx(*it);
         if (wtx && wtx->m_lip005_hold && !wtx->isConfirmed()) {
@@ -2211,9 +2212,15 @@ void CWallet::CheckLIP005Holds()
         } else if (wtx && !wtx->isConfirmed() && !wtx->isAbandoned()) {
             const auto& tx = *wtx->tx;
             const auto id = lip005::DecodeTreasury(tx.vout.at(0).scriptPubKey);
+            const auto previous_tip = wtx->m_lip005_checked;
             if (id && wtx->m_lip005_previous &&
                 chain().isLIP005DepositCurrent(*id, *wtx->m_lip005_previous ? tx.vin.at(0).prevout : COutPoint{},
                                                &wtx->m_lip005_checked)) {
+                // On restart the intervening undo history may already be pruned.
+                if (wtx->m_lip005_checked != previous_tip && !batch.WriteTx(*wtx)) {
+                    wtx->m_lip005_checked = previous_tip;
+                    throw std::runtime_error("Cannot persist LIP005 wallet checkpoint");
+                }
                 ++it;
                 continue;
             }
@@ -2221,9 +2228,6 @@ void CWallet::CheckLIP005Holds()
         }
         it = m_pending_lip005.erase(it);
     }
-    if (todo.empty()) return;
-
-    WalletBatch batch{GetDatabase()};
     while (!todo.empty()) {
         auto* wtx = GetWalletTx(*todo.begin());
         todo.erase(todo.begin());
@@ -2271,6 +2275,8 @@ void CWallet::blockDisconnected(const interfaces::BlockInfo& block)
         const CWalletTx* wtx = GetWalletTx(ptx->GetHash());
         const TxStateConfirmed* confirmed = wtx == nullptr ? nullptr : wtx->state<TxStateConfirmed>();
         if (confirmed != nullptr && confirmed->confirmed_block_hash != block.hash) continue;
+        // Include children first learned while this held transaction was confirmed.
+        if (wtx && wtx->m_lip005_hold) m_pending_lip005.insert(wtx->GetHash());
         SyncTransaction(ptx, std::nullopt, TxStateInactive{}, /*update_tx=*/true, /*rescanning_old_block=*/false, /*disconnected_block=*/true);
     }
 
@@ -4286,7 +4292,7 @@ void CWallet::postInitProcess()
     {
         LOCK(cs_wallet);
         for (const auto& [txid, wtx] : mapWallet) {
-            if (!wtx.isConfirmed() && (wtx.m_lip005_hold || (wtx.m_lip005_deposit && IsFromMe(*wtx.tx, std::nullopt)))) {
+            if (!wtx.isConfirmed() && (wtx.m_lip005_hold || wtx.m_lip005_deposit)) {
                 m_pending_lip005.insert(txid);
             }
         }

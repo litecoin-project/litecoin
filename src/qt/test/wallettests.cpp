@@ -796,7 +796,7 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
 
 // Exercise the real Sign and Broadcast buttons, including a treasury change
 // between review and submission. No wallet is needed to open a signed PSBT.
-void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, ClientModel& client)
+void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& watch_only, ClientModel& client)
 {
     auto& manager = *test.m_node.chainman;
     const auto& network = manager.GetConsensus().hashGenesisBlock;
@@ -833,8 +833,35 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, ClientModel& c
         tx.vout.emplace_back((topup ? 110 : 10) * COIN, treasury);
         tx.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{id, uint256{3}}));
 
+        // Review with no signing wallet. Neither button can be used, but
+        // the node can verify the deposit and resolve its previous outputs.
+        PSBTOperationsDialog unsigned_review(nullptr, nullptr, &client);
+        PartiallySignedTransaction unsigned_psbt(tx, topup ? 2 : 0);
+        unsigned_review.openWithPSBT(unsigned_psbt);
+        auto* unsigned_text = unsigned_review.findChild<QTextEdit*>("transactionDescription");
+        QVERIFY(unsigned_text);
+        QVERIFY(!unsigned_review.findChild<QPushButton*>("signTransactionButton")->isEnabled());
+        QVERIFY(!unsigned_review.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
+        QVERIFY(unsigned_text->toPlainText().contains("Deposits " + BitcoinUnits::formatWithUnit(BitcoinUnit::BTC, 10 * COIN)));
+        QVERIFY(unsigned_text->toPlainText().contains("Transaction has 1 unsigned inputs."));
+        QVERIFY(!unsigned_text->toPlainText().contains("Sends "));
+        unsigned_review.copyToClipboard();
+        CDataStream original(SER_NETWORK, PROTOCOL_VERSION);
+        original << unsigned_psbt;
+        QCOMPARE(QByteArray::fromBase64(QApplication::clipboard()->text().toLatin1()), QByteArray::fromStdString(original.str()));
+
+        // A watch-only wallet reviewing a populated PSBT must see the same
+        // amount and unsigned input count, even with both actions disabled.
+        auto populated = unsigned_psbt;
+        QVERIFY(client.node().prepareLIP005PSBT(populated));
+        PSBTOperationsDialog watch_review(nullptr, &watch_only, &client);
+        watch_review.openWithPSBT(populated);
+        QVERIFY(!watch_review.findChild<QPushButton*>("signTransactionButton")->isEnabled());
+        QVERIFY(!watch_review.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
+        QCOMPARE(watch_review.findChild<QTextEdit*>("transactionDescription")->toPlainText(), unsigned_text->toPlainText());
+
         PSBTOperationsDialog dialog(nullptr, &wallet, &client);
-        dialog.openWithPSBT(PartiallySignedTransaction(tx, topup ? 2 : 0));
+        dialog.openWithPSBT(unsigned_psbt);
         auto* sign = dialog.findChild<QPushButton*>("signTransactionButton");
         auto* broadcast = dialog.findChild<QPushButton*>("broadcastTransactionButton");
         auto* status = dialog.findChild<QLabel*>("statusBar");
@@ -867,6 +894,8 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, ClientModel& c
         QVERIFY(!test.m_node.chain->isInMempool(tx.GetHash()));
         review.openWithPSBT(signed_psbt);
         QVERIFY(!ready->isEnabled());
+        QVERIFY(description->toPlainText().contains("Cannot verify this sidechain deposit"));
+        QVERIFY(!description->toPlainText().contains("Sends "));
 
         if (topup) {
             install(old);
@@ -1061,7 +1090,21 @@ void TestGUI(interfaces::Node& node)
     TestPSBTOperations(clientModel);
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
-    TestLIP005PSBT(test, walletModel, clientModel);
+    auto watch_only = std::make_shared<CWallet>(test.m_node.chain.get(), "watch", gArgs, CreateMockWalletDatabase());
+    watch_only->LoadWallet();
+    watch_only->SetWalletFlag(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    watch_only->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    {
+        LOCK(watch_only->cs_wallet);
+        FlatSigningProvider provider;
+        std::string parse_error;
+        auto desc = Parse("wpkh(" + HexStr(test.coinbaseKey.GetPubKey()) + ")", provider, parse_error, false);
+        QVERIFY(desc);
+        WalletDescriptor descriptor(std::move(desc), 0, 0, 1, 1);
+        QVERIFY(watch_only->AddWalletDescriptor(descriptor, provider, "", false));
+    }
+    WalletModel watch_model(interfaces::MakeWallet(context, watch_only), clientModel, platformStyle.get());
+    TestLIP005PSBT(test, walletModel, watch_model, clientModel);
 }
 
 } // namespace

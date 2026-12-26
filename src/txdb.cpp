@@ -418,8 +418,12 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
 
     // Publish the new chainstate tip only after the new MWEB files have been durably written.
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch->SizeEstimate() * (1.0 / 1048576.0));
-    if (!m_db->WriteBatch(*batch, true)) {
-        return false;
+    try {
+        if (!m_db->WriteBatch(*batch, true)) return false;
+    } catch (const dbwrapper_error& e) {
+        // ReplayBlocks propagates a failed flush to startup before the
+        // chainstate can be published. Keep the failure latched for shutdown.
+        return error("Final chainstate batch failed: %s", e.what());
     }
     m_flush_failed = false;
     derivedView->Compact(); // MWEB: Cleanup old MMR files

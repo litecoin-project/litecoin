@@ -1,8 +1,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <coins.h>
 #include <consensus/lip005_state.h>
 #include <hash.h>
+#include <lip005_view.h>
+#include <memusage.h>
 #include <streams.h>
 
 #include <boost/test/unit_test.hpp>
@@ -305,8 +308,62 @@ BOOST_AUTO_TEST_CASE(saturated_registrations_score_only_undo)
         BOOST_CHECK_EQUAL(child.registrations.at(id).pending.front().score, 1U);
     }
     BOOST_CHECK_LT(GetSerializeSize(undo), 256U * 100);
+
+    // Keep a run of score changes dirty. The encoded deltas omit both
+    // the map nodes and the unused inline fields of RegistrationUndo.
+    size_t per_block = memusage::DynamicUsage(undo.changed);
+    for (const auto& [id, delta] : undo.changed) per_block += memusage::DynamicUsage(delta.scores);
+    Batch changes;
+    changes.tip = std::make_shared<const Snapshot>();
+    constexpr uint32_t count{128};
+    for (uint32_t i = 0; i < count; ++i) {
+        changes.SetUndo((HashWriter{} << i).GetHash(), UndoRecord{OPENING, int32_t(8500 + i), undo, {}});
+    }
+    BOOST_CHECK_EQUAL(changes.undo_usage, count * per_block);
+    CCoinsView base;
+    CCoinsViewCache cache{&base};
+    CCoinsMap coins;
+    const size_t initial = cache.DynamicMemoryUsage();
+    BOOST_REQUIRE(cache.BatchWrite(coins, changes.tip->block, nullptr, &changes));
+    const size_t peak = cache.DynamicMemoryUsage();
+    BOOST_CHECK_GE(peak - initial, count * per_block + memusage::DynamicUsage(changes.undo));
+    for (const auto& [block, value] : changes.undo) cache.PruneLIP005Undo(block);
+    BOOST_CHECK_EQUAL(peak - cache.DynamicMemoryUsage(), count * per_block);
+
     BOOST_REQUIRE(ApplyUndo(child, undo));
     BOOST_CHECK(MakeUndo(state, child).changed.empty());
+}
+
+BOOST_AUTO_TEST_CASE(undo_allocations_replaced_and_erased)
+{
+    const uint256 id{3};
+    UndoRecord record;
+    auto& change = record.undo.changed[id];
+    change.closed[8000].insert(uint256{4});
+    auto& contest = change.contest.emplace();
+    const auto bundle = std::make_shared<const Bundle>(Withdrawal(id, 8100, 0));
+    contest.pending.reserve(MAX_PENDING);
+    contest.pending.emplace_back(uint256{5}, 1);
+    contest.removed.push_back({uint256{5}, {}, bundle});
+    const size_t nested = memusage::DynamicUsage(record.undo.changed) +
+                          memusage::DynamicUsage(change.closed) + memusage::DynamicUsage(change.closed.at(8000)) +
+                          memusage::DynamicUsage(contest.pending) + memusage::DynamicUsage(contest.removed) +
+                          memusage::DynamicUsage(bundle) + memusage::DynamicUsage(bundle->entries);
+    Batch batch;
+    batch.SetUndo(OPENING, std::move(record));
+    BOOST_CHECK_GE(batch.undo_usage, nested);
+
+    UndoRecord replacement;
+    replacement.undo.removed = Funded(id).registrations;
+    auto& reg = replacement.undo.removed.at(id);
+    reg.authorized = BundleState{uint256{6}, {}, bundle};
+    const size_t removed = memusage::DynamicUsage(replacement.undo.removed) +
+                           memusage::DynamicUsage(bundle) + memusage::DynamicUsage(bundle->entries);
+    batch.SetUndo(OPENING, std::move(replacement));
+    BOOST_CHECK_GE(batch.undo_usage, removed);
+    batch.SetUndo(OPENING, std::nullopt);
+    batch.SetUndo(OPENING, std::nullopt);
+    BOOST_CHECK_EQUAL(batch.undo_usage, 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
