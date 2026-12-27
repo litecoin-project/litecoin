@@ -21,6 +21,7 @@ class CScheduler;
 class CTxMemPool;
 class ChainstateManager;
 class NetGroupManager;
+namespace lip005 { struct Snapshot; }
 namespace lip007 { class Service; class Transport; }
 class PeerManager;
 namespace interfaces {
@@ -53,6 +54,7 @@ struct NodeContext {
     std::unique_ptr<CBlockPolicyEstimator> fee_estimator;
     std::unique_ptr<PeerManager> peerman;
     std::unique_ptr<ChainstateManager> chainman;
+    std::shared_ptr<const lip005::Snapshot> peg_cursor; //!< Last history page, guarded by cs_main.
     std::shared_ptr<lip007::Service> sidechain; //!< Optional, scoped regtest instance.
     std::shared_ptr<lip007::Transport> sidechain_transport;
     std::unique_ptr<BanMan> banman;

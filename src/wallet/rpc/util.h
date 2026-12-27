@@ -5,14 +5,17 @@
 #ifndef BITCOIN_WALLET_RPC_UTIL_H
 #define BITCOIN_WALLET_RPC_UTIL_H
 
+#include <consensus/amount.h>
 #include <script/address.h>
 #include <script/script.h>
 
 #include <any>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+class COutPoint;
 class JSONRPCRequest;
 class UniValue;
 struct bilingual_str;
@@ -38,6 +41,14 @@ void EnsureWalletIsUnlocked(const CWallet&);
 WalletContext& EnsureWalletContext(const std::any& context);
 LegacyScriptPubKeyMan& EnsureLegacyScriptPubKeyMan(CWallet& wallet, bool also_create = false);
 const LegacyScriptPubKeyMan& EnsureConstLegacyScriptPubKeyMan(const CWallet& wallet);
+
+// Wire-order registration and recipient checks shared by the wallet's LIP RPCs.
+std::vector<unsigned char> LIP007Bytes(const UniValue& value, size_t size);
+std::pair<uint256, uint256> LIP007Scope(const UniValue& scope);
+CPubKey LIP007PubKey(const UniValue& witness, const uint256& program);
+CAmount LIP007Amount(const UniValue& value);
+void CheckLIP007Profile(const CWallet& wallet, const uint256& network, const uint256& registration,
+                        const uint256& tip, bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr);
 
 bool GetAvoidReuseFlag(const CWallet& wallet, const UniValue& param);
 bool ParseIncludeWatchonly(const UniValue& include_watchonly, const CWallet& wallet);

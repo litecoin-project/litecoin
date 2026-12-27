@@ -25,42 +25,6 @@
 
 namespace wallet {
 namespace {
-std::vector<unsigned char> LIP007Bytes(const UniValue& value, size_t size)
-{
-    if (!value.isStr() || value.get_str().size() != 2 * size || !IsHex(value.get_str()) ||
-        value.get_str().find_first_of("ABCDEF") != std::string::npos) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected fixed-length lowercase hexadecimal bytes");
-    }
-    return ParseHex(value.get_str());
-}
-
-std::pair<uint256, uint256> LIP007Scope(const UniValue& scope)
-{
-    if (!scope.isObject() || scope.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 scope");
-    return {uint256{LIP007Bytes(scope["networkgenesis"], 32)}, uint256{LIP007Bytes(scope["registration"], 32)}};
-}
-
-CPubKey LIP007PubKey(const UniValue& witness, const uint256& program)
-{
-    const auto script = LIP007Bytes(witness, 35);
-    const CPubKey pubkey{script.begin() + 1, script.end() - 1};
-    if (script.front() != CPubKey::COMPRESSED_SIZE || script.back() != OP_CHECKSIG ||
-        !pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 witness script");
-    }
-    if (program.IsNull() || WitnessV0ScriptHash{CScript{script.begin(), script.end()}} != WitnessV0ScriptHash{program}) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP007 witness program mismatch");
-    }
-    return pubkey;
-}
-
-CAmount LIP007Amount(const UniValue& value)
-{
-    const auto amount = value.isNum() ? ToIntegral<CAmount>(value.getValStr()) : std::nullopt;
-    if (!amount || !MoneyRange(*amount)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected nonnegative integer litoshis in range");
-    return *amount;
-}
-
 std::vector<unsigned char> LIP007Payload(const UniValue& action, const uint256& registration, const uint256& owner,
                                          uint64_t sequence, CAmount fee, uint32_t reference, std::optional<uint256>& request)
 {
@@ -142,13 +106,7 @@ RPCHelpMan verifylip007destination()
                 }
             }
 
-            using Profile = interfaces::Chain::LIP007Profile;
-            switch (wallet->chain().checkLIP007Profile(network, registration, tip, deposit)) {
-            case Profile::STALE: throw JSONRPCError(RPC_VERIFY_ERROR, "Stale Litecoin tip");
-            case Profile::UNAVAILABLE: throw JSONRPCError(RPC_IN_WARMUP, "LIP005 state unavailable");
-            case Profile::UNSUPPORTED: throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 registration or profile");
-            case Profile::VALID: break;
-            }
+            CheckLIP007Profile(*wallet, network, registration, tip, deposit);
             UniValue result{UniValue::VOBJ};
             result.pushKV("program", HexStr(program));
             result.pushKV("bestblock", tip.GetHex());

@@ -4,7 +4,7 @@
 
 Under LIP005, each registration has a **Hashrate Vault** on Litecoin. A **Vault-in** locks LTC in that vault to back sidechain balances 1:1. For a **Vault-out**, a user requests a payout on the sidechain. Litecoin miners vote on bundles of requests. Approval authorizes a payout. The Vault-out settles when that payout confirms on Litecoin. LIP007 describes how sidechain miners produce blocks and earn transaction fees.
 
-The company uses `LIP005` and `LIP007` to identify its proposals. These identifiers do not imply official numbering, endorsement or adoption by the Litecoin project. The [experimental implementation](implementation.md#regtest-activation) runs only on regtest.
+The company uses `LIP005` and `LIP007` to identify its proposals. These identifiers do not imply official numbering, endorsement or adoption by the Litecoin project. The [experimental implementation](implementation.md#regtest-activation) runs only on regtest. The implementation guide explains how to [follow peg history](implementation.md#peg-history), [prepare a Vault-in and review wallet history](implementation.md#guided-vault-ins-and-wallet-history) and [manage pool choices](../../contrib/lip005/README.md).
 
 Sections 1–8 cover Bitcoin Drivechain. Sections 9–11 describe the company’s proposals and related research.
 

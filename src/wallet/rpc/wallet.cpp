@@ -822,6 +822,7 @@ RPCHelpMan send();
 RPCHelpMan sendall();
 RPCHelpMan sweepmweb();
 RPCHelpMan walletprocesspsbt();
+RPCHelpMan walletcreatefundedlip005psbt();
 RPCHelpMan walletcreatefundedpsbt();
 RPCHelpMan signrawtransactionwithwallet();
 
@@ -829,6 +830,7 @@ RPCHelpMan signrawtransactionwithwallet();
 RPCHelpMan signmessage();
 
 // transactions
+RPCHelpMan listlip005deposits();
 RPCHelpMan listreceivedbyaddress();
 RPCHelpMan listreceivedbylabel();
 RPCHelpMan listtransactions();
@@ -880,6 +882,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &listaddressgroupings},
         {"wallet", &listdescriptors},
         {"wallet", &listlabels},
+        {"wallet", &listlip005deposits},
         {"wallet", &listlockunspent},
         {"wallet", &listreceivedbyaddress},
         {"wallet", &listreceivedbylabel},
@@ -909,6 +912,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &sweepmweb},
         {"wallet", &unloadwallet},
         {"wallet", &upgradewallet},
+        {"wallet", &walletcreatefundedlip005psbt},
         {"wallet", &walletcreatefundedpsbt},
 #ifdef ENABLE_EXTERNAL_SIGNER
         {"wallet", &walletdisplayaddress},

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.key import ECKey
+from test_framework.lip005_deposits import check_guided_first, check_guided_topup, check_history_pages, check_hold
 from test_framework.lip005_wallet import check_lip007_wallet
 from test_framework.lip007 import test_lip007
 from test_framework.messages import COIN, CTxOut, MWEBBlock, from_hex, tx_from_hex
@@ -124,7 +125,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         assert result["success"], result
         node.syncwithvalidationinterfacequeue()
 
-    def check_held_imports(self, funding, change_address):
+    def check_held_imports(self, reg, funding, change_address):
         self.log.info("Refresh a held deposit after discovering either funding or change")
         node = self.nodes[1]
         txid = self.losing_branch[0]
@@ -141,7 +142,10 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal((row["amount"], row["fee"]), (-10, fee))
             assert row["lip005_hold"]
             assert not set(self.losing_branch).intersection(node.getrawmempool())
-            return detail, row
+            deposit, = wallet.listlip005deposits(reg)["deposits"]
+            assert_equal((deposit["txid"], deposit["lip005_hold"]), (txid, True))
+            assert_equal((deposit["amount"], deposit["fee"], deposit["net"]), (10 * COIN, 10000, -10 * COIN - 10000))
+            return detail, row, deposit
 
         for name, missing, before in (
             ("watch_funding", change_address, -10 - change),
@@ -155,6 +159,13 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(detail["amount"], before)
             rows = wallet.listwallettransactions(txid)
             assert_equal(sum(row["amount"] for row in rows), before)
+            deposits = wallet.listlip005deposits(reg)["deposits"]
+            if name == "watch_funding":
+                item, = deposits
+                assert_equal(item["net"], -int(funding["amount"] * COIN))
+            else:
+                # Watching only the returned change never establishes a debit.
+                assert_equal(deposits, [])
             if name == "watch_rescan":
                 # The old coinbase is outside the timestamp-now import window.
                 # Cache the credit again before an explicit scan finds its parent.
@@ -199,6 +210,10 @@ class LIP005EscrowTest(LitecoinTestFramework):
             detail = node.gettransaction(txid)
             assert detail["lip005_incomplete"]
             assert_equal(detail["net"], net)
+            deposit, = node.listlip005deposits(reg, 1)["deposits"]
+            assert_equal((deposit["txid"], deposit["net"]), (txid, int(net * COIN)))
+            assert deposit["lip005_incomplete"]
+            assert_equal((deposit["amount"], deposit["fee"]), (None, None))
             assert "fee" not in detail and "amount" not in detail
             for history in (detail["details"], node.listwallettransactions(txid), node.listtransactions(),
                             node.listsinceblock(block.hash)["transactions"]):
@@ -265,6 +280,11 @@ class LIP005EscrowTest(LitecoinTestFramework):
                 assert_equal(state["outpoint"], {"txid": txids[winner], "vout": 0})
                 txid = txids[index]
                 detail = node.gettransaction(txid)
+                row, = node.listlip005deposits(reg, 1)["deposits"]
+                assert_equal((row["txid"], row["amount"], row["fee"]), (txid, amounts[index], fees[index]))
+                assert_equal(row["confirmations"], detail["confirmations"])
+                assert_equal(row["lip005_hold"], detail.get("lip005_hold", False))
+                assert_equal(row["status"] == "confirmed", index == winner)
                 if index != winner:
                     assert detail["confirmations"] <= 0
                     assert_equal(node.getbalance(), balances[index])
@@ -292,6 +312,14 @@ class LIP005EscrowTest(LitecoinTestFramework):
             for index in range(2):
                 self.restart_node(index)
             check_winner(winner)
+            if winner == 1:
+                # A watcher persisted the old branch before going offline.
+                removed, added = miner.getlip005events(reg, branches[0].hash)["blocks"]
+                assert_equal(removed, {"action": "disconnect", "blockhash": branches[0].hash,
+                                       "parent": parent.hash, "height": height})
+                assert_equal([added], miner.getlip005events(reg, parent.hash)["blocks"])
+                assert_equal(added["events"], [{"type": "deposit", "recipient": program,
+                                                "amount": amounts[1], "txid": txids[1]}])
 
     def check_history(self, txid, amounts):
         rows = self.nodes[0].listwallettransactions(txid)
@@ -496,6 +524,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(node.getlip005info()["slots"][255], None if state == "retired" else registration)
 
         check("active")
+        proposal = node.getlip005registration(registration, node.getbestblockhash())["proposal"]
         self.vote_to_retire(registration)
         check("retiring")
         end = self.mine(node.getblockcount() + 1)
@@ -506,6 +535,18 @@ class LIP005EscrowTest(LitecoinTestFramework):
         check("retiring")
         node.reconsiderblock(end.hash)
         check("retired")
+
+        self.log.info("Keep historical phases separate after reusing the retired registration's slot")
+        opening = self.mine(node.getblockcount() + 1, message=bytes.fromhex(proposal))
+        successor = node.getlip005info()["slots"][255]
+        assert successor and successor != registration
+        after = node.getblockhash(node.getblockcount() - 3)
+        for reg, phases in ((registration, ["retiring", "absent", "absent"]),
+                            (successor, ["absent", "absent", "proposed"])):
+            page = node.getlip005events(reg, after)
+            assert_equal(page["cursor"], opening.hash)
+            assert_equal([entry["phase"] for entry in page["blocks"]], phases)
+            assert_equal([entry["events"] for entry in page["blocks"]], [[], [], []])
 
     def run_test(self):
         miner, other = self.nodes
@@ -676,6 +717,8 @@ class LIP005EscrowTest(LitecoinTestFramework):
             return final["hex"]
 
         winner = deposit(0, 100 * COIN)
+        if short_run:
+            check_guided_first(self, scope, witness, program, unsupported, funding_info["pubkey"], winner)
         coin = next(c for c in other.listunspent() if c.get("scriptPubKey") == separate.hex())
         self.losing_input = (coin["txid"], coin["vout"])
         self.losing_wallets = [self.default_wallet_name]
@@ -761,7 +804,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         if not self.options.wallet_drain:
             self.check_losing_wallet()
         if short_run:
-            self.check_held_imports(coin, change_address)
+            self.check_held_imports(reg, coin, change_address)
         self.log.info("Restart and roll back through activation, then replay the same branch")
         self.restart_node(1)
         other.setmocktime(START + 8066)
@@ -799,6 +842,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
                         assert_equal(detail["confirmations"], 1)
                         assert not detail.get("lip005_hold")
                 funder = other.get_wallet_rpc(self.default_wallet_name)
+                check_hold(funder, other.get_wallet_rpc("recipient"), reg, losing_id, held=False, status="confirmed")
                 assert any(c.get("txid") == child_id for c in funder.listunspent(1))
                 assert_raises_rpc_error(-4, "no active LIP005 hold", funder.approvelip005transaction, losing_id)
                 other.invalidateblock(alternate.hash)
@@ -815,10 +859,12 @@ class LIP005EscrowTest(LitecoinTestFramework):
                 self.log.info("Approve the eligible deposit in one wallet and keep independent holds intact")
                 funder = other.get_wallet_rpc(self.default_wallet_name)
                 receiver = other.get_wallet_rpc("recipient")
+                check_hold(funder, receiver, reg, losing_id, held=True, status="inactive")
                 assert_raises_rpc_error(-25, "remains on hold", receiver.approvelip005transaction, child_id)
                 assert_equal(funder.approvelip005transaction(losing_id), losing_id)
                 other.syncwithvalidationinterfacequeue()
                 assert_equal(other.getrawmempool(), [losing_id])
+                check_hold(funder, receiver, reg, losing_id, held=False, status="mempool")
                 assert not funder.gettransaction(losing_id).get("lip005_hold")
                 assert_raises_rpc_error(-4, "no active LIP005 hold", funder.approvelip005transaction, losing_id)
                 assert funder.gettransaction(child_id)["lip005_hold"]
@@ -861,6 +907,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         funding = {"txid": funding_id, "vout": 1}
         signed, psbt = self.signed_topup(reg, paid.hash, program, funding, change)
         if short_run:
+            check_guided_topup(miner, scope, witness, program, block.hash)
             self.log.info("Request replacement funding signatures after revising the top-up fee")
             revised = miner.createlip005deposit(reg, paid.hash, program, 10 * COIN, [funding], 1100, change)
             unsigned = miner.converttopsbt(revised["hex"])
@@ -889,6 +936,21 @@ class LIP005EscrowTest(LitecoinTestFramework):
             external = Decimal("39.99997")
             expected.append(-external)
             assert_equal(other.gettransaction(second_id)["amount"], external)
+            check_history_pages(self, reg, program, unsupported, txid, second_id, external)
+
+            self.log.info("Catch up from activation without crediting the old treasury a second time")
+            replay = miner.getlip005events(reg, block.hash)
+            assert_equal(replay["cursor"], increased.hash)
+            assert not replay["more"]
+            for entry, payment_id, amount in zip(replay["blocks"], [txid, second_id], [100, 10]):
+                assert_equal(entry["events"], [{"type": "deposit", "txid": payment_id,
+                                                "recipient": program, "amount": amount * COIN}])
+            first = other.getlip005events(reg, block.hash, 1)
+            assert first["more"]
+            assert_equal(first["cursor"], paid.hash)
+            second = other.getlip005events(reg, first["cursor"], 1)
+            assert_equal(first["blocks"] + second["blocks"], replay["blocks"])
+            assert_equal(miner.getlip005events(reg, increased.hash)["blocks"], [])
         self.check_history(second_id, list(zip([0, 2], expected)))
         assert_equal(payment["amount"], sum(expected))
         assert_equal(payment["fee"], Decimal("-0.00001"))

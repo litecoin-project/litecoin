@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 class ArgsManager;
@@ -192,9 +193,9 @@ public:
                                                          const uint256& wallet_tip, uint256* checked_tip = nullptr) = 0;
 
     enum class LIP007Profile { VALID, STALE, UNAVAILABLE, UNSUPPORTED };
-    //! Check the v3 registration and its lifecycle in a single validated view.
+    //! Check the v3 registration and optionally capture the treasury in the same validated view.
     virtual LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
-                                             bool deposit) = 0;
+                                             bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr) = 0;
 
     enum class LIP007Signing { VALID, STALE, UNAVAILABLE, UNSUPPORTED, INVALID };
     //! Check both tips and return the v3 request reference height. If a signed

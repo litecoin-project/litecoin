@@ -5,6 +5,8 @@
 
 import struct
 
+from test_framework.lip005_payout_mining import check_payout_mining, fund_sigop_spends
+from test_framework.lip005_pool import check_pool_reorg
 from test_framework.lip007 import check_pool_template
 from test_framework.messages import COIN, hash256
 from test_framework.script import CScript, OP_RETURN
@@ -29,6 +31,7 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
         deposits[reg] = source.sendrawtransaction(signed["hex"])
     funded = framework.mine(8066)
     assert_equal({tx.hash for tx in funded.vtx[1:3]}, set(deposits.values()))
+    spends = fund_sigop_spends(source, funded.vtx[1])
     for height in range(8067, 8090):
         framework.mine(height)
 
@@ -115,7 +118,7 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
                             {"rules": rules, "lip005": duplicate})
     # Mine the reverse of the proposal order. Only the matching instructions
     # may approve this exact block, even though both payout sets are valid.
-    block = framework.build_block(60691, job=job)
+    block = check_payout_mining(framework, job, payouts, spends)
     assert_equal([tx.hash for tx in block.vtx[1:3]], [txids[second], txids[first]])
     assert_equal(block.vtx[0].vout[0].nValue, base["coinbasevalue"] + sum(fees.values()))
     proposal = {"mode": "proposal", "data": block.serialize().hex()}
@@ -136,6 +139,11 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
             assert_equal(state["authorized"], None)
             assert_equal(state["vaultbalance"], payouts[reg]["vaultbalanceafter"])
             assert_equal(state["outpoint"], {"txid": txids[reg], "vout": 1})
+            approval, payment = node.getlip005events(reg, node.getblockhash(60689))["blocks"]
+            assert_equal(approval["events"], [{"type": "approved", "bundle": bundles[reg]}])
+            assert_equal(payment["events"], [{"type": "paid", "bundle": bundles[reg], "amount": amounts[reg],
+                                              "fee": fees[reg], "txid": txids[reg]}])
+            assert_equal(payment["vaultbalance"], state["vaultbalance"])
             settled[reg] = state
         node.invalidateblock(block.hash)
         assert_equal(node.getbestblockhash(), tip)
@@ -146,3 +154,5 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
         assert_equal(node.getbestblockhash(), block.hash)
         for reg in registrations:
             assert_equal(node.getlip005registration(reg, block.hash), settled[reg])
+
+    check_pool_reorg(framework, bundles, dict(zip(registrations, votes)), orders[min(registrations)], block.hash)

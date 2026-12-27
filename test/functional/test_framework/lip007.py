@@ -12,6 +12,7 @@ from pathlib import Path
 
 from test_framework.blocktools import (add_witness_commitment, create_block, create_coinbase,
                                        get_legacy_sigopcount_tx, get_witness_script)
+from test_framework.lip005_pool import check_pool_job
 from test_framework.lip007_reconnect import exercise_reconnect
 from test_framework.messages import (CBlockHeader, COIN, COutPoint, CTransaction, CTxIn, CTxOut,
                                      MWEBBlock, from_hex, hash256)
@@ -787,6 +788,12 @@ def exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance
     successor = source.getlip005info()["slots"][7]
     assert successor and successor != registration
     for node in (source, other):
+        original_page = node.getlip005events(registration, authorized["litecoin"])["blocks"]
+        successor_page = node.getlip005events(successor, authorized["litecoin"])["blocks"]
+        assert_equal([b["phase"] for b in original_page], ["absent", "absent"])
+        assert_equal(original_page[0]["events"][0]["type"], "paid")
+        assert_equal([b["phase"] for b in successor_page], ["absent", "proposed"])
+        assert_equal([b["events"] for b in successor_page], [[], []])
         state = node.getlip005registration(successor, first.hash)
         assert_equal(state["state"], "proposed")
         assert_equal(state["vaultbalance"], 0)
@@ -1149,10 +1156,16 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     framework.log.info("Vote on a real withdrawal and verify restart, disconnect and replay")
     message = b"LIP5\x01\x05" + reg + b"\x01" + request + terms + struct.pack("<QQ", net, share)
     proposal = CScript([OP_RETURN, message])
+    check_pool_job(framework, scope, request.hex(), proposal)
     first = framework.mine(reference + 1, message=proposal)
     bundle = hash256(b"LIP5/bundle" + reg + bytes.fromhex(first.hash)[::-1] + struct.pack("<I", 1))
     support = CScript([OP_RETURN, b"LIP5\x01\x06" + reg + b"\x01" + bundle])
+    check_pool_job(framework, scope, request.hex(), support, bundle.hex())
     voted = framework.mine(reference + 2, message=support)
+    opened, vote_block = source.getlip005events(registration, source.getblockhash(reference))["blocks"]
+    assert_equal(opened["events"], [{"type": "proposed", "bundle": bundle.hex(),
+                                     "proposal": proposal.hex(), "vout": 1}])
+    assert_equal(vote_block["events"], [{"type": "score", "bundle": bundle.hex(), "score": 1}])
 
     committed_phase = "unbundled"
 

@@ -4,9 +4,12 @@
 #include <chain.h>
 #include <coins.h>
 #include <consensus/lip005_tx.h>
+#include <consensus/merkle.h>
 #include <core_io.h>
 #include <dbwrapper.h>
 #include <lip005_view.h>
+#include <node/miner.h>
+#include <pow.h>
 #include <rpc/client.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -120,6 +123,74 @@ BOOST_AUTO_TEST_CASE(nullable_cli_hex)
     BOOST_CHECK(RPCConvertNamedValues("createlip005deposit", {"change=null"})["change"].isNull());
     BOOST_CHECK_EQUAL(RPCConvertNamedValues("createlip005deposit", {"change=" + script})["change"].get_str(), script);
     BOOST_CHECK_EQUAL(RPCConvertValues("getlip005registration", {"null", "tip"})[0].get_str(), "null");
+}
+
+BOOST_AUTO_TEST_CASE(history_and_wallet_cli_arguments)
+{
+    const auto args = RPCConvertValues("walletcreatefundedlip005psbt",
+                                       {"{}", tip, "00", HexStr(recipient), "1000", "10", "true"});
+    BOOST_CHECK(args[0].isObject());
+    BOOST_CHECK_EQUAL(args[4].getInt<int>(), 1000);
+    BOOST_CHECK_EQUAL(args[5].getInt<int>(), 10);
+    BOOST_CHECK(args[6].get_bool());
+    const auto history = RPCConvertNamedValues("listlip005deposits", {"count=3", "skip=1"});
+    BOOST_CHECK_EQUAL(history["count"].getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(history["skip"].getInt<int>(), 1);
+    const auto info = Call("getlip005info", {});
+    BOOST_CHECK_EQUAL(info["activationheight"].getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(info["parameters"]["approvalscore"].getInt<int>(), lip005::APPROVAL_SCORE);
+    const auto page = Call("getlip005events", {HexStr(id), tip, "10", "0"});
+    BOOST_CHECK_EQUAL(page["cursor"].get_str(), tip);
+    BOOST_CHECK(page["blocks"].empty());
+    BOOST_CHECK(!page["more"].get_bool());
+}
+
+BOOST_AUTO_TEST_CASE(history_records_approval_rival_failure_and_expiry)
+{
+    // Start two votes short so the RPC exercises actual validation and disk
+    // replay of the deciding block without mining an entire voting window.
+    reg.escrow = 5000;
+    reg.outpoint = treasury;
+    for (uint32_t height : {10U, 11U}) {
+        const lip005::Terms terms{uint256{5}, height, 9, p2wpkh, 4900, 100};
+        const lip005::Bundle payload{id, {{lip005::RequestId(id, terms), terms}}, 4900, 100};
+        const lip005::Origin origin{WITH_LOCK(cs_main, return m_node.chainman->ActiveChain()[height]->GetBlockHash()), 1, height};
+        reg.pending.push_back({lip005::BundleId(id, origin.block, origin.index), origin,
+                               std::make_shared<const lip005::Bundle>(payload), lip005::APPROVAL_SCORE - 2, 0});
+    }
+    Install();
+    auto& manager = *m_node.chainman;
+    node::LIP005Job job;
+    job.tip = uint256S(tip);
+    job.scripts.push_back(lip005::EncodeScript(lip005::Vote{id, lip005::Choice::SUPPORT, reg.pending.front().id}));
+    for (int i = 0; i < 2; ++i) {
+        node::BlockAssembler assembler{manager.ActiveChainstate(), m_node.mempool.get()};
+        auto block = std::make_shared<CBlock>(assembler.CreateNewBlock(p2wpkh, &job)->block);
+        block->hashMerkleRoot = BlockMerkleRoot(*block);
+        while (!CheckProofOfWork(block->GetPoWHash(), block->nBits, manager.GetConsensus())) ++block->nNonce;
+        BOOST_REQUIRE(manager.ProcessNewBlock(block, true, true, nullptr));
+        job.tip = block->GetHash();
+    }
+    const auto page = Call("getlip005events", {HexStr(id), tip});
+    BOOST_CHECK_EQUAL(page["cursor"].get_str(), job.tip.GetHex());
+    const auto& scores = page["blocks"][0]["events"];
+    BOOST_REQUIRE_EQUAL(scores.size(), 2U);
+    BOOST_CHECK_EQUAL(scores[0]["type"].get_str(), "score");
+    BOOST_CHECK_EQUAL(scores[0]["score"].getInt<int>(), lip005::APPROVAL_SCORE - 1);
+    BOOST_CHECK_EQUAL(scores[1]["score"].getInt<int>(), lip005::APPROVAL_SCORE - 3);
+    const auto& events = page["blocks"][1]["events"];
+    BOOST_REQUIRE_EQUAL(events.size(), 2U);
+    BOOST_CHECK_EQUAL(events[0]["type"].get_str(), "approved");
+    BOOST_CHECK_EQUAL(events[0]["bundle"].get_str(), HexStr(reg.pending.front().id));
+    BOOST_CHECK_EQUAL(events[1]["type"].get_str(), "failed");
+    BOOST_CHECK_EQUAL(events[1]["bundle"].get_str(), HexStr(reg.pending.back().id));
+
+    MineToHeight(m_node, p2wpkh, 102 + lip005::PAYOUT_WINDOW);
+    const auto previous = WITH_LOCK(cs_main, return manager.ActiveTip()->pprev->GetBlockHash());
+    const auto expired = Call("getlip005events", {HexStr(id), previous.GetHex()});
+    BOOST_REQUIRE_EQUAL(expired["blocks"][0]["events"].size(), 1U);
+    BOOST_CHECK_EQUAL(expired["blocks"][0]["events"][0]["type"].get_str(), "expired");
+    BOOST_CHECK_EQUAL(expired["blocks"][0]["vaultbalance"].getInt<int>(), 5000);
 }
 
 BOOST_AUTO_TEST_CASE(deposit_and_top_up)

@@ -4,7 +4,9 @@
 
 #include <wallet/rpc/util.h>
 
+#include <interfaces/chain.h>
 #include <rpc/util.h>
+#include <util/strencodings.h>
 #include <util/translation.h>
 #include <util/url.h>
 #include <wallet/context.h>
@@ -15,6 +17,54 @@
 namespace wallet {
 static const std::string WALLET_ENDPOINT_BASE = "/wallet/";
 const std::string HELP_REQUIRING_PASSPHRASE{"\nRequires wallet passphrase to be set with walletpassphrase call if wallet is encrypted.\n"};
+
+std::vector<unsigned char> LIP007Bytes(const UniValue& value, size_t size)
+{
+    if (!value.isStr() || value.get_str().size() != 2 * size || !IsHex(value.get_str()) ||
+        value.get_str().find_first_of("ABCDEF") != std::string::npos) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected fixed-length lowercase hexadecimal bytes");
+    }
+    return ParseHex(value.get_str());
+}
+
+std::pair<uint256, uint256> LIP007Scope(const UniValue& scope)
+{
+    if (!scope.isObject() || scope.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 scope");
+    return {uint256{LIP007Bytes(scope["networkgenesis"], 32)}, uint256{LIP007Bytes(scope["registration"], 32)}};
+}
+
+CPubKey LIP007PubKey(const UniValue& witness, const uint256& program)
+{
+    const auto script = LIP007Bytes(witness, 35);
+    const CPubKey pubkey{script.begin() + 1, script.end() - 1};
+    if (script.front() != CPubKey::COMPRESSED_SIZE || script.back() != OP_CHECKSIG ||
+        !pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 witness script");
+    }
+    if (program.IsNull() || WitnessV0ScriptHash{CScript{script.begin(), script.end()}} != WitnessV0ScriptHash{program}) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP007 witness program mismatch");
+    }
+    return pubkey;
+}
+
+CAmount LIP007Amount(const UniValue& value)
+{
+    const auto amount = value.isNum() ? ToIntegral<CAmount>(value.getValStr()) : std::nullopt;
+    if (!amount || !MoneyRange(*amount)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected nonnegative integer litoshis in range");
+    return *amount;
+}
+
+void CheckLIP007Profile(const CWallet& wallet, const uint256& network, const uint256& registration,
+                        const uint256& tip, bool deposit, std::pair<COutPoint, CAmount>* vault)
+{
+    using Profile = interfaces::Chain::LIP007Profile;
+    switch (wallet.chain().checkLIP007Profile(network, registration, tip, deposit, vault)) {
+    case Profile::STALE: throw JSONRPCError(RPC_VERIFY_ERROR, "Stale Litecoin tip");
+    case Profile::UNAVAILABLE: throw JSONRPCError(RPC_IN_WARMUP, "LIP005 state unavailable");
+    case Profile::UNSUPPORTED: throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 registration or profile");
+    case Profile::VALID: break;
+    }
+}
 
 bool GetAvoidReuseFlag(const CWallet& wallet, const UniValue& param) {
     bool can_avoid_reuse = wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);

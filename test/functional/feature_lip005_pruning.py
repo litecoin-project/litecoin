@@ -8,7 +8,7 @@ from test_framework.messages import MWEBBlock, from_hex
 from test_framework.script import CScript, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.test_node import ErrorMatch
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 PROPOSAL = CScript([OP_RETURN, b"LIP5\x01\x01\x07\x05Prune" + b"\x11" * 32 + b"\x22" * 32 + b"\x01\x00\x01"])
@@ -194,6 +194,10 @@ class LIP005PruningTest(LitecoinTestFramework):
         assert 288 <= last_pruned <= 580
         assert_equal(pruned.getblockchaininfo()["pruneheight"], last_pruned + 1)
         assert all(not path.exists() for path in files)
+        assert_raises_rpc_error(-20, "history unavailable", pruned.getlip005events,
+                                self.registration, pruned.getblockhash(0))
+        after = pruned.getblockhash(898)
+        assert_equal(pruned.getlip005events(self.registration, after), archive.getlip005events(self.registration, after))
         self.restart_node(0)
         assert_equal(self.views(pruned, 1), expected)
 

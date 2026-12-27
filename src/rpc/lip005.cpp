@@ -8,10 +8,13 @@
 #include <coins.h>
 #include <consensus/lip005_state.h>
 #include <consensus/lip005_tx.h>
+#include <consensus/lip007_accounts.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <lip005_view.h>
 #include <node/blockstorage.h>
+#include <node/context.h>
 #include <node/miner.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -22,8 +25,10 @@
 #include <util/strencodings.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <set>
 #include <string>
 #include <utility>
@@ -126,6 +131,21 @@ RPCHelpMan getlip005info()
         RPCResult{RPCResult::Type::OBJ, "", "", {
             BESTBLOCK, HEIGHT,
             {RPCResult::Type::STR, "network", "Litecoin network name"},
+            {RPCResult::Type::NUM, "activationheight", "First enforcing height, or null when disabled", {}, /*skip_type_check=*/true},
+            {RPCResult::Type::OBJ, "parameters", "LIP005 and LIP007 v3 parameters, even when disabled", {
+                {RPCResult::Type::NUM, "lifecyclewindow", "Blocks following a registration or retirement proposal"},
+                {RPCResult::Type::NUM, "lifecyclethreshold", "Minimum acknowledgments at the end of that window"},
+                {RPCResult::Type::NUM, "admissionwindow", "Maximum age of a request reference in blocks, inclusive"},
+                {RPCResult::Type::NUM, "votingwindow", "Maximum number of voting blocks after a bundle proposal"},
+                {RPCResult::Type::NUM, "approvalscore", "Score that immediately authorizes a bundle"},
+                {RPCResult::Type::NUM, "payoutwindow", "Blocks following authorization in which payment is allowed"},
+                {RPCResult::Type::NUM, "maxpending", "Pending bundles per registration"},
+                {RPCResult::Type::NUM, "maxrequests", "Requests per bundle"},
+                {RPCResult::Type::NUM, "maxmessagebytes", "Bytes per message"},
+                {RPCResult::Type::NUM, "maxcoinbasebytes", "Qualifying coinbase script bytes per block"},
+                {RPCResult::Type::NUM, "depositconfirmations", "Litecoin confirmations for LIP007 credit"},
+                {RPCResult::Type::NUM, "rewardmaturity", "Sidechain blocks until LIP007 miner fees mature"},
+            }},
             {RPCResult::Type::BOOL, "nextactive", "Whether the next block enforces LIP005"},
             {RPCResult::Type::ARR, "slots", "256 entries in slot order", {
                 {RPCResult::Type::STR_HEX, "", "Registration ID or null", {}, /*skip_type_check=*/true},
@@ -137,7 +157,23 @@ RPCHelpMan getlip005info()
             LOCK(cs_main);
             UniValue result = TipResult(chainman);
             result.pushKV("network", chainman.GetParams().NetworkIDString());
-            result.pushKV("nextactive", chainman.GetParams().GetConsensus().IsLIP005Active(chainman.ActiveHeight() + 1));
+            const auto& consensus = chainman.GetConsensus();
+            result.pushKV("activationheight", consensus.lip005_height ? UniValue{*consensus.lip005_height} : NullUniValue);
+            result.pushKV("nextactive", consensus.IsLIP005Active(chainman.ActiveHeight() + 1));
+            UniValue parameters{UniValue::VOBJ};
+            parameters.pushKV("lifecyclewindow", lip005::LIFECYCLE_WINDOW);
+            parameters.pushKV("lifecyclethreshold", lip005::LIFECYCLE_THRESHOLD);
+            parameters.pushKV("admissionwindow", lip005::ADMISSION_WINDOW);
+            parameters.pushKV("votingwindow", lip005::VOTING_WINDOW);
+            parameters.pushKV("approvalscore", lip005::APPROVAL_SCORE);
+            parameters.pushKV("payoutwindow", lip005::PAYOUT_WINDOW);
+            parameters.pushKV("maxpending", lip005::MAX_PENDING);
+            parameters.pushKV("maxrequests", lip005::MAX_REQUESTS);
+            parameters.pushKV("maxmessagebytes", lip005::MAX_MESSAGE_SIZE);
+            parameters.pushKV("maxcoinbasebytes", lip005::MAX_COINBASE_BYTES);
+            parameters.pushKV("depositconfirmations", lip007::DEPOSIT_CONFIRMATIONS);
+            parameters.pushKV("rewardmaturity", lip007::REWARD_MATURITY);
+            result.pushKV("parameters", std::move(parameters));
             std::array<UniValue, 256> slots;
             for (const auto& [id, reg] : PegState(chainman).registrations) {
                 slots[reg.proposal.slot] = HexStr(id);
@@ -146,6 +182,281 @@ RPCHelpMan getlip005info()
             array.push_backV(slots.begin(), slots.end());
             result.pushKV("slots", std::move(array));
             return result;
+        }};
+}
+
+// A cursor is a Litecoin block hash. Only cache the state at the end of the
+// last page. A restart, cache miss or change of branch uses validated undo.
+[[noreturn]] void HistoryUnavailable()
+{
+    throw JSONRPCError(RPC_DATABASE_ERROR, "LIP005 history unavailable. Retry on an unpruned node with full history");
+}
+
+void RequireHistoryBranch(ChainstateManager& chainman, const CBlockIndex* anchor) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (!chainman.ActiveChain().Contains(anchor)) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, "Litecoin history changed. Retry from the same cursor");
+    }
+}
+
+lip005::State HistoryStart(node::NodeContext& context, const CBlockIndex* parent)
+{
+    auto& chainman = EnsureChainman(context);
+    const auto& params = chainman.GetConsensus();
+    if (!params.IsLIP005Active(parent->nHeight)) return {};
+
+    std::shared_ptr<const lip005::Snapshot> snapshot;
+    const CBlockIndex* index;
+    {
+        LOCK(cs_main);
+        RequireHistoryBranch(chainman, parent);
+        RequireLIP005Ready(chainman.ActiveChainstate());
+        if (context.peg_cursor && context.peg_cursor->Matches(params, parent->nHeight, parent->GetBlockHash())) {
+            snapshot = context.peg_cursor;
+            index = parent;
+        } else {
+            index = chainman.ActiveTip();
+            snapshot = chainman.ActiveChainstate().CoinsTip().GetLIP005Snapshot();
+            if (!snapshot || !snapshot->Matches(params, index->nHeight, index->GetBlockHash())) HistoryUnavailable();
+        }
+    }
+    // Never hold the chain lock over a long catch-up or while replaying blocks.
+    auto state = snapshot->state;
+    for (; index != parent; index = index->pprev) {
+        context.rpc_interruption_point();
+        lip005::UndoRecord record;
+        {
+            LOCK(cs_main);
+            RequireHistoryBranch(chainman, index);
+            if (!chainman.ActiveChainstate().CoinsTip().GetLIP005Undo(index->GetBlockHash(), record)) HistoryUnavailable();
+        }
+        if (record.height != index->nHeight || record.parent != index->pprev->GetBlockHash() ||
+            record.checksum != record.Checksum(index->GetBlockHash()) || !lip005::ApplyUndo(state, record.undo)) {
+            HistoryUnavailable();
+        }
+    }
+    return state;
+}
+
+UniValue HistoryBlock(const CBlockIndex& index, bool connect)
+{
+    UniValue entry{UniValue::VOBJ};
+    entry.pushKV("action", connect ? "connect" : "disconnect");
+    entry.pushKV("blockhash", index.GetBlockHash().GetHex());
+    entry.pushKV("parent", index.pprev->GetBlockHash().GetHex());
+    entry.pushKV("height", index.nHeight);
+    return entry;
+}
+
+UniValue PegEvent(const std::string& type, const uint256& bundle)
+{
+    UniValue event{UniValue::VOBJ};
+    event.pushKV("type", type);
+    event.pushKV("bundle", HexStr(bundle));
+    return event;
+}
+
+void AppendPegEvents(UniValue& events, const lip007::PegBlock& peg, const std::vector<uint256>& txids,
+                     const lip005::RegistrationState& before, const lip005::State& next)
+{
+    bool paid{false};
+    for (size_t i = 0; i < txids.size(); ++i) {
+        UniValue event{UniValue::VOBJ};
+        if (const auto* credit = std::get_if<lip007::DepositCredit>(&peg.operations[i])) {
+            event.pushKV("type", "deposit");
+            event.pushKV("recipient", HexStr(credit->recipient));
+            event.pushKV("amount", credit->amount);
+        } else {
+            const auto& bundle = *before.authorized;
+            event = PegEvent("paid", bundle.id);
+            event.pushKV("amount", bundle.payload->payout);
+            event.pushKV("fee", bundle.payload->fee);
+            paid = true;
+        }
+        event.pushKV("txid", txids[i].GetHex());
+        events.push_back(std::move(event));
+    }
+    if (before.authorized && !paid && !peg.authorized) {
+        events.push_back(PegEvent("expired", before.authorized->id));
+    }
+    for (const auto& pending : before.pending) {
+        if (peg.authorized == pending.id) {
+            events.push_back(PegEvent("approved", pending.id));
+        } else if (!peg.live.count(pending.id)) {
+            events.push_back(PegEvent("failed", pending.id));
+        }
+    }
+
+    const auto current = next.registrations.find(peg.registration);
+    if (current == next.registrations.end()) return;
+    for (const auto& bundle : current->second.pending) {
+        if (bundle.origin.height == peg.height) {
+            auto proposed = PegEvent("proposed", bundle.id);
+            proposed.pushKV("proposal", HexStr(lip005::EncodeScript(*bundle.payload)));
+            proposed.pushKV("vout", bundle.origin.index);
+            events.push_back(std::move(proposed));
+            continue;
+        }
+        const auto prior = std::find_if(before.pending.begin(), before.pending.end(),
+                                        [&](const auto& b) { return b.id == bundle.id; });
+        if (prior == before.pending.end()) HistoryUnavailable();
+        if (prior->score == bundle.score) continue;
+        auto vote = PegEvent("score", bundle.id);
+        vote.pushKV("score", bundle.score);
+        events.push_back(std::move(vote));
+    }
+}
+
+// Use the same replay path as chainstate recovery and the LIP007 account
+// projection. Never infer accepted proposals by just scanning OP_RETURNs.
+UniValue ConnectHistory(const uint256& id, const CBlockIndex& index, const Consensus::Params& params, lip005::State& state)
+{
+    auto entry = HistoryBlock(index, true);
+    UniValue events{UniValue::VARR};
+    if (params.IsLIP005Active(index.nHeight)) {
+        CBlock block;
+        if (!node::ReadBlockFromDisk(block, &index, params)) HistoryUnavailable();
+        const uint32_t height = index.nHeight;
+        lip005::BlockView replay{state, height};
+        std::vector<uint256> txids;
+        for (const auto& tx : block.vtx) {
+            std::optional<uint256> operation;
+            if (!replay.Apply(*tx, nullptr, &operation)) HistoryUnavailable();
+            if (operation == id) txids.push_back(tx->GetHash());
+        }
+        auto next = std::move(replay).Finish(params.hashGenesisBlock, index.GetBlockHash(), block.vtx[0]->vout);
+        const auto old = state.registrations.find(id);
+        if (old != state.registrations.end() && old->second.status != lip005::Status::PROPOSED) {
+            const auto peg = lip007::ExtractPegBlock(id, height, block, state, next);
+            if (!peg || peg->operations.size() != txids.size()) HistoryUnavailable();
+            AppendPegEvents(events, *peg, txids, old->second, next);
+        }
+        state = std::move(next);
+    }
+    const auto found = state.registrations.find(id);
+    const auto* reg = found == state.registrations.end() ? nullptr : &found->second;
+    entry.pushKV("phase", !reg ? "absent" : reg->status == lip005::Status::PROPOSED ? "proposed" :
+                          reg->status == lip005::Status::ACTIVE ? "active" : "retiring");
+    if (reg && reg->vote) entry.pushKV("approvals", reg->vote->approvals);
+    entry.pushKV("vaultbalance", reg ? reg->escrow : 0);
+    entry.pushKV("events", std::move(events));
+    return entry;
+}
+
+UniValue ReadHistory(node::NodeContext& context, const uint256& id, const uint256& after, int limit, int timeout)
+{
+    auto& chainman = EnsureChainman(context);
+    const auto& params = chainman.GetConsensus();
+    if (!params.lip005_height) throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP005 deployment disabled");
+    if (timeout) {
+        WAIT_LOCK(g_best_block_mutex, lock);
+        g_best_block_cv.wait_for(lock, std::chrono::milliseconds{timeout}, [&] {
+            return g_best_block != after || !IsRPCRunning();
+        });
+        if (!IsRPCRunning()) throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED, "Shutting down");
+    }
+
+    UniValue result;
+    UniValue blocks{UniValue::VARR};
+    const CBlockIndex* tip;
+    const CBlockIndex* cursor;
+    std::vector<const CBlockIndex*> connects;
+    {
+        LOCK(cs_main);
+        result = TipResult(chainman);
+        tip = chainman.ActiveTip();
+        cursor = chainman.m_blockman.LookupBlockIndex(after);
+        if (!cursor) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Unknown Litecoin history cursor");
+        const auto& chain = chainman.ActiveChain();
+        // The caller already has the disconnected events. Return only the
+        // hashes needed to remove them, newest first, even on a pruned node.
+        while (!chain.Contains(cursor) && limit > 0) {
+            if (!cursor->pprev) throw JSONRPCError(RPC_INVALID_PARAMETER, "Disconnected history cursor");
+            blocks.push_back(HistoryBlock(*cursor, false));
+            cursor = cursor->pprev;
+            --limit;
+        }
+        for (auto next = cursor; limit > 0 && next != tip; --limit) {
+            next = chain.Next(next);
+            connects.push_back(next);
+        }
+    }
+
+    std::shared_ptr<const lip005::Snapshot> checkpoint;
+    if (!connects.empty()) {
+        auto state = HistoryStart(context, cursor);
+        for (const auto* index : connects) {
+            context.rpc_interruption_point();
+            blocks.push_back(ConnectHistory(id, *index, params, state));
+            cursor = index;
+        }
+        checkpoint = std::make_shared<lip005::Snapshot>(lip005::Snapshot{
+            1, params.hashGenesisBlock, *params.lip005_height, cursor->nHeight, cursor->GetBlockHash(), std::move(state)});
+    }
+    {
+        LOCK(cs_main);
+        RequireHistoryBranch(chainman, tip);
+        RequireLIP005Ready(chainman.ActiveChainstate());
+        if (checkpoint) context.peg_cursor = std::move(checkpoint);
+    }
+    result.pushKV("registration", HexStr(id));
+    result.pushKV("blocks", std::move(blocks));
+    result.pushKV("cursor", cursor->GetBlockHash().GetHex());
+    result.pushKV("more", cursor != tip);
+    return result;
+}
+
+RPCHelpMan getlip005events()
+{
+    return RPCHelpMan{"getlip005events",
+        "Follow one registration from an exclusive Litecoin block hash. Supply the returned cursor for the next page.\n"
+        "Undo disconnected blocks in the order returned, then apply connected blocks. Keep a local undo log.\n"
+        "An unknown registration has phase absent. Missing block or undo history returns error -20 without a partial page.",
+        {ID,
+            {"after", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Last processed block hash, or the genesis hash for a full replay"},
+            {"limit", RPCArg::Type::NUM, RPCArg::Default{100}, "Maximum number of blocks, 1 to 100"},
+            {"timeout", RPCArg::Type::NUM, RPCArg::Default{0}, "Wait up to 60000 milliseconds if already caught up. Zero returns immediately"},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            BESTBLOCK, HEIGHT,
+            {RPCResult::Type::STR_HEX, "registration", "Requested registration ID"},
+            {RPCResult::Type::STR_HEX, "cursor", "Block hash after applying this page"},
+            {RPCResult::Type::BOOL, "more", "More blocks to process at the reported bestblock"},
+            {RPCResult::Type::ARR, "blocks", "Disconnects followed by connects, including empty heights", {
+                {RPCResult::Type::OBJ, "", "", {
+                    {RPCResult::Type::STR, "action", "disconnect or connect"},
+                    {RPCResult::Type::STR_HEX, "blockhash", "Block hash"},
+                    {RPCResult::Type::STR_HEX, "parent", "Previous block hash"},
+                    HEIGHT,
+                    {RPCResult::Type::STR, "phase", true, "After connect, absent, proposed, active or retiring"},
+                    {RPCResult::Type::NUM, "approvals", true, "Approvals if a lifecycle vote is open"},
+                    {RPCResult::Type::NUM, "vaultbalance", true, "Treasury after connect in litoshis"},
+                    {RPCResult::Type::ARR, "events", true, "On connect, transactions in block order followed by bundle changes", {
+                        {RPCResult::Type::OBJ, "", "", {
+                            {RPCResult::Type::STR, "type", "deposit, paid, expired, approved, failed, score or proposed"},
+                            {RPCResult::Type::NUM, "score", true, "New score of a pending bundle after a vote"},
+                            {RPCResult::Type::STR_HEX, "txid", true, "Deposit or payout transaction ID"},
+                            {RPCResult::Type::STR_HEX, "recipient", true, "Deposit recipient program"},
+                            {RPCResult::Type::NUM, "amount", true, "Net deposit or payout in litoshis"},
+                            {RPCResult::Type::NUM, "fee", true, "Payout miner fee in litoshis"},
+                            {RPCResult::Type::STR_HEX, "bundle", true, "Bundle ID for all events except deposits"},
+                            {RPCResult::Type::STR_HEX, "proposal", true, "Accepted bundle script"},
+                            {RPCResult::Type::NUM, "vout", true, "Proposal coinbase output index"},
+                        }},
+                    }},
+                }},
+            }},
+        }},
+        RPCExamples{HelpExampleCli("getlip005events", "\"id\" \"after\" 100 10000")},
+        [](const RPCHelpMan&, const JSONRPCRequest& request) {
+            const auto id = ParseID(request.params[0], "id");
+            const auto after = ParseHashV(request.params[1], "after");
+            const int limit = request.params[2].isNull() ? 100 : ToIntegral<int>(request.params[2].getValStr()).value_or(-1);
+            const int timeout = request.params[3].isNull() ? 0 : ToIntegral<int>(request.params[3].getValStr()).value_or(-1);
+            if (limit < 1 || limit > 100 || timeout < 0 || timeout > 60000) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid history limit or timeout");
+            }
+            return ReadHistory(EnsureAnyNodeContext(request.context), id, after, limit, timeout);
         }};
 }
 
@@ -531,6 +842,7 @@ void RegisterLIP005RPCCommands(CRPCTable& table)
 {
     static const CRPCCommand commands[]{
         {"blockchain", &getlip005info},
+        {"blockchain", &getlip005events},
         {"blockchain", &getlip005registration},
         {"blockchain", &getlip005bundle},
         {"blockchain", &getlip005request},

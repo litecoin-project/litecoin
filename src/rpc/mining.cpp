@@ -543,6 +543,8 @@ static RPCHelpMan getblocktemplate()
             {"template_request", RPCArg::Type::OBJ, RPCArg::Default{UniValue::VOBJ}, "Format of the template",
             {
                 {"mode", RPCArg::Type::STR, /* treat as named arg */ RPCArg::Optional::OMITTED_NAMED_ARG, "This must be set to \"template\", \"proposal\" (see BIP 23), or omitted"},
+                {"data", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED_NAMED_ARG, "Required in proposal mode. Full serialized block in hex. Without lip005, only ordinary block validation is performed."},
+                {"longpollid", RPCArg::Type::STR, RPCArg::Optional::OMITTED_NAMED_ARG, "Template mode only. Pass the previous longpollid to wait for an updated template."},
                 {"capabilities", RPCArg::Type::ARR, /* treat as named arg */ RPCArg::Optional::OMITTED_NAMED_ARG, "A list of strings",
                 {
                     {"str", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "client side supported feature, 'longpoll', 'coinbasevalue', 'proposal', 'serverlist', 'workid'"},
@@ -559,9 +561,9 @@ static RPCHelpMan getblocktemplate()
                             {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Required in proposal mode only"},
                         }},
                     }},
-                    {"extraweight", RPCArg::Type::NUM, RPCArg::Default{0}, "Weight units reserved for pool edits in template mode"},
+                    {"extraweight", RPCArg::Type::NUM, RPCArg::Default{0}, "Weight units reserved for pool edits in template mode. Omit in proposal mode."},
                 }},
-                {"rules", RPCArg::Type::ARR, RPCArg::Optional::NO, "A list of strings",
+                {"rules", RPCArg::Type::ARR, RPCArg::Optional::OMITTED_NAMED_ARG, "Required in template mode only. Include segwit and mweb, signet on signet, and lip005 for enforcing blocks.",
                 {
                     {"segwit", RPCArg::Type::STR, RPCArg::Optional::NO, "(literal) indicates client side segwit support"},
                     {"mweb", RPCArg::Type::STR, RPCArg::Optional::NO, "(literal) indicates client side MWEB support"},
@@ -574,7 +576,7 @@ static RPCHelpMan getblocktemplate()
         },
         {
             RPCResult{"If the proposal was accepted with mode=='proposal'", RPCResult::Type::NONE, "", ""},
-            RPCResult{"If the proposal was not accepted with mode=='proposal'", RPCResult::Type::STR, "", "According to BIP22"},
+            RPCResult{"If the proposal was not accepted with mode=='proposal'", RPCResult::Type::STR, "", "BIP22 result, or lip005-mismatch when a valid block does not match the supplied job"},
             RPCResult{"Otherwise", RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::NUM, "version", "The preferred block version"},
@@ -630,7 +632,7 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
                 {RPCResult::Type::STR_HEX, "mweb", /*optional=*/true, "the MWEB block serialized as hex"},
-                {RPCResult::Type::OBJ, "lip005", /*optional=*/true, "Accepted pool instructions", {
+                {RPCResult::Type::OBJ, "lip005", /*optional=*/true, "Accepted pool instructions. Pass this object unchanged in proposal mode, including payout txids.", {
                     {RPCResult::Type::STR_HEX, "tip", "Previous block hash"},
                     {RPCResult::Type::ARR, "scripts", "Insert once each, in order, at zero value before the witness commitment", {
                         {RPCResult::Type::STR_HEX, "", "LIP005 message script"},
@@ -651,6 +653,8 @@ static RPCHelpMan getblocktemplate()
             + "\nOn regtest when the next block enforces LIP005\n"
             + HelpExampleCli("-regtest getblocktemplate", "'{\"rules\": [\"segwit\", \"mweb\", \"lip005\"]}'")
             + R"({"jsonrpc": "1.0", "id": "pool", "method": "getblocktemplate", "params": [{"rules": ["segwit", "mweb", "lip005"]}]})" + "\n"
+            + "\nCheck a finished block against a customized template. Substitute its returned lip005 object unchanged.\n"
+            + R"({"jsonrpc": "1.0", "id": "check", "method": "getblocktemplate", "params": [{"mode":"proposal","data":"BLOCK_HEX","lip005":{"tip":"PARENT_HASH","scripts":[],"payouts":[]}}]})" + "\n"
                 },
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {

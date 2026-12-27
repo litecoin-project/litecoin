@@ -696,7 +696,7 @@ public:
         return Status::CURRENT;
     }
     LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
-                                     bool deposit) override
+                                     bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr) override
     {
         if (!m_node.chainman) return LIP007Profile::UNAVAILABLE;
         LOCK(::cs_main);
@@ -718,6 +718,7 @@ public:
         if (id != lip005::RegistrationId(network, proposal.slot, reg.origin.block, reg.origin.index) ||
             proposal.algorithm != 1 || !proposal.aux || proposal.genesis != lip007::RegtestGenesisID() ||
             proposal.rules != lip007::RegtestRulesDigest()) return LIP007Profile::UNSUPPORTED;
+        if (vault) *vault = {reg.outpoint, reg.escrow};
         return LIP007Profile::VALID;
     }
     LIP007Signing checkLIP007Transaction(const uint256& network, const uint256& id, const uint256& tip,

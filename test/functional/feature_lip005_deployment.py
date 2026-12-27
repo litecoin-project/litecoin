@@ -39,6 +39,21 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         assert_equal(info["height"], node.getblockcount())
         assert_equal(info["bestblock"], node.getbestblockhash())
         assert_equal(info["nextactive"], active)
+        assert_equal(info["activationheight"], [None, 1, 3][node.index])
+        assert_equal(info["parameters"], {
+            "lifecyclewindow": 8064,
+            "lifecyclethreshold": 4033,
+            "admissionwindow": 8064,
+            "votingwindow": 105200,
+            "approvalscore": 52600,
+            "payoutwindow": 8064,
+            "maxpending": 8,
+            "maxrequests": 64,
+            "maxmessagebytes": 8192,
+            "maxcoinbasebytes": 65536,
+            "depositconfirmations": 24,
+            "rewardmaturity": 100,
+        })
         assert_equal(info["slots"], [None] * 256)
 
         basic = NORMAL_GBT_REQUEST_PARAMS
@@ -214,7 +229,17 @@ class LIP005DeploymentTest(BitcoinTestFramework):
 
         tip = self.mine_message(node, ack)
         assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
+        initial = node.getlip005events(reg_id, genesis)
+        assert_equal([entry["approvals"] for entry in initial["blocks"]], [0, 1])
+        assert_equal(initial["bestblock"], tip)
+        assert_equal(initial["cursor"], tip)
+        assert not initial["more"]
+        assert_equal(node.getlip005events(reg_id, tip, 1, 5)["blocks"], [])
+        assert_raises_rpc_error(-5, "cursor", node.getlip005events, reg_id, unknown)
+        for args in ((0,), (101,), (1.5,), (1, -1), (1, 60001), (1, 0.5)):
+            assert_raises_rpc_error(-8, "limit or timeout", node.getlip005events, reg_id, tip, *args)
         self.restart_node(1, extra_args=[*node.extra_args, f"-lip007registration={reg_id}"])
+        assert_equal(node.getlip005events(reg_id, genesis), initial)
         assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
         scope = {"networkgenesis": bytes.fromhex(genesis)[::-1].hex(), "registration": reg_id}
         instance = Path(node.datadir) / "sidechains" / scope["networkgenesis"] / reg_id
@@ -242,6 +267,39 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         assert_equal(node.getlip005registration(reg_id, tip)["vote"]["approvals"], 1)
         assert_equal(node.getlip007info(scope)["state"], "proposed")
         assert not any(instance.iterdir())
+
+        self.log.info("Resume a waiting watcher, then replace the entire branch under the same slot")
+        def wait_for_change():
+            rpc = get_rpc_proxy(node.url, node.index, timeout=30, coveragedir=node.coverage_dir)
+            return rpc.getlip005events(reg_id, tip, 1, 15000)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            waiting = executor.submit(wait_for_change)
+            self.wait_until(lambda: any(cmd["method"] == "getlip005events" and cmd["duration"] > 10000
+                                        for cmd in node.getrpcinfo()["active_commands"]), timeout=10)
+            empty, = self.generatetoaddress(node, 1, node.get_deterministic_priv_key().address, sync_fun=self.no_op)
+            update = waiting.result(timeout=10)
+            assert_equal(update["cursor"], empty)
+            assert_equal(update["blocks"], [{"action": "connect", "parent": tip, "height": 3,
+                                             "blockhash": empty, "phase": "proposed", "approvals": 1,
+                                             "vaultbalance": 0, "events": []}])
+        node.invalidateblock(block)
+        replacement = self.mine_message(node, CScript([OP_RETURN, data.replace(name, b"Changed")]))
+        successor = node.getlip005info()["slots"][slot]
+        assert successor and successor != reg_id
+        first_page = node.getlip005events(reg_id, update["cursor"], 2)
+        assert_equal(first_page["cursor"], block)
+        assert first_page["more"]
+        last_page = node.getlip005events(reg_id, first_page["cursor"], 2)
+        assert_equal(last_page["cursor"], replacement)
+        assert not last_page["more"]
+        events = first_page["blocks"] + last_page["blocks"]
+        assert_equal([(b["action"], b["blockhash"]) for b in events],
+                     [("disconnect", empty), ("disconnect", tip), ("disconnect", block), ("connect", replacement)])
+        assert_equal([events[-1]], node.getlip005events(reg_id, genesis)["blocks"])
+        assert_equal(events[-1]["phase"], "absent")
+        assert_equal(node.getlip005events(successor, genesis)["blocks"][0]["phase"], "proposed")
+        assert_equal(node.getlip005events(reg_id, replacement)["blocks"], [])
 
     def check_treasury_boundary(self, node):
         """A preactivation output matching a treasury is never a wallet coin or a live peg."""
@@ -368,11 +426,19 @@ class LIP005DeploymentTest(BitcoinTestFramework):
     def run_test(self):
         disabled, immediate, delayed = self.nodes
         self.check_template(disabled, active=False)
+        assert_raises_rpc_error(-8, "disabled", disabled.getlip005events, "00" * 32, disabled.getblockhash(0))
         self.check_template(immediate, active=True)
         self.check_template(delayed, active=False)
 
         self.log.info("Run the enforcing regtest examples from getblocktemplate help")
-        examples = immediate.help("getblocktemplate").splitlines()
+        help_text = immediate.help("getblocktemplate")
+        for phrase in ("Required in proposal mode", "Required in template mode only", "lip005-mismatch",
+                       "Pass the previous longpollid", "returned lip005 object unchanged"):
+            assert phrase in help_text, phrase
+        examples = help_text.splitlines()
+        check = next(json.loads(line) for line in examples if '"id": "check"' in line)
+        assert_equal(check["params"], [{"mode": "proposal", "data": "BLOCK_HEX",
+                                        "lip005": {"tip": "PARENT_HASH", "scripts": [], "payouts": []}}])
         cli = next(line for line in examples if "-regtest getblocktemplate" in line)
         rpc = next(json.loads(line) for line in examples if line.startswith('{"jsonrpc"'))
         assert_equal(rpc["method"], "getblocktemplate")

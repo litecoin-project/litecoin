@@ -227,6 +227,9 @@ def check_request_counts(framework, registration, owner, funding_id):
         assert_equal(node.getlip005registration(registration, block.hash)["pending"], [bundle])
         admitted = node.getlip005bundle(registration, bundle, block.hash)
         assert_equal(admitted["proposal"], scripts[2].hex())
+        history, = node.getlip005events(registration, node.getblockhash(8089))["blocks"]
+        assert_equal(history["events"], [{"type": "proposed", "bundle": bundle,
+                                          "proposal": scripts[2].hex(), "vout": 3}])
         assert_equal((admitted["score"], admitted["payout"], admitted["fee"]), (0, 640000, 320))
         for nonce, entry in enumerate(entries):
             status = node.getlip005request(registration, entry[:32].hex(), block.hash)
@@ -407,6 +410,14 @@ def check_deposit_counts(framework, reg_a, owner, paid):
                 assert_equal(node.gettxout(last.hash, 0)["value"] * COIN, amount)
 
     accept(valid, deposits[-1], 64)
+    for reg, ordered in ((reg_a, deposits[1::2]), (reg_b, deposits[::2])):
+        entry, = miner.getlip005events(reg, parent)["blocks"]
+        events = entry["events"]
+        if reg == reg_a:
+            assert_equal((events[0]["type"], events[0]["txid"]), ("paid", payout.hash))
+            events = events[1:]
+        assert_equal(events, [{"type": "deposit", "recipient": owner, "amount": INCREASE,
+                               "txid": tx.hash} for tx in ordered])
     framework.log.info("Accept the same 65th deposit in the next block")
     following = framework.build_block(miner.getblockcount() + 1)
     accept(with_deposits(following, [extra]), extra, 65)

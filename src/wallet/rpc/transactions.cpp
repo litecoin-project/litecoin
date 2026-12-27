@@ -2,10 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
 #include <core_io.h>
 #include <key_io.h>
 #include <policy/rbf.h>
 #include <rpc/util.h>
+#include <util/strencodings.h>
 #include <util/vector.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
@@ -614,6 +616,89 @@ RPCHelpMan listtransactions()
     return result;
 },
     };
+}
+
+RPCHelpMan listlip005deposits()
+{
+    return RPCHelpMan{"listlip005deposits",
+        "List deposits funded by this wallet, including watched funding, newest wallet entry first.\n"
+        "The registration ID remains usable after retirement. A wallet receiving only change has no deposit.\n"
+        "Amounts are integer litoshis. With shared or incomplete funding, only the known net movement is shown.\n"
+        "Paging is relative to the current wallet. Start over if the wallet history changes.",
+        {
+            {"id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Registration ID in wire order"},
+            {"count", RPCArg::Type::NUM, RPCArg::Default{10}, "Maximum number of deposits, from 1 through 1000"},
+            {"skip", RPCArg::Type::NUM, RPCArg::Default{0}, "Number of matching deposits to skip"},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "bestblock", "Litecoin tip processed by the wallet"},
+            {RPCResult::Type::STR_HEX, "registration", "Registration ID"},
+            {RPCResult::Type::BOOL, "has_more", "More matching deposits follow this page"},
+            {RPCResult::Type::ARR, "deposits", "One row per funded transaction", {
+                {RPCResult::Type::OBJ, "", "", {
+                    {RPCResult::Type::STR_HEX, "txid", "Litecoin transaction ID"},
+                    {RPCResult::Type::STR_HEX, "program", "Sidechain recipient program"},
+                    {RPCResult::Type::NUM, "amount", "Treasury increase, or null if incomplete", {}, /*skip_type_check=*/true},
+                    {RPCResult::Type::NUM, "fee", "Nonnegative miner fee, or null if incomplete", {}, /*skip_type_check=*/true},
+                    {RPCResult::Type::NUM, "net", "Known wallet credits minus debits, including fees and external change"},
+                    {RPCResult::Type::BOOL, "lip005_incomplete", "Treasury increase or fee cannot be attributed to this wallet"},
+                    {RPCResult::Type::STR, "status", "confirmed, conflicted, abandoned, mempool or inactive"},
+                    {RPCResult::Type::NUM, "confirmations", "Confirmation depth, negative for a conflict"},
+                    {RPCResult::Type::BOOL, "lip005_hold", "Automatic resubmission is suspended pending explicit approval"},
+                }},
+            }},
+        }},
+        RPCExamples{HelpExampleCli("listlip005deposits", "\"id\" 10 0")},
+        [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            const auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return NullUniValue;
+            const uint256 id{LIP007Bytes(request.params[0], 32)};
+            const int count = request.params[1].isNull() ? 10 : request.params[1].getInt<int>();
+            int skip = request.params[2].isNull() ? 0 : request.params[2].getInt<int>();
+            if (count < 1 || count > 1000 || skip < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected count 1 to 1000 and nonnegative skip");
+
+            wallet->BlockUntilSyncedToCurrentChain();
+            LOCK(wallet->cs_wallet);
+            UniValue rows{UniValue::VARR};
+            bool more{false};
+            for (auto it = wallet->wtxOrdered.rbegin(); it != wallet->wtxOrdered.rend(); ++it) {
+                const CWalletTx& wtx = *it->second;
+                if (!wtx.m_lip005_deposit || wtx.tx->vout.size() < 2) continue;
+                const auto message = lip005::DecodeScript(wtx.tx->vout[1].scriptPubKey);
+                const auto* deposit = message ? std::get_if<lip005::Deposit>(&*message) : nullptr;
+                if (!deposit || deposit->registration != id) continue;
+                const CAmount debit = CachedTxGetDebit(*wallet, wtx, ISMINE_ALL);
+                if (!debit) continue;
+                if (skip > 0) {
+                    --skip;
+                    continue;
+                }
+                if (rows.size() == static_cast<size_t>(count)) {
+                    more = true;
+                    break;
+                }
+                const auto amounts = GetLIP005DepositAmounts(*wallet, wtx, ISMINE_ALL);
+                UniValue row{UniValue::VOBJ};
+                row.pushKV("txid", wtx.GetHash().GetHex());
+                row.pushKV("program", HexStr(deposit->recipient));
+                row.pushKV("amount", amounts ? UniValue{amounts->increase} : NullUniValue);
+                row.pushKV("fee", amounts ? UniValue{amounts->fee} : NullUniValue);
+                row.pushKV("net", CachedTxGetCredit(*wallet, wtx, ISMINE_ALL) - debit);
+                row.pushKV("lip005_incomplete", !amounts);
+                row.pushKV("status", wtx.isConfirmed() ? "confirmed" : wtx.isConflicted() ? "conflicted" :
+                           wtx.isAbandoned() ? "abandoned" : wtx.InMempool() ? "mempool" : "inactive");
+                row.pushKV("confirmations", wallet->GetTxDepthInMainChain(wtx));
+                row.pushKV("lip005_hold", wtx.m_lip005_hold && !wtx.isConfirmed());
+                rows.push_back(std::move(row));
+            }
+
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("bestblock", wallet->GetLastBlockHash().GetHex());
+            result.pushKV("registration", HexStr(id));
+            result.pushKV("has_more", more);
+            result.pushKV("deposits", std::move(rows));
+            return result;
+        }};
 }
 
 RPCHelpMan listwallettransactions()
