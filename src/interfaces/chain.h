@@ -184,10 +184,12 @@ public:
     virtual std::vector<CTxOut> checkLIP005Deposit(const CMutableTransaction& tx, bool require_witnesses,
                                                   uint256* checked_tip = nullptr) = 0;
 
-    //! If supplied, check intervening treasury changes since *checked_tip and
-    //! advance it only on success. An empty treasury can recur after a payout.
-    virtual bool isLIP005DepositCurrent(const uint256& id, const COutPoint& treasury,
-                                        uint256* checked_tip = nullptr) = 0;
+    enum class LIP005DepositStatus { CURRENT, HOLD, WAIT_FOR_WALLET };
+    //! Compare the treasury only after the wallet has processed the active tip.
+    //! If supplied, check intervening changes since *checked_tip and advance
+    //! it only on success. An empty treasury can recur after a payout.
+    virtual LIP005DepositStatus checkLIP005DepositHistory(const uint256& id, const COutPoint& treasury,
+                                                         const uint256& wallet_tip, uint256* checked_tip = nullptr) = 0;
 
     enum class LIP007Profile { VALID, STALE, UNAVAILABLE, UNSUPPORTED };
     //! Check the v3 registration and its lifecycle in a single validated view.

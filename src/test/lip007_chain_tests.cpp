@@ -168,6 +168,89 @@ BOOST_AUTO_TEST_CASE(historical_parent_can_have_eligible_descendants)
     BOOST_CHECK_EQUAL(chain.Selected()->accounts.reservations.size(), 1U);
 }
 
+BOOST_AUTO_TEST_CASE(unmatched_branch_after_expiry_and_payment)
+{
+    // Both histories retain the same authorization through the penultimate
+    // block. Only the final Litecoin block differs between expiry and payment.
+    constexpr uint32_t end{APPROVAL + lip005::PAYOUT_WINDOW};
+    const auto history = [this](uint32_t tip, bool pay = false) {
+        const auto hash = [pay](uint32_t h) { return Ref(h, pay && h == end); };
+        const ActiveReference active = [tip, hash](uint32_t h, const uint256& id) {
+            return h <= tip && id == hash(h);
+        };
+        const PegReader reader = [this, hash, pay, early = At(APPROVAL).history](const uint256& reg, uint32_t h) {
+            if (h <= APPROVAL) return early(reg, h);
+            PegBlock block;
+            block.registration = reg;
+            block.height = h;
+            block.previous = hash(h - 1);
+            block.hash = hash(h);
+            block.escrow = INITIAL;
+            if (h < end) {
+                block.live.emplace(bundle_id, bundle);
+                block.authorized = bundle_id;
+            } else if (pay) {
+                block.operations.emplace_back(Settlement{bundle_id});
+                block.escrow -= DEBIT;
+            }
+            return std::optional<PegBlock>{std::move(block)};
+        };
+        return LitecoinSnapshot{tip, hash(tip), active, reader};
+    };
+    const auto live = history(end - 1);
+    const auto expired = history(end);
+    const auto paid = history(end, true);
+    const auto submit = [&](const Block& block, const LitecoinSnapshot& tip) {
+        BOOST_REQUIRE(chain.Submit(EncodeBlock(block), tip, 1000) == SubmitStatus::ACCEPTED);
+        return block.header.GetID();
+    };
+
+    // The higher-work branch commits the authorization without the request.
+    const auto matched = submit(auxiliary, live);
+    const auto first = submit(Mine(*chain.Lookup(chain.Genesis()), At(APPROVAL), 61), live);
+    const auto rival = submit(Mine(*chain.Lookup(first), live, 121), live);
+    BOOST_REQUIRE(chain.Lookup(rival)->tip.chainwork == 4);
+    BOOST_REQUIRE(chain.Selected() && chain.Selected()->tip.id == matched);
+    BOOST_REQUIRE(chain.Refresh(expired) == ViewStatus::VALID);
+    BOOST_REQUIRE(chain.Selected()->tip.id == rival);
+    BOOST_CHECK_EQUAL(chain.Projected()->escrow, INITIAL);
+    BOOST_CHECK_EQUAL(chain.Projected()->accounts.at(owner).sequence, 0U);
+    BOOST_CHECK(!chain.Projected()->accounts.at(owner).last_nonce);
+
+    // Switching the Litecoin tip restores the matched branch. A child that
+    // commits the projected debit must not charge it a second time.
+    BOOST_REQUIRE(chain.Refresh(paid) == ViewStatus::VALID);
+    BOOST_REQUIRE(chain.Selected()->tip.id == matched);
+    BOOST_CHECK_EQUAL(chain.Selected()->accounts.escrow, INITIAL);
+    BOOST_CHECK_EQUAL(chain.Projected()->escrow, INITIAL - DEBIT);
+    BOOST_CHECK_EQUAL(chain.Projected()->accounts.at(owner).sequence, 1U);
+    const auto debit = submit(Mine(*chain.Selected(), paid, 122), paid);
+    BOOST_REQUIRE(chain.Selected()->tip.id == debit);
+    BOOST_CHECK_EQUAL(chain.Selected()->accounts.escrow, INITIAL - DEBIT);
+    BOOST_CHECK_EQUAL(chain.Projected()->escrow, INITIAL - DEBIT);
+
+    BOOST_REQUIRE(chain.Refresh(expired) == ViewStatus::VALID);
+    BOOST_REQUIRE(chain.Selected()->tip.id == rival);
+    const auto restored = submit(Mine(*chain.Selected(), expired, 181), expired);
+    BOOST_REQUIRE(chain.Selected()->tip.id == restored && chain.Selected()->tip.chainwork == 6);
+    // Re-sign the same nonce at the new reference. Only the never-used
+    // branch accepts it, and the payment fork still excludes that branch.
+    auto action = std::get<lip005::Request>(DecodeTransaction(request, registration)->action);
+    action.terms.reference = end;
+    const auto renewed = Sign(registration, 1, 0, 1000, lip005::EncodeMessage(action));
+    const auto reuse = [&](const uint256& parent, const LitecoinSnapshot& tip) {
+        const auto block = Mine(*chain.Lookup(parent), tip, 241, {renewed}, 1000);
+        return chain.Submit(EncodeBlock(block), tip, 1000);
+    };
+    BOOST_CHECK(reuse(matched, expired) == SubmitStatus::INVALID);
+    BOOST_REQUIRE(reuse(restored, expired) == SubmitStatus::ACCEPTED);
+    BOOST_CHECK_EQUAL(chain.Selected()->accounts.reservations.size(), 1U);
+    BOOST_REQUIRE(chain.Refresh(paid) == ViewStatus::VALID);
+    BOOST_REQUIRE(chain.Selected()->tip.id == debit);
+    BOOST_CHECK(reuse(debit, paid) == SubmitStatus::INVALID);
+    BOOST_CHECK_EQUAL(chain.Projected()->escrow, INITIAL - DEBIT);
+}
+
 BOOST_AUTO_TEST_CASE(journal_validation_defers_publication)
 {
     const auto tip = At(CREDIT);

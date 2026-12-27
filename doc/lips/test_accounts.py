@@ -84,19 +84,24 @@ class Accounts:
         self.sequence[owner] = sequence + 1
         return fee
 
+    def with_matured_rewards(self, height):
+        """Use a disposable view for both admission and block execution."""
+        view = deepcopy(self)
+        for key, (maturity, recipient, amount) in self.immature.items():
+            if height >= maturity:
+                view.credit(recipient, amount)
+                del view.immature[key]
+        return view
+
     def connect(self, header, transactions=(), admitted=()):
         """Account stage only. The fixture tests check proof and framing separately."""
         _, _, reg, height, parent, ref, _, _, _, commitment, miner, claimed, _ = HEADER.unpack(header)
         if (reg != self.registration or parent != self.tip or height != self.height + 1
                 or ref < self.reference or commitment != hash256(b"LIP7/tx" + transaction_body(transactions))):
             raise ValueError("wrong account context")
-        child = deepcopy(self)
+        child = self.with_matured_rewards(height)
         child.tip = hash256(b"LIP7/id" + header)
         child.reference, child.height = ref, height
-        for key, (maturity, recipient, amount) in self.immature.items():
-            if height >= maturity:
-                child.credit(recipient, amount)
-                del child.immature[key]
         # Admissions are prevalidated Litecoin events, including on the final eligible block.
         for request, reservation in list(child.reserved.items()):
             if request in admitted:

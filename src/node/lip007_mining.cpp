@@ -155,6 +155,20 @@ void Mining::Index(const QueueEntry& entry)
     }
 }
 
+void Mining::DropHeightBoundRequests()
+{
+    if (m_requests.empty()) return;
+    // A queued request owns exactly one queue entry and one inventory ID.
+    // Transfers and cancellations still go through ordinary revalidation.
+    for (const auto& [request, owner] : m_requests) {
+        const auto it = m_queue.find(owner);
+        m_transactions.erase(it->second.tx.id);
+        m_queue.erase(it);
+    }
+    m_requests.clear();
+    ++m_inventory;
+}
+
 void Mining::Refresh(const Chain& chain, const LitecoinSnapshot& snapshot)
 {
     if (m_registration != chain.GetProfile().registration || m_network != chain.Network()) {

@@ -10,7 +10,7 @@ import unittest
 
 import check_vectors as wire
 from test_accounts import Accounts
-from test_jobs import Branch, FutureBlock, remine_fee_block
+from test_jobs import Branch, FutureBlock, check_genesis_parent, remine_fee_block
 from test_mining import HEADER, LIMIT, hash256, split_block, verify_aux_proof, verify_native
 from test_sidechain import Identity, Instance
 
@@ -113,6 +113,7 @@ def check_page(packet, locator, target, registration):
         fields = HEADER.unpack(header)
         if fields[2] != registration or fields[4] != previous or previous == target:
             raise ValueError("disconnected headers")
+        check_genesis_parent(fields[3], fields[4])
         previous = block_id(header)
         ids.append(previous)
     if len(ids) < PAGE and previous != target:
@@ -131,9 +132,10 @@ class Replica:
     def accept(self, packet, requested):
         block = read(packet, BLOCK)
         header, transactions, proof = split_block(block)
-        _, mode, _, _, parent, ref, ref_hash, *_ = HEADER.unpack(header)
+        _, mode, _, height, parent, ref, ref_hash, *_ = HEADER.unpack(header)
         if block_id(block) != requested:
             raise ValueError("wrong block ID")
+        check_genesis_parent(height, parent)
         if parent not in self.branches:
             raise LookupError(parent)
         base = self.branches[parent]
@@ -178,6 +180,19 @@ class PeerSyncTests(unittest.TestCase):
         self.funded = Accounts(self.identity.registration, self.genesis, data["deposit"]["credit_height"],
                                bytes.fromhex(data["deposit"]["recipient"]), 100 * wire.COIN)
         self.node = Replica(self.funded, self.ref)
+
+    def test_height_one_cannot_trigger_parent_download(self):
+        for mode in ("native", "aux_fee"):
+            block = self.blocks[mode]
+            fields = list(HEADER.unpack_from(block))
+            fields[4] = hash256(b"other genesis")
+            wrong = HEADER.pack(*fields) + block[HEADER.size:]
+            with self.assertRaisesRegex(ValueError, "genesis"):
+                self.node.accept(frame(BLOCK, wrong), block_id(wrong))
+            page = frame(HEADERS, fields[4] + pack("<H", 1) + wrong[:HEADER.size])
+            with self.assertRaisesRegex(ValueError, "genesis"):
+                check_page(page, [fields[4], self.genesis], block_id(wrong), self.identity.registration)
+        self.assertEqual(self.node.scores, {self.genesis: 0})
 
     def test_catch_up_from_missing_parent_and_switch_forks(self):
         def download(key):

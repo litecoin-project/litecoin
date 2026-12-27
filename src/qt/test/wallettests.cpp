@@ -5,6 +5,7 @@
 #include <qt/test/wallettests.h>
 #include <qt/test/util.h>
 
+#include <chain.h>
 #include <consensus/lip005_state.h>
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
@@ -1064,6 +1065,126 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
     }
 }
 
+enum class DepositRefresh { REDISCOVER, DESCRIPTORS, LEGACY, NO_BLOCKS };
+
+// Import the remaining funding and change descriptors with the history open.
+// The wallet initially recognizes either a funding input or only the change.
+void TestLIP005History(TestChain100Setup& test, CWallet& watch, WalletModel& model, bool change_first, DepositRefresh refresh)
+{
+    const bool held = refresh != DepositRefresh::REDISCOVER;
+    const auto index = static_cast<uint32_t>(refresh);
+    CKey extra, unknown;
+    extra.MakeNewKey(true);
+    unknown.MakeNewKey(true);
+    const auto& first = change_first ? unknown : test.coinbaseKey;
+    const auto& change = change_first ? test.coinbaseKey : unknown;
+    CMutableTransaction funding;
+    funding.vin.emplace_back(change_first ? uint256{33} : uint256{31}, index);
+    funding.vout.emplace_back(5 * COIN, GetScriptForDestination(WitnessV0KeyHash(first.GetPubKey())));
+    funding.vout.emplace_back(7 * COIN + 1000, GetScriptForDestination(WitnessV0KeyHash(extra.GetPubKey())));
+    CMutableTransaction topup;
+    topup.vin.emplace_back(change_first ? uint256{34} : uint256{32}, index);
+    topup.vin.emplace_back(funding.GetHash(), 0);
+    topup.vin.emplace_back(funding.GetHash(), 1);
+    topup.vout.emplace_back(110 * COIN, lip005::TreasuryScript(uint256{17}));
+    topup.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{uint256{17}, uint256{20}}));
+    topup.vout.emplace_back(2 * COIN, GetScriptForDestination(WitnessV0KeyHash(change.GetPubKey())));
+    const auto tx = MakeTransactionRef(topup);
+    {
+        LOCK(watch.cs_wallet);
+        watch.SetLastBlockProcessed(105, WITH_LOCK(cs_main, return test.m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
+        QVERIFY(watch.AddToWallet(MakeTransactionRef(funding), std::nullopt, wallet::TxStateInactive{}));
+        auto* record = watch.AddToWallet(tx, std::nullopt, wallet::TxStateInactive{});
+        QVERIFY(record);
+        // Supply the old treasury value as the confirmed-history lookup would.
+        record->m_lip005_deposit = true;
+        record->m_lip005_previous = 100 * COIN;
+        record->m_lip005_hold = held;
+    }
+    const auto import_descriptor = [&](const CKey& key) {
+        {
+            LOCK(watch.cs_wallet);
+            FlatSigningProvider provider;
+            std::string error;
+            auto desc = Parse("wpkh(" + HexStr(key.GetPubKey()) + ")", provider, error, false);
+            QVERIFY(desc);
+            WalletDescriptor descriptor(std::move(desc), 0, 0, 1, 1);
+            QVERIFY(watch.AddWalletDescriptor(descriptor, provider, "", false));
+            if (!held) {
+                // An ordinary rescan can rediscover the transaction itself.
+                QVERIFY(watch.AddToWallet(tx, std::nullopt, wallet::TxStateInactive{}));
+                return;
+            }
+        }
+        // A held deposit is absent from the chain and mempool. Exercise both
+        // importdescriptors and the update-disabled scan used by importwallet.
+        WalletRescanReserver reserver(watch);
+        QVERIFY(reserver.reserve());
+        const bool update = refresh != DepositRefresh::LEGACY;
+        const int64_t start = refresh == DepositRefresh::NO_BLOCKS
+            ? WITH_LOCK(cs_main, return test.m_node.chainman->ActiveChain().Tip()->GetBlockTimeMax()) + TIMESTAMP_WINDOW + 1
+            : 0;
+        QCOMPARE(watch.RescanFromTime(start, reserver, update), start);
+        if (!update) watch.MarkDirty();
+        watch.ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
+        QVERIFY(WITH_LOCK(watch.cs_wallet, return watch.mapWallet.at(tx->GetHash()).m_lip005_hold));
+        QVERIFY(!test.m_node.chain->isInMempool(tx->GetHash()));
+    };
+    auto* table = model.getTransactionTableModel();
+    const auto hash = QString::fromStdString(tx->GetHash().GetHex());
+    const auto matches = [&](int row) {
+        return table->index(row, 0).data(TransactionTableModel::TxHashRole).toString() == hash;
+    };
+    const auto check = [&](const QList<qint64>& expected) {
+        QCoreApplication::processEvents();
+        QList<qint64> displayed, fresh;
+        for (int row = 0; row < table->rowCount({}); ++row) {
+            if (matches(row)) displayed.append(table->index(row, 0).data(TransactionTableModel::AmountRole).toLongLong());
+        }
+        for (const auto& record : model.wallet().getWalletTxRecords(tx->GetHash())) fresh.append(record.GetNet());
+        QCOMPARE(fresh, expected);
+        QCOMPARE(displayed, fresh);
+    };
+    check({change_first ? 2 * COIN : -5 * COIN});
+    QSignalSpy resets(table, &QAbstractItemModel::modelReset);
+    int updates{0};
+    auto handler = model.wallet().handleTransactionChanged([&](const uint256& changed, ChangeType status) {
+        if (changed != tx->GetHash()) return;
+        QCOMPARE(status, CT_UPDATED);
+        ++updates;
+    });
+    // A rescan can also add unrelated wallet rows.
+    int inserted{0}, removed{0};
+    QObject observer;
+    QObject::connect(table, &QAbstractItemModel::rowsInserted, &observer, [&](const QModelIndex&, int begin, int end) {
+        for (int row = begin; row <= end; ++row) {
+            if (!matches(row)) continue;
+            ++inserted;
+            QVERIFY(table->processingQueuedTransactions());
+        }
+    });
+    QObject::connect(table, &QAbstractItemModel::rowsAboutToBeRemoved, &observer, [&](const QModelIndex&, int begin, int end) {
+        for (int row = begin; row <= end; ++row) {
+            if (matches(row)) ++removed;
+        }
+    });
+    if (change_first) {
+        import_descriptor(first);
+        check({-3 * COIN});
+        import_descriptor(extra);
+    } else {
+        import_descriptor(extra);
+        check({-10 * COIN - 1000, -2 * COIN});
+        QVERIFY(!table->processingQueuedTransactions());
+        import_descriptor(change);
+    }
+    check({-10 * COIN - 1000});
+    QCOMPARE(updates, 2);
+    QCOMPARE(inserted, change_first ? 0 : 1);
+    QCOMPARE(removed, change_first ? 0 : 1);
+    QCOMPARE(resets.size(), 0);
+}
+
 // Exercise a held descendant through the transaction view. The native wallet
 // and functional tests cover the competing treasury which originally set the hold.
 void TestLIP005Retry(TransactionView& view, CWallet& wallet, const uint256& txid)
@@ -1324,6 +1445,10 @@ void TestGUI(interfaces::Node& node)
     }
     WalletModel watch_model(interfaces::MakeWallet(context, watch_only), clientModel, platformStyle.get());
     TestLIP005PSBT(test, walletModel, watch_model, blank_model, clientModel);
+    for (const auto refresh : {DepositRefresh::REDISCOVER, DepositRefresh::DESCRIPTORS, DepositRefresh::LEGACY, DepositRefresh::NO_BLOCKS}) {
+        TestLIP005History(test, *watch_only, watch_model, /*change_first=*/false, refresh);
+        TestLIP005History(test, *watch_only, watch_model, /*change_first=*/true, refresh);
+    }
 }
 
 } // namespace

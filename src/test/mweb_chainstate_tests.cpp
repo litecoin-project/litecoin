@@ -344,6 +344,10 @@ struct LIP005DiskSetup : ChainTestingSetup {
     LIP005DiskSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=1"}} {}
 };
 
+struct LIP005DelayedSetup : ChainTestingSetup {
+    LIP005DelayedSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=150"}} {}
+};
+
 struct LIP005PruneSetup : ChainTestingSetup {
     LIP005PruneSetup() : ChainTestingSetup{CBaseChainParams::REGTEST, {"-lip005height=1", "-fastprune=1", "-vbparams=mweb:-2:0"}} {}
 };
@@ -1830,6 +1834,64 @@ BOOST_FIXTURE_TEST_CASE(lip005_interrupted_prune_restart, LIP005PruneSetup)
     BOOST_CHECK(status == node::ChainstateLoadStatus::FAILURE);
     BOOST_CHECK(message.original.find("-reindex ") != std::string::npos);
     BOOST_CHECK(message.original.find("-reindex-chainstate") == std::string::npos);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_delayed_history_restart, LIP005DelayedSetup)
+{
+    node::ChainstateLoadOptions options;
+    options.mempool = m_node.mempool.get();
+    const auto restart = [&] {
+        SyncWithValidationInterfaceQueue();
+        m_node.chainman = std::make_unique<ChainstateManager>(ChainstateManager::Options{Params(), GetAdjustedTime});
+        return node::LoadChainstate(*m_node.chainman, m_cache_sizes, options);
+    };
+    BOOST_REQUIRE(std::get<0>(restart()) == node::ChainstateLoadStatus::SUCCESS);
+    BlockValidationState state;
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().ActivateBestChain(state));
+    MineToHeight(m_node, P2WSH_OP_TRUE, 151);
+    BOOST_REQUIRE(m_node.chainman->ActiveChainstate().FlushStateToDisk(state, FlushStateMode::ALWAYS));
+
+    // A complete post-activation suffix is insufficient. Lose a single undo
+    // entry from before enforcement, then separately reopen with a stale tip.
+    uint256 ancestor;
+    lip005::UndoRecord undo;
+    const auto expected = [&] {
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        ancestor = chain.m_chain[100]->GetBlockHash();
+        auto& db = chain.CoinsDB();
+        BOOST_REQUIRE(db.GetLIP005Undo(ancestor, undo));
+        BOOST_REQUIRE(db.GetDB()->Erase(std::make_pair(uint8_t{'L'}, ancestor), true));
+        return db.GetLIP005Snapshot();
+    }();
+    BOOST_REQUIRE(expected && expected->height == 151 && expected->activation == 150);
+    for (const bool missing : {true, false}) {
+        const auto [status, message] = restart();
+        BOOST_REQUIRE(status == node::ChainstateLoadStatus::FAILURE);
+        BOOST_CHECK(message.original.find("-reindex-chainstate") != std::string::npos);
+        LOCK(cs_main);
+        auto& chain = m_node.chainman->ActiveChainstate();
+        BOOST_CHECK(!chain.LIP005Ready());
+        BOOST_CHECK(!chain.CanFlushToDisk());
+        auto& db = chain.CoinsDB();
+        BOOST_CHECK(db.GetBestBlock() == expected->block);
+        if (missing) {
+            BOOST_REQUIRE(db.GetDB()->Write(std::make_pair(uint8_t{'L'}, ancestor), undo, true));
+            auto stale = *expected;
+            stale.block = ancestor;
+            BOOST_REQUIRE(db.GetDB()->Write(uint8_t{'L'}, stale, true));
+        } else {
+            BOOST_REQUIRE(db.GetDB()->Write(uint8_t{'L'}, *expected, true));
+        }
+    }
+    const auto [status, message] = restart();
+    BOOST_REQUIRE_MESSAGE(status == node::ChainstateLoadStatus::SUCCESS, message.original);
+    LOCK(cs_main);
+    auto& chain = m_node.chainman->ActiveChainstate();
+    BOOST_REQUIRE(chain.LIP005Ready());
+    const auto restored = chain.CoinsTip().GetLIP005Snapshot();
+    BOOST_REQUIRE(restored);
+    BOOST_CHECK((HashWriter{} << *restored).GetHash() == (HashWriter{} << *expected).GetHash());
 }
 
 BOOST_FIXTURE_TEST_CASE(lip005_startup_final_sync_failure, LIP005DiskSetup)

@@ -1,21 +1,31 @@
 # Copyright (c) 2026 The Litecoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Verify LIP005 rollback at a physical prune boundary against a full reindex."""
+"""Compare LIP005 pruning and delayed activation against full validation from genesis."""
 
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.messages import MWEBBlock, from_hex
-from test_framework.script import CScript, OP_RETURN
+from test_framework.script import CScript, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal
+
+
+PROPOSAL = CScript([OP_RETURN, b"LIP5\x01\x01\x07\x05Prune" + b"\x11" * 32 + b"\x22" * 32 + b"\x01\x00\x01"])
 
 
 class LIP005PruningTest(LitecoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.setup_clean_chain = True
-        self.extra_args = [["-lip005height=1", "-prune=1", "-fastprune=1"], ["-lip005height=1"]]
+        if self.options.delayed_activation:
+            self.extra_args = [["-lip005height=150", "-assumevalid=0"], ["-lip005height=150"]]
+        else:
+            self.extra_args = [["-lip005height=1", "-prune=1", "-fastprune=1"], ["-lip005height=1"]]
+
+    def add_options(self, parser):
+        parser.add_argument("--delayed-activation", action="store_true",
+                            help="Compare interrupted delayed activation with clean validation and reindex")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -47,8 +57,16 @@ class LIP005PruningTest(LitecoinTestFramework):
         block.solve()
         assert_equal(node.submitblock(block.serialize().hex()), None)
         assert_equal(node.getbestblockhash(), block.hash)
-        assert_equal(self.nodes[1].submitblock(block.serialize().hex()), None)
-        assert_equal(self.nodes[1].getbestblockhash(), block.hash)
+        if not self.options.delayed_activation:
+            assert_equal(self.nodes[1].submitblock(block.serialize().hex()), None)
+            assert_equal(self.nodes[1].getbestblockhash(), block.hash)
+
+    def register(self):
+        node = self.nodes[0]
+        self.mine_message(PROPOSAL)
+        self.registration = node.getlip005info()["slots"][7]
+        vote = node.getlip005registration(self.registration, node.getbestblockhash())["vote"]
+        return bytes.fromhex(vote["ackscript"])
 
     def views(self, node, approvals):
         tip = node.getbestblockhash()
@@ -64,18 +82,104 @@ class LIP005PruningTest(LitecoinTestFramework):
         assert_equal(coins["bestblock"], tip)
         return info, state, header, coins["hash_serialized_2"]
 
+    def check_delayed_activation(self):
+        """Replay the same archive in one pass, with restarts, and after reindex."""
+        clean, resumed = self.nodes
+        address = clean.getnewaddress(address_type="bech32")
+
+        def mine_to(height):
+            self.generatetoaddress(clean, height - clean.getblockcount(), address, sync_fun=self.no_op)
+
+        self.log.info("Build an archive with a wallet spend and a treasury lookalike before LIP005 enforcement")
+        mine_to(129)
+        spend = clean.sendtoaddress(clean.getnewaddress(address_type="bech32"), 1)
+        mine_to(130)
+        assert_equal(clean.gettransaction(spend)["confirmations"], 1)
+        template = clean.getblocktemplate({"rules": ["segwit", "mweb"]})
+        coinbase = create_coinbase(height=131, extra_output_script=PROPOSAL)
+        lookalike = CScript([OP_NOP8, b"\x36" * 32, OP_DROP, OP_TRUE])
+        coinbase.vout[0].scriptPubKey = lookalike
+        coinbase.rehash()
+        block = create_block(tmpl=template, coinbase=coinbase)
+        add_witness_commitment(block)
+        block.solve()
+        assert_equal(clean.submitblock(block.serialize().hex()), None)
+        assert_equal(clean.getbestblockhash(), block.hash)
+        assert_equal(clean.getlip005info()["slots"][7], None)
+        mine_to(149)
+        ack = self.register()
+        self.mine_message(ack)
+        mine_to(431)
+        clean.sendtoaddress(clean.getnewaddress(address_type="mweb"), 1)
+        mine_to(543)
+        expected = self.views(clean, 1)
+
+        # Supply a real checkpoint and the complete header chain. The companion
+        # feature_assumevalid test exercises script checks at full burial depth.
+        args = resumed.extra_args + ["-assumevalid=" + clean.getbestblockhash()]
+
+        def start(*extra):
+            with resumed.assert_debug_log(["Overriding -assumevalid with 0", "Validating signatures for all blocks"]):
+                self.start_node(1, extra_args=args + list(extra))
+
+        def replay_to(height):
+            for h in range(resumed.getblockcount() + 1, height + 1):
+                assert_equal(resumed.submitblock(clean.getblock(clean.getblockhash(h), 0)), None)
+            assert_equal(resumed.getbestblockhash(), clean.getblockhash(height))
+            assert_equal(resumed.getlip005info()["bestblock"], resumed.getbestblockhash())
+
+        self.stop_node(1)
+        start()
+        for height in range(1, clean.getblockcount() + 1):
+            resumed.submitheader(clean.getblockheader(clean.getblockhash(height), False))
+        replay_to(131)
+        assert_equal(resumed.getlip005info()["slots"][7], None)
+        assert not resumed.getlip005info()["nextactive"]
+        self.stop_node(1)
+        start()
+        replay_to(149)
+        assert resumed.getlip005info()["nextactive"]
+        assert_equal(resumed.getlip005info()["slots"][7], None)
+
+        self.log.info("Refuse changed or disabled deployment settings even before the first enforcing block")
+        self.stop_node(1)
+        for changed in (["-lip005height=151"], []):
+            resumed.assert_start_raises_init_error(
+                extra_args=changed,
+                expected_msg="Unable to replay blocks.*-reindex-chainstate",
+                match=ErrorMatch.PARTIAL_REGEX,
+            )
+        start()
+        replay_to(151)
+        state = resumed.getlip005registration(self.registration, resumed.getbestblockhash())
+        assert_equal(state["vote"]["approvals"], 1)
+        replay_to(425)
+        self.stop_node(1)
+        start()
+        replay_to(543)
+        assert_equal(self.views(resumed, 1), expected)
+
+        self.log.info("Check the delayed deployment and preactivation output after rebuilding from genesis")
+        self.stop_node(1)
+        start("-reindex-chainstate")
+        self.wait_until(lambda: resumed.getbestblockhash() == clean.getbestblockhash())
+        assert_equal(self.views(resumed, 1), expected)
+        assert_equal(resumed.gettxout(block.vtx[0].hash, 0)["scriptPubKey"]["hex"], lookalike.hex())
+
     def run_test(self):
+        if self.options.delayed_activation:
+            self.check_delayed_activation()
+            return
+
         pruned, archive = self.nodes
         self.log.info("Register before the prune boundary and include an MWEB peg-in at activation")
-        self.mine_message(CScript([OP_RETURN, b"LIP5\x01\x01\x07\x05Prune" + b"\x11" * 32 + b"\x22" * 32 + b"\x01\x00\x01"]))
-        self.registration = pruned.getlip005info()["slots"][7]
-        ack = pruned.getlip005registration(self.registration, pruned.getbestblockhash())["vote"]["ackscript"]
+        ack = self.register()
         address = pruned.getnewaddress(address_type="bech32")
         self.mine_ordinary(430, address)
         assert_equal(pruned.getblockcount(), 431)
         pruned.sendtoaddress(pruned.getnewaddress(address_type="mweb"), 1)
         self.mine_ordinary(468, address)
-        self.mine_message(bytes.fromhex(ack))
+        self.mine_message(ack)
         original = pruned.getbestblockhash()
         assert_equal(pruned.getblockcount(), 900)
         expected = self.views(archive, 1)

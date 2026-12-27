@@ -184,9 +184,11 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
     case Kind::TIP:
         in >> id;
         m_remote_tip = id;
+        m_handoff_tip.reset(); // A newer TIP in the same read supersedes the offer.
         if (id != m_target) {
             m_latest = id;
         } else {
+            m_source = TargetSource::ANNOUNCED;
             m_latest.reset();
         }
         return true;
@@ -223,15 +225,16 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
     }
     case Kind::INVTX:
         in >> id;
-        if (m_seen.insert(id).second && !mining.FindTx(id)) {
+        if (m_transactions.insert_or_assign(id, TxState::KNOWN).second && !mining.FindTx(id)) {
             if (m_tx.size() >= MAX_TX_REQUESTS) return false;
             m_tx.push_back(id);
         }
-        return m_seen.size() <= MAX_INVENTORY;
+        return m_transactions.size() <= MAX_INVENTORY;
     case Kind::TX: {
         if (!m_request || m_request->kind != Kind::GETTX) return false;
         const auto tx = DecodeTransaction(payload, m_registration);
         if (!tx || tx->id != m_request->id) return false;
+        m_transactions.at(tx->id) = TxState::KNOWN;
         m_request.reset();
         // A sequence can have confirmed or become obsolete while in flight.
         // Only queued transactions will appear in local relay inventory.
@@ -245,10 +248,34 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
         if (m_request->kind == Kind::GETTX) {
             m_missing_tx = id;
         } else {
+            // Another stream or RPC may have supplied the block before this
+            // reply. Leave the page intact so Advance skips the known prefix.
+            if (chain.Lookup(id)) {
+                m_request.reset();
+                return true;
+            }
+            // A direct target can become an ancestor on a later page. Record
+            // both IDs before retaining or handing off this download, even
+            // when no deferred child currently depends on either one.
+            for (auto it = m_missing_parents.begin(); it != m_missing_parents.end();) {
+                if (!ParentCoolingDown(it->first, now) || chain.Lookup(it->first)) it = m_missing_parents.erase(it);
+                else ++it;
+            }
+            m_missing_parents[id] = now;
+            m_missing_parents[*m_target] = now;
+            const auto parents = chain.MissingParents();
+            if (m_source == TargetSource::WITHDRAWN ||
+                (id != *m_target && (parents.count(id) || !parents.count(*m_target) || m_remote_tip == m_target))) {
+                // Keep a linked page unless the parent scheduler can restart
+                // the search. Advance releases a withdrawn page after this reply.
+                m_request.reset();
+                return true;
+            }
             m_unavailable = Download{*m_target, std::nullopt};
             if (m_request->kind == Kind::GETBLOCK) m_unavailable->child = id;
-            // Reconnect or switch peers if the initial download cannot continue.
-            if (!m_publish && !m_latest) return false;
+            // An idle peer can help with unrelated ancestry during initial
+            // sync. A missing parent has its own retry timer on this stream.
+            if (!m_publish && !m_latest && !parents.count(*m_target)) return false;
             ClearDownload();
         }
         m_request.reset();
@@ -261,9 +288,27 @@ bool Peer::Handle(Kind kind, Span<const unsigned char> payload, Chain& chain, Mi
 void Peer::ClearDownload()
 {
     m_target.reset();
+    m_source = TargetSource::ANNOUNCED;
     m_anchor.reset();
     m_deferred.reset();
     m_download.clear();
+}
+
+std::optional<uint256> Peer::TakeHandoffTip()
+{
+    return std::exchange(m_handoff_tip, std::nullopt);
+}
+
+void Peer::ReleaseBorrowedTarget()
+{
+    if (m_source != TargetSource::BORROWED) return;
+    // Leave the validated or deferred child in Chain. Only the continuation
+    // belongs to this handoff. A GETTX is independent of the branch.
+    if (m_request && m_request->kind != Kind::GETTX) {
+        m_source = TargetSource::WITHDRAWN;
+    } else {
+        ClearDownload();
+    }
 }
 
 void Peer::YieldDroppedProof(const Chain& chain)
@@ -272,50 +317,96 @@ void Peer::YieldDroppedProof(const Chain& chain)
     // Preserve the same-stream retry in Advance when there is no other peer.
     if (!m_deferred || chain.Lookup(*m_deferred) || chain.HasDeferred(*m_deferred)) return;
     m_unavailable = Download{*m_target, m_deferred};
+    m_unavailable->dropped = true;
     ClearDownload();
 }
 
 std::optional<Peer::Download> Peer::TakeUnavailable(bool disconnected)
 {
     if (m_unavailable) return std::exchange(m_unavailable, std::nullopt);
-    if (!disconnected || !m_target) return std::nullopt;
-    // A deferred block has consumed its GETBLOCK request, but later children
-    // still need a source. Its proof lives in the shared validation queue.
-    if (m_deferred) return Download{*m_target, m_deferred};
+    if (!disconnected || !m_target || m_source == TargetSource::WITHDRAWN) return std::nullopt;
+    // A deferred child or a parent waiting on its retry timer still needs
+    // a source for the rest of the page, even with no GETBLOCK in flight.
+    if (!m_download.empty()) return Download{*m_target, m_download.front()};
     if (!m_request || m_request->kind == Kind::GETTX) return std::nullopt;
-    Download download{*m_target, std::nullopt};
-    if (m_request->kind == Kind::GETBLOCK) download.child = m_request->id;
-    return download;
+    return Download{*m_target, std::nullopt};
 }
 
 std::optional<uint256> Peer::TakeMissingTransaction(bool disconnected)
 {
     if (m_missing_tx) return std::exchange(m_missing_tx, std::nullopt);
-    if (disconnected && m_request && m_request->kind == Kind::GETTX) return m_request->id;
-    return std::nullopt;
+    if (!disconnected) return std::nullopt;
+    if (m_request && m_request->kind == Kind::GETTX) {
+        const auto id = m_request->id;
+        m_request.reset();
+        return id;
+    }
+    // A retry may be waiting behind an unrelated block or transaction.
+    if (m_tx.empty()) return std::nullopt;
+    const auto id = m_tx.front();
+    m_tx.pop_front();
+    return id;
 }
 
 bool Peer::RetryTransaction(const uint256& id)
 {
-    // Use the same queue as INVTX. A busy stream can finish its current
-    // request first, and m_seen prevents bouncing between missing sources.
-    if (!Ready() || m_tx.size() >= MAX_TX_REQUESTS || m_seen.size() >= MAX_INVENTORY ||
-        !m_seen.insert(id).second) return false;
+    // Try each stream once, including peers that never sent an INVTX.
+    if (!Ready() || m_tx.size() >= MAX_TX_REQUESTS || m_transactions.size() >= MAX_INVENTORY ||
+        !m_transactions.emplace(id, TxState::TRIED).second) return false;
     m_tx.push_back(id);
     return true;
 }
 
-bool Peer::Resume(const Download& download)
+bool Peer::ParentCoolingDown(const uint256& id, uint64_t now) const
 {
-    if (!Ready() || m_request || m_target || m_latest) return false;
+    const auto it = m_missing_parents.find(id);
+    return it != m_missing_parents.end() && now >= it->second && now - it->second < REQUEST_TIMEOUT;
+}
+
+bool Peer::Resume(const Download& download, uint64_t now)
+{
+    if (!Ready() || m_request || m_target) return false;
+    // A pending TIP takes priority only when we can request it.
+    if (m_latest && !ParentCoolingDown(*m_latest, now)) return false;
+    // A handoff may revisit a peer that reported this parent missing in a
+    // previous round. Apply the same timeout as for a fresh parent request.
+    if (ParentCoolingDown(download.target, now)) return false;
     m_target = download.target;
-    if (download.child) {
+    m_source = m_remote_tip == m_target ? TargetSource::ANNOUNCED : TargetSource::BORROWED;
+    if (download.paused_page) {
+        m_download = *download.paused_page;
+        m_anchor = m_download.back();
+    } else if (download.child) {
         // Request exactly the same child, even on a peer advertising a
         // different selected tip. Resume header pagination from it afterwards.
         m_download.push_back(*download.child);
         m_anchor = download.child;
     }
     return true;
+}
+
+bool Peer::OfferMissing(Peer& alternate, const std::set<uint256>& parents, uint64_t now)
+{
+    if (m_download.empty() || m_download.front() == m_target) return false;
+    const auto& child = m_download.front();
+    // The normal parent scheduler already offers direct gaps separately.
+    // An alternate must be able to ask for the block immediately, otherwise
+    // leave the original page in place for validation or timeout.
+    if (!ParentCoolingDown(child, now) || parents.count(child) || alternate.ParentCoolingDown(child, now) ||
+        !alternate.Resume({*m_target, child}, now)) return false;
+    ClearDownload();
+    return true;
+}
+
+void Peer::RequestParent(std::set<uint256>& parents, uint64_t now)
+{
+    // History downloads may proceed while publication is suspended.
+    // Resume gives existing targets and pending announcements priority.
+    for (const auto& id : parents) {
+        if (!Resume({id, std::nullopt}, now)) continue;
+        parents.erase(id);
+        return;
+    }
 }
 
 bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
@@ -340,42 +431,63 @@ bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapsho
         m_inventory.reset();
     } else if (m_inventory != mining.Revision()) {
         for (const auto& [id, owner] : mining.Inventory()) {
-            if (m_seen.insert(id).second && !Send(Kind::INVTX, id)) return false;
-            if (m_seen.size() > MAX_INVENTORY) return false;
+            auto& state = m_transactions[id];
+            if (state == TxState::KNOWN) continue;
+            if (m_transactions.size() > MAX_INVENTORY || !Send(Kind::INVTX, id)) return false;
+            state = TxState::KNOWN;
         }
         m_inventory = mining.Revision();
     }
     if (m_request) return true;
+    if (m_source == TargetSource::WITHDRAWN) ClearDownload();
 
     // A bounded retry queue may evict a download, or a later replay may
     // reject its proof. Keep the ID at the front until some proof validates.
     if (m_deferred && (chain.Lookup(*m_deferred) || !chain.HasDeferred(*m_deferred))) m_deferred.reset();
+    while (!m_download.empty() && chain.Lookup(m_download.front())) m_download.pop_front();
+    // Keep the announcement through the retry delay. The deferred child
+    // that put this TIP in MissingParents() can be evicted in the meantime.
+    const bool borrowed = m_source == TargetSource::BORROWED;
+    const bool tip_ready = m_latest && !ParentCoolingDown(*m_latest, now);
     if (m_target && chain.Lookup(*m_target)) {
         ClearDownload();
-    } else if (m_deferred && m_latest) {
-        // Another stream may have suppressed this same TIP while we owned
-        // the deferred child. Give the transport its continuation first.
-        m_unavailable = Download{*m_target, m_deferred, /*withdrawn=*/true};
+    } else if (m_latest && (tip_ready || !borrowed) && !m_download.empty() &&
+               (m_deferred || ParentCoolingDown(m_download.front(), now))) {
+        // Only a previous advertiser can withdraw this branch. A TIP that
+        // was cooling down before the handoff can interrupt it, as can a
+        // new announcement from a peer serving someone else's history.
+        m_unavailable = Download{*m_target, m_download.front(), /*withdrawn=*/!borrowed};
+        if (borrowed) m_unavailable->paused_page = std::move(m_download);
         ClearDownload();
     }
-    if (!m_target && m_latest) {
-        // Keep the remote TIP for initial synchronization, but let the
-        // transport resume a handed-off target from its validated child.
-        if (!handoffs.count(*m_latest) && !chain.Lookup(*m_latest)) m_target = m_latest;
+    if (!m_target && tip_ready) {
+        const auto tip = *m_latest;
         m_latest.reset();
+        if (!chain.Lookup(tip)) {
+            // An alternate that previously lacked the branch may now have
+            // it. Leave the linked page and deferred child with the scheduler.
+            if (handoffs.count(tip)) m_handoff_tip = tip;
+            else m_target = tip;
+        }
     }
     if (m_target && !m_deferred) {
-        while (!m_download.empty() && chain.Lookup(m_download.front())) m_download.pop_front();
-        if (!m_download.empty()) {
+        if (m_download.empty()) {
+            const auto locator = Locator(chain, m_anchor ? chain.Lookup(*m_anchor) : selected);
+            m_request = Request{Kind::GETHEADERS, *m_target, now, locator};
+            Bytes request;
+            CVectorWriter out{SER_NETWORK, 0, request, 0, *m_target, static_cast<uint8_t>(locator.size())};
+            for (const auto& id : locator) out << id;
+            return Send(Kind::GETHEADERS, request);
+        }
+        // A sibling TIP or handoff can lead back to a missing parent under
+        // a different target. Keep the page and allow transaction relay until
+        // the timer expires or another stream supplies the parent.
+        // The branch timer gates a new search. Once the missing prefix
+        // arrives, the final block on this linked page can proceed at once.
+        if (m_download.front() == m_target || !ParentCoolingDown(m_download.front(), now)) {
             m_request = Request{Kind::GETBLOCK, m_download.front(), now, {}};
             return Send(Kind::GETBLOCK, m_request->id);
         }
-        const auto locator = Locator(chain, m_anchor ? chain.Lookup(*m_anchor) : selected);
-        m_request = Request{Kind::GETHEADERS, *m_target, now, locator};
-        Bytes request;
-        CVectorWriter out{SER_NETWORK, 0, request, 0, *m_target, static_cast<uint8_t>(locator.size())};
-        for (const auto& id : locator) out << id;
-        return Send(Kind::GETHEADERS, request);
     }
     while (m_publish && selected && !m_tx.empty()) {
         const auto id = m_tx.front();

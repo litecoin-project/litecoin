@@ -96,6 +96,8 @@ public:
     size_t DeferredCount() const { return m_deferred.size(); }
     /** A peer may wait for a retry only while a candidate is actually retained. */
     bool HasDeferred(const uint256& id) const;
+    /** Parents absent from both validated history and the bounded retry queue. */
+    std::set<uint256> MissingParents() const;
 };
 
 } // namespace lip007

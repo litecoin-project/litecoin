@@ -80,6 +80,8 @@ class Mining
     void Index(const QueueEntry& entry);
 
 public:
+    /** A Litecoin tip transition invalidates the exact height signed by each queued Vault-out. */
+    void DropHeightBoundRequests();
     /** Call after refreshing the chain, before exposing queue or job state. */
     void Refresh(const Chain& chain, const LitecoinSnapshot& snapshot);
     /** Local inventory changes on admission and revalidation for peer relay. */

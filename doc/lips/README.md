@@ -257,7 +257,7 @@ On settlement, the recipient gets 10 LTC, the Litecoin miner earns 0.01 LTC and 
 
 ### Vault-out bundles and miner voting
 
-Wallets submit signed requests and cancellations through the [sidechain RPCs](implementation.md#requests-and-cancellations). The [account query](implementation.md#owner-state-and-queue-policy) returns spendable, pending, reserved and immature amounts and the next sequence. The regtest queue takes the first valid transaction for that owner and sequence. A queued transaction has no effect on committed balances. The [offer list](implementation.md#vault-out-offer-selection) stays empty through the block paying or expiring a prior authorization. With eight proposals pending, the chosen vote may free a slot. Pools check reservations and simulate the final candidate before mining.
+A wallet can [sign a transfer, Vault-out request or cancellation](implementation.md#signing-sidechain-transactions) with `signlip007transaction`. Submit the returned bytes separately with [`submitlip007transaction`](implementation.md#requests-and-cancellations). The [account query](implementation.md#owner-state-and-queue-policy) returns spendable, pending, reserved and immature amounts and the next sequence. The regtest queue takes the first valid transaction for that owner and sequence. A queued transaction has no effect on committed balances. The [offer list](implementation.md#vault-out-offer-selection) stays empty through the block paying or expiring a prior authorization. With eight proposals pending, the chosen vote may free a slot. Pools check reservations and simulate the final candidate before mining.
 
 A Litecoin miner proposes a [Vault-out bundle](lip-005.md#vault-out-bundles) for one active or retiring sidechain. The proposal lists the requests in ID order and fixes each destination, net payout and fee share. Any LTC added through Vault-ins during voting stays in the vault when the approved bundle settles.
 
@@ -298,7 +298,7 @@ After B's 52,601st voting block, B has zero points and only 52,599 votes left. R
 
 A sidechain may repeat its last Litecoin reference. Nodes [compare branches](lip-005.md#committed-balances-and-tip-comparisons) by replaying later Litecoin events on a copy. Wallets can show pending changes, but funds become spendable only when a sidechain block processes them. Wallets and miners should refresh the reference before preparing new requests.
 
-During [recovery](implementation.md#status-during-recovery), `getlip007info` reports the validated Litecoin view when available. The `litecoinlag` field counts Litecoin blocks since the selected sidechain's committed reference. Without an eligible branch the RPC returns `eligible=false` and a null sidechain tip, height, reference and lag. Height zero identifies selected genesis.
+During [recovery](implementation.md#status-during-recovery), `getlip007info` reports the validated Litecoin view when available. The `litecoinlag` field counts Litecoin blocks since the selected sidechain's committed reference. Without an eligible branch the RPC returns `eligible=false` and a null sidechain tip, height, reference and lag. Height zero identifies selected genesis. An incompatible active profile returns `reason="unsupported-profile"` and `syncing=false`.
 
 | What changes | How the sidechain responds |
 |---|---|

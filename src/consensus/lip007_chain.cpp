@@ -5,6 +5,7 @@
 
 #include <crypto/common.h>
 #include <hash.h>
+#include <streams.h>
 
 #include <algorithm>
 #include <string_view>
@@ -131,6 +132,20 @@ SubmitStatus Chain::ReplayBlock(Span<const unsigned char> bytes, const LitecoinS
 bool Chain::HasDeferred(const uint256& id) const
 {
     return std::any_of(m_deferred.begin(), m_deferred.end(), [&](const auto& block) { return block.id == id; });
+}
+
+std::set<uint256> Chain::MissingParents() const
+{
+    std::set<uint256> parents;
+    for (const auto& block : m_deferred) {
+        // Remember only retains fully framed blocks. Read just the header.
+        Header header;
+        SpanReader{SER_NETWORK, 0, block.bytes} >> header;
+        if (!Lookup(header.previous)) parents.insert(header.previous);
+    }
+    // If several generations arrived out of order, request the first gap.
+    for (const auto& block : m_deferred) parents.erase(block.id);
+    return parents;
 }
 
 void Chain::Remember(Span<const unsigned char> bytes)

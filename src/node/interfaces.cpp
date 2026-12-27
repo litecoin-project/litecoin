@@ -654,40 +654,46 @@ public:
         if (checked_tip) *checked_tip = chainman().ActiveTip()->GetBlockHash();
         return prevouts;
     }
-    bool isLIP005DepositCurrent(const uint256& id, const COutPoint& treasury, uint256* checked_tip) override
+    LIP005DepositStatus checkLIP005DepositHistory(const uint256& id, const COutPoint& treasury,
+                                                const uint256& wallet_tip, uint256* checked_tip) override
     {
-        if (!m_node.chainman) return false;
+        using Status = LIP005DepositStatus;
+        if (!m_node.chainman) return Status::HOLD;
         LOCK(::cs_main);
+        const auto* tip = chainman().ActiveTip();
+        if (!tip) return Status::HOLD;
+        // During a reorg the final treasury may already include this wallet's
+        // own deposit while its confirmation callback is still queued.
+        if (wallet_tip != tip->GetBlockHash()) return Status::WAIT_FOR_WALLET;
         if (!chainman().GetConsensus().IsLIP005Active(chainman().ActiveHeight() + 1) ||
-            !chainman().ActiveChainstate().LIP005Ready()) return false;
+            !chainman().ActiveChainstate().LIP005Ready()) return Status::HOLD;
         const auto& coins = chainman().ActiveChainstate().CoinsTip();
         const auto& regs = coins.GetLIP005State().registrations;
         const auto it = regs.find(id);
-        if (it == regs.end() || it->second.status != lip005::Status::ACTIVE || it->second.outpoint != treasury) return false;
-        if (!checked_tip) return true;
+        if (it == regs.end() || it->second.status != lip005::Status::ACTIVE || it->second.outpoint != treasury) return Status::HOLD;
+        if (!checked_tip) return Status::CURRENT;
 
         // A first deposit can be valid again after a competing deposit and
         // full payout while the wallet was offline. Consult the active branch
         // even when neither intervening transaction involved any wallet keys.
         // A spent non-null outpoint cannot recur on the same branch.
-        const auto* tip = chainman().ActiveTip();
         if (treasury.IsNull() && *checked_tip != tip->GetBlockHash()) {
             const auto* prior = chainman().m_blockman.LookupBlockIndex(*checked_tip);
-            if (!prior) return false;
+            if (!prior) return Status::HOLD;
             const auto* fork = chainman().ActiveChain().FindFork(prior);
-            if (!fork || fork->nHeight < static_cast<int>(it->second.activation_height)) return false;
+            if (!fork || fork->nHeight < static_cast<int>(it->second.activation_height)) return Status::HOLD;
             for (const auto* cursor = tip; cursor != fork; cursor = cursor->pprev) {
                 lip005::UndoRecord record;
                 const auto& block = cursor->GetBlockHash();
                 if (!coins.GetLIP005Undo(block, record) || record.height != cursor->nHeight ||
-                    record.parent != cursor->pprev->GetBlockHash() || record.checksum != record.Checksum(block)) return false;
+                    record.parent != cursor->pprev->GetBlockHash() || record.checksum != record.Checksum(block)) return Status::HOLD;
                 const auto delta = record.undo.changed.find(id);
                 if (record.undo.created.count(id) || record.undo.removed.count(id) ||
-                    (delta != record.undo.changed.end() && delta->second.treasury)) return false;
+                    (delta != record.undo.changed.end() && delta->second.treasury)) return Status::HOLD;
             }
         }
         *checked_tip = tip->GetBlockHash();
-        return true;
+        return Status::CURRENT;
     }
     LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
                                      bool deposit) override

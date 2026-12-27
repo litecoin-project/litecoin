@@ -401,6 +401,23 @@ BOOST_AUTO_TEST_CASE(rivals_and_shared_reservations)
     const auto surviving = Connect(shared, Child(shared, CREDIT + 3), contest);
     BOOST_CHECK_EQUAL(surviving.reservations.at(request_id).covering.size(), 1U);
     BOOST_CHECK(!surviving.AuthorizationMatched());
+
+    // On an alternate history both proposals lose. Release only on the
+    // transition from one covering claim to none, including on replay.
+    const PegReader losing = [&](const uint256& r, uint32_t h) {
+        auto peg = Funded(r, h);
+        if (h == CREDIT + 3) peg.live.emplace(uint256{2}, rival);
+        return peg;
+    };
+    const auto one = Connect(shared, Child(shared, CREDIT + 3), losing);
+    BOOST_CHECK_EQUAL(one.reservations.at(request_id).covering.size(), 1U);
+    BOOST_CHECK_EQUAL(one.accounts.at(owner).spendable, INITIAL - 1000 - DEBIT);
+    const auto released = Connect(one, Child(one, CREDIT + 4), losing);
+    BOOST_CHECK(released.reservations.empty());
+    BOOST_CHECK_EQUAL(released.accounts.at(owner).spendable, INITIAL - 1000);
+    const auto next = Connect(released, Child(released, CREDIT + 5), losing);
+    BOOST_CHECK(next.reservations.empty());
+    BOOST_CHECK_EQUAL(next.accounts.at(owner).spendable, INITIAL - 1000);
 }
 
 BOOST_AUTO_TEST_CASE(closure_settles_then_allows_empty_successors)

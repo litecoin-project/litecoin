@@ -303,8 +303,12 @@ LitecoinSnapshot Service::Refresh(ChainstateManager& manager, uint64_t now, bool
         }
         manager.ActiveChainstate().m_lip007_activation_height = m_chain->Lookup(m_chain->Genesis())->tip.reference_height;
         // A disconnect followed by reconsideration may leave the same hashes.
-        // Invalidate outstanding work even if no RPC observed the intervening tip.
-        if (generation != m_generation && generation != m_generation + 1) m_chain->Refresh({});
+        // The first missed transition changed the height, so a signed request
+        // became obsolete even if its reference matches the restored tip.
+        if (changed && generation != m_generation + 1) {
+            m_mining.DropHeightBoundRequests();
+            m_chain->Refresh({}); // Invalidate outstanding work as well.
+        }
         m_generation = generation;
         if (m_replay || changed || m_store->NeedsRetry(now)) {
             m_store->Replay(*m_chain, snapshot, now, m_replay);

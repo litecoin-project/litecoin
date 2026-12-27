@@ -362,6 +362,29 @@ BOOST_AUTO_TEST_CASE(unauthorized_and_ordered_spends)
     BOOST_CHECK(settled.registrations.at(ID).authorized.has_value());
 }
 
+BOOST_AUTO_TEST_CASE(payout_during_retirement_vote)
+{
+    auto& reg = active.registrations.at(ID);
+    reg.outpoint = COutPoint(uint256{10}, 0);
+    reg.escrow = 100 * COIN;
+    Authorize(active);
+    ApplyCoinbase(active, NETWORK, BlockId(60691), 60691, {CTxOut(0, EncodeScript(Retire{ID}))});
+    BOOST_REQUIRE(reg.vote);
+    const auto vote = reg.vote->id;
+    const auto payout = CreatePayout(ID, reg, 60692);
+    BOOST_REQUIRE(payout);
+    BlockView view(active, 60692);
+    BOOST_REQUIRE(view.Apply(CTransaction{*payout}, &inputs));
+    const auto after = std::move(view).Finish(NETWORK, BlockId(60692), {CTxOut(0, EncodeScript(Acknowledge{vote}))});
+    const auto& paid = after.registrations.at(ID);
+    BOOST_REQUIRE(paid.vote);
+    BOOST_CHECK(paid.vote->id == vote);
+    BOOST_CHECK_EQUAL(paid.vote->approvals, 1U);
+    BOOST_CHECK(paid.status == Status::ACTIVE);
+    BOOST_CHECK(!paid.authorized);
+    BOOST_CHECK_EQUAL(paid.escrow, 100 * COIN - DEBIT);
+}
+
 BOOST_AUTO_TEST_CASE(empty_treasury_and_per_registration_deposit_limit)
 {
     auto& reg = active.registrations.at(ID);
@@ -539,7 +562,8 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
         // A competing deposit invalidates even an already finalized top-up.
         reg.outpoint = COutPoint(uint256{10}, 0);
         install();
-        BOOST_CHECK(!chain->isLIP005DepositCurrent(ID, treasury));
+        const auto tip = WITH_LOCK(cs_main, return manager.ActiveTip()->GetBlockHash());
+        BOOST_CHECK(chain->checkLIP005DepositHistory(ID, treasury, tip) == interfaces::Chain::LIP005DepositStatus::HOLD);
         const auto stale = node::AnalyzePSBT(psbt, chain);
         BOOST_CHECK(stale.next == PSBTRole::CREATOR);
         BOOST_CHECK(!stale.error.empty());

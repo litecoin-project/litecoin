@@ -2195,18 +2195,19 @@ bool CWallet::UpdateLIP005Deposit(CWalletTx& wtx)
     return known != wtx.m_lip005_deposit || previous != wtx.m_lip005_previous || checked != wtx.m_lip005_checked;
 }
 
-void CWallet::CheckLIP005Holds()
+void CWallet::CheckLIP005Holds(std::set<uint256>* deferred)
 {
     AssertLockHeld(cs_wallet);
     if (!HaveChain() || m_pending_lip005.empty()) return;
 
     // Reconcile after processing all confirmations. A competing first deposit
     // may have no wallet inputs, so ordinary spend conflicts are insufficient.
-    std::set<uint256> todo;
-    const auto queue_children = [&](const CWalletTx& parent) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+    using Status = interfaces::Chain::LIP005DepositStatus;
+    std::set<uint256> todo, waiting;
+    const auto queue_children = [&](const CWalletTx& parent, std::set<uint256>& queue) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
         for (const auto& output : parent.GetOutputIDs()) {
             const auto range = mapTxSpends.equal_range(output);
-            for (auto spend = range.first; spend != range.second; ++spend) todo.insert(spend->second);
+            for (auto spend = range.first; spend != range.second; ++spend) queue.insert(spend->second);
         }
     };
     WalletBatch batch{GetDatabase()};
@@ -2214,14 +2215,23 @@ void CWallet::CheckLIP005Holds()
         auto* wtx = GetWalletTx(*it);
         if (wtx && wtx->m_lip005_hold && !wtx->isConfirmed()) {
             // Recover descendants if persistence was interrupted between rows.
-            queue_children(*wtx);
+            queue_children(*wtx, todo);
         } else if (wtx && !wtx->isConfirmed() && !wtx->isAbandoned()) {
             const auto& tx = *wtx->tx;
             const auto id = lip005::DecodeTreasury(tx.vout.at(0).scriptPubKey);
             const auto previous_tip = wtx->m_lip005_checked;
-            if (id && wtx->m_lip005_previous &&
-                chain().isLIP005DepositCurrent(*id, *wtx->m_lip005_previous ? tx.vin.at(0).prevout : COutPoint{},
-                                               &wtx->m_lip005_checked)) {
+            const auto status = id && wtx->m_lip005_previous
+                ? chain().checkLIP005DepositHistory(*id, *wtx->m_lip005_previous ? tx.vin.at(0).prevout : COutPoint{},
+                                                    m_last_block_processed, &wtx->m_lip005_checked)
+                : Status::HOLD;
+            if (status == Status::WAIT_FOR_WALLET) {
+                // Leave the checkpoint and the pending entry intact. The last
+                // callback will reconcile them after processing confirmations.
+                if (deferred) waiting.insert(*it);
+                ++it;
+                continue;
+            }
+            if (status == Status::CURRENT) {
                 // On restart the intervening undo history may already be pruned.
                 if (wtx->m_lip005_checked != previous_tip && !batch.WriteTx(*wtx)) {
                     wtx->m_lip005_checked = previous_tip;
@@ -2243,7 +2253,16 @@ void CWallet::CheckLIP005Holds()
         MarkInputsDirty(wtx->tx, wtx->mweb_wtx_info);
         if (!batch.WriteTx(*wtx)) throw std::runtime_error("Cannot persist LIP005 wallet hold");
         NotifyTransactionChanged(wtx->GetHash(), CT_UPDATED);
-        queue_children(*wtx);
+        queue_children(*wtx, todo);
+    }
+    // A temporary mismatch delays only this branch's automatic submission.
+    // Do not persist a hold or block unrelated wallet transactions.
+    while (deferred && !waiting.empty()) {
+        auto* wtx = GetWalletTx(*waiting.begin());
+        waiting.erase(waiting.begin());
+        if (wtx && !wtx->isConfirmed() && deferred->insert(wtx->GetHash()).second) {
+            queue_children(*wtx, waiting);
+        }
     }
 }
 
@@ -2652,6 +2671,19 @@ bool CWallet::ImportScriptPubKeys(const std::string& label, const std::set<Gener
     return true;
 }
 
+// A scan can find new funding for a held deposit without seeing the deposit
+// itself. Legacy imports also skip updates to existing confirmed transactions.
+// Refresh the cached amounts and open history without touching the hold.
+static void RefreshLIP005DepositHistory(CWallet& wallet, bool updated_confirmed, bool scanned_mempool)
+{
+    LOCK(wallet.cs_wallet);
+    for (auto& [txid, wtx] : wallet.mapWallet) {
+        if (!wtx.m_lip005_deposit || (updated_confirmed && wtx.isConfirmed()) || (scanned_mempool && wtx.InMempool())) continue;
+        wtx.MarkDirty();
+        wallet.NotifyTransactionChanged(txid, CT_UPDATED);
+    }
+}
+
 /**
  * Scan active chain for relevant transactions after importing keys. This should
  * be called whenever new keys are added to the wallet, with the oldest key
@@ -2678,6 +2710,9 @@ int64_t CWallet::RescanFromTime(int64_t startTime, const WalletRescanReserver& r
             CHECK_NONFATAL(chain().findBlock(result.last_failed_block, FoundBlock().maxTime(time_max)));
             return time_max + TIMESTAMP_WINDOW + 1;
         }
+    } else {
+        // Imported keys can change ownership even when there are no blocks to scan.
+        RefreshLIP005DepositHistory(*this, /*updated_confirmed=*/false, /*scanned_mempool=*/false);
     }
     return startTime;
 }
@@ -2820,6 +2855,7 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
         WalletLogPrintf("Scanning current mempool transactions.\n");
         WITH_LOCK(cs_wallet, chain().requestMempoolTransactions(*this));
     }
+    RefreshLIP005DepositHistory(*this, /*updated_confirmed=*/fUpdate, /*scanned_mempool=*/!max_height);
     ShowProgress(strprintf("%s " + _("Rescanning…").translated, GetDisplayName()), 100); // hide progress dialog in GUI
     if (block_height && fAbortRescan) {
         WalletLogPrintf("Rescan aborted at block %d. Progress=%f\n", block_height, progress_current);
@@ -2925,15 +2961,27 @@ void CWallet::ResubmitWalletTransactions(bool relay, bool force)
     int submitted_tx_count = 0;
 
     { // cs_wallet scope
-        LOCK(cs_wallet);
+        WAIT_LOCK(cs_wallet, lock);
 
-        CheckLIP005Holds();
+        std::set<uint256> deferred;
+        CheckLIP005Holds(&deferred);
+        if (force && !deferred.empty()) {
+            // Startup can select a different equal-work tip during submission.
+            // Give queued confirmations one chance to catch up without holding
+            // cs_wallet. A second tip change still defers just this branch.
+            {
+                REVERSE_LOCK(lock);
+                BlockUntilSyncedToCurrentChain();
+            }
+            deferred.clear();
+            CheckLIP005Holds(&deferred);
+        }
         // First filter for the transactions we want to rebroadcast.
         // We use a set with WalletTxOrderComparator so that rebroadcasting occurs in insertion order
         std::set<CWalletTx*, WalletTxOrderComparator> to_submit;
         for (auto& [txid, wtx] : mapWallet) {
             // Only rebroadcast unconfirmed txs
-            if (!wtx.isUnconfirmed()) continue;
+            if (!wtx.isUnconfirmed() || deferred.count(txid)) continue;
 
             // attempt to rebroadcast all txes more than 5 minutes older than
             // the last block, or all txs if forcing.

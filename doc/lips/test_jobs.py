@@ -173,6 +173,15 @@ class PoolTests(unittest.TestCase):
                                           applied=job.scripts, proposal_ok=True))
 
 
+# All v3 branches, including those starting from a later snapshot, share this genesis.
+GENESIS = hash256(b"LIP7/genesis" + hash256(b"LIP5/rules" + wire.MANIFEST))
+
+
+def check_genesis_parent(height, parent):
+    if height == 1 and parent != GENESIS:
+        raise ValueError("height one must extend the registered genesis")
+
+
 class FutureBlock(ValueError):
     """Retain the submitted bytes for another attempt when the clock catches up."""
 
@@ -292,6 +301,7 @@ class Jobs:
             fields = HEADER.unpack(header)
             if fields[2] != self.instance[1]:
                 return "invalid"
+            check_genesis_parent(fields[3], fields[4])
             parent = self.parents.get(fields[4])
             if parent is None or not parent.on_chain(self.active) or self.active.get(fields[5]) != fields[6]:
                 return "deferred"
@@ -341,6 +351,18 @@ class JobTests(unittest.TestCase):
                                    bytes.fromhex(v["deposit"]["recipient"]), 100 * wire.COIN), {0: 0})
         cls.first = cls.root.advance(cls.blocks["native_block"][:HEADER.size], (cls.request,))
         cls.active = {8_089: cls.tips[1]}
+
+    def test_height_one_requires_registered_genesis(self):
+        jobs = Jobs(self.instance, self.root, self.active)
+        for mode in ("native_block", "aux_fee_block"):
+            block = self.blocks[mode]
+            fields = list(HEADER.unpack_from(block))
+            fields[4] = hash256(b"other genesis")
+            wrong = HEADER.pack(*fields) + block[HEADER.size:]
+            self.assertEqual(jobs.submit_block(self.instance, wrong), "invalid")
+        self.assertEqual(jobs.active_work, 0)
+        self.assertEqual(jobs.submit_block(self.instance, self.blocks["aux_block"]), "deferred")
+        self.assertEqual(jobs.submit_block(self.instance, self.blocks["native_block"]), "accepted")
 
     def test_native_job_only_nonce_may_change(self):
         block = self.blocks["native_block"]

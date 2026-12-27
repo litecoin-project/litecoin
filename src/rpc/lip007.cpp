@@ -275,11 +275,11 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
         break;
     }
     case Action::LIST: {
-        const int limit = args[3].getInt<int>();
-        if (limit < 1 || limit > 64) throw JSONRPCError(RPC_INVALID_PARAMETER, "Limit must be between 1 and 64");
+        const auto limit = args[3].isNum() ? ToIntegral<int>(args[3].getValStr()) : std::nullopt;
+        if (!limit || *limit < 1 || *limit > 64) throw JSONRPCError(RPC_INVALID_PARAMETER, "Limit must be between 1 and 64");
         std::optional<uint256> after;
         if (!args[2].isNull()) after = ParseID(args[2]);
-        const auto page = Offers(*chain, manager.ActiveChainstate().CoinsTip().GetLIP005State(), after, limit);
+        const auto page = Offers(*chain, manager.ActiveChainstate().CoinsTip().GetLIP005State(), after, *limit);
         if (!page) throw JSONRPCError(RPC_IN_WARMUP, "LIP007 admission unavailable");
         result.pushKV("admission", page->admission == Admission::OPEN ? "open" :
                       page->admission == Admission::BLOCKED ? "blocked" : "conditional");
@@ -304,9 +304,9 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
         break;
     }
     case Action::JOB: {
-        const int mode = args[2].getInt<int>();
-        if (mode < 0 || mode > 1) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown proof mode");
-        const auto job = mining.Issue(*chain, snapshot, mode, ParseID(args[3]), now);
+        const auto mode = args[2].isNum() ? ToIntegral<int>(args[2].getValStr()) : std::nullopt;
+        if (!mode || *mode < 0 || *mode > 1) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown proof mode");
+        const auto job = mining.Issue(*chain, snapshot, *mode, ParseID(args[3]), now);
         if (!job) throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot issue work for this miner and mode");
         result.pushKVs(JobResult(*job, chain->GetProfile()));
         break;
@@ -319,20 +319,72 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
     return result;
 }
 
-RPCHelpMan Method(Action action, std::string name, std::string description, std::vector<RPCArg> args, std::string fields)
+using Type = RPCResult::Type;
+
+RPCResults Results(Action action, const std::vector<RPCResult>& fields)
 {
-    return RPCHelpMan{std::move(name), std::move(description), std::move(args),
-        RPCResult{RPCResult::Type::OBJ, "", "All amounts are integer litoshis. Refresh tips after a stale response.", {
-            {RPCResult::Type::ELISION, "", fields},
-            {RPCResult::Type::OBJ, "scope", "Configured instance", {
-                {RPCResult::Type::STR_HEX, "networkgenesis", "Wire-order Litecoin genesis"},
-                {RPCResult::Type::STR_HEX, "registration", "Wire-order registration ID"},
+    const RPCResult scope{Type::OBJ, "scope", "Configured instance", {
+        {Type::STR_HEX, "networkgenesis", "Wire-order Litecoin genesis"},
+        {Type::STR_HEX, "registration", "Wire-order registration ID"},
+    }};
+    // Only status and submissions can return a view without a selected branch.
+    const bool nullable = action == Action::INFO || action == Action::BLOCK || action == Action::WORK;
+    const RPCResult tips{Type::OBJ, "tips", "Reconciled chain tips", {
+        {Type::STR_HEX, "litecoin", nullable ? "Litecoin hash or null during recovery" : "Litecoin hash", {}, nullable},
+        {Type::STR_HEX, "sidechain", nullable ? "Sidechain ID or null without an eligible branch" : "Sidechain ID", {}, nullable},
+    }};
+    std::vector<RPCResult> reply{scope, tips};
+    for (const auto& field : fields) reply.push_back(field);
+
+    // A stale read has no method-specific payload. Keep the successful fields
+    // required so -rpcdoccheck still detects omissions in the current view.
+    if (action == Action::ACCOUNT || action == Action::REQUEST || action == Action::LIST || action == Action::JOB) {
+        return {
+            RPCResult{"tips match", Type::OBJ, "", "All amounts are integer litoshis.", reply},
+            RPCResult{"tips changed", Type::OBJ, "", "Refresh tips before retrying.", {
+                scope, tips, {Type::STR, "status", "stale"},
             }},
-            {RPCResult::Type::OBJ, "tips", "Reconciled chain tips", {
-                {RPCResult::Type::STR_HEX, "litecoin", "Litecoin hash or null during recovery", {}, true},
-                {RPCResult::Type::STR_HEX, "sidechain", "Sidechain ID or null without an eligible branch", {}, true},
-            }},
+        };
+    }
+    return RPCResult{Type::OBJ, "", "", reply};
+}
+
+std::vector<RPCResult> RequestFields()
+{
+    return {
+        {Type::STR_HEX, "request", "Withdrawal request ID"},
+        {Type::STR, "phase", "unknown, queued, unbundled, pending, authorized, paid or released"},
+        {Type::BOOL, "cancelled", true, "Whether cancellation has been recorded"},
+        {Type::STR_HEX, "owner", true, "Owner program"},
+        {Type::STR_HEX, "terms", true, "Serialized request terms"},
+        {Type::STR_HEX, "block", true, "Confirming sidechain block or null while queued", {}, /*skip_type_check=*/true},
+        {Type::STR_HEX, "txid", true, "Request transaction ID"},
+        {Type::NUM, "reserved", true, "Litoshis still reserved"},
+        {Type::NUM, "lastadmission", true, "Last eligible Litecoin height for admission"},
+        {Type::ARR, "bundles", true, "Covering bundles", {
+            {Type::STR_HEX, "", "Bundle ID"},
         }},
+    };
+}
+
+RPCResult ReferenceField(bool nullable)
+{
+    return {Type::OBJ, "reference", nullable ? "Committed Litecoin reference or null without a selection" : "Litecoin reference", {
+        {Type::STR_HEX, "hash", "Litecoin block hash"},
+        {Type::NUM, "height", "Litecoin height"},
+    }, /*skip_type_check=*/nullable};
+}
+
+const std::vector<RPCResult> SUBMISSION_FIELDS{
+    {Type::STR, "status", "accepted, duplicate, stale, deferred or invalid"},
+    {Type::STR_HEX, "child", true, "Sidechain block ID when known"},
+    {Type::STR, "reason", true, "Explanation on failure or deferral"},
+};
+
+RPCHelpMan Method(Action action, std::string name, std::string description, std::vector<RPCArg> args,
+                  const std::vector<RPCResult>& fields)
+{
+    return RPCHelpMan{std::move(name), std::move(description), std::move(args), Results(action, fields),
         RPCExamples{""}, [action](const RPCHelpMan&, const JSONRPCRequest& request) {
             return Handle(action, request);
         }};
@@ -345,43 +397,87 @@ RPCHelpMan getlip007info()
                   "litecoinlag is the number of Litecoin blocks between the committed reference and the validated tip "
                   "(heights.litecoin - reference.height), or null if either is unavailable. "
                   "An incompatible registration reports reason=unsupported-profile with syncing and eligible both false.",
-                  {SCOPE}, "heights, reference, litecoinlag, state, eligible, syncing and optional reason");
+                  {SCOPE}, {
+                      {Type::OBJ, "heights", "Independent chain heights", {
+                          {Type::NUM, "litecoin", "Litecoin height or null during recovery", {}, /*skip_type_check=*/true},
+                          {Type::NUM, "sidechain", "Sidechain height or null without a selection", {}, /*skip_type_check=*/true},
+                      }},
+                      ReferenceField(/*nullable=*/true),
+                      {Type::NUM, "litecoinlag", "Lag in Litecoin blocks or null", {}, /*skip_type_check=*/true},
+                      {Type::STR, "state", "proposed, active, retiring, retired or null if unknown", {}, /*skip_type_check=*/true},
+                      {Type::BOOL, "eligible", "Whether a selected branch is available"},
+                      {Type::BOOL, "syncing", "Whether synchronization is in progress"},
+                      {Type::STR, "reason", true, "unsupported-profile for an incompatible registration"},
+                  });
 }
 
 RPCHelpMan getlip007account()
 {
     return Method(Action::ACCOUNT, "getlip007account", "Read committed account balances and the local queue separately.",
-                  {SCOPE, TIPS, {"owner", RPCArg::Type::STR_HEX, REQUIRED, "Nonzero P2WSH program"}},
-                  "owner, spendable, reserved, pending, immature, nextsequence, lastnonce and queued");
+                  {SCOPE, TIPS, {"owner", RPCArg::Type::STR_HEX, REQUIRED, "Nonzero P2WSH program"}}, {
+                      {Type::STR_HEX, "owner", "Owner program"},
+                      {Type::NUM, "spendable", "Available balance"},
+                      {Type::NUM, "reserved", "Reserved withdrawal balance"},
+                      {Type::NUM, "pending", "Pending deposits"},
+                      {Type::NUM, "immature", "Immature miner rewards"},
+                      {Type::NUM, "nextsequence", "Next account sequence"},
+                      {Type::NUM, "lastnonce", "Last withdrawal nonce or null if unused", {}, /*skip_type_check=*/true},
+                      {Type::OBJ, "queued", "Local transaction or null if none", {
+                          {Type::NUM, "sequence", "Queued account sequence"},
+                          {Type::STR_HEX, "txid", "Queued transaction ID"},
+                      }, /*skip_type_check=*/true},
+                  });
 }
 
 RPCHelpMan getlip007request()
 {
+    auto fields = RequestFields();
+    fields.emplace_back(Type::OBJ, "projected", "Status projected to the Litecoin tip", RequestFields());
     return Method(Action::REQUEST, "getlip007request", "Read committed and projected withdrawal status.",
-                  {SCOPE, TIPS, {"request", RPCArg::Type::STR_HEX, REQUIRED, "Request ID"}},
-                  "request, phase, projected and any known terms, cancellation, reservation and covering bundles");
+                  {SCOPE, TIPS, {"request", RPCArg::Type::STR_HEX, REQUIRED, "Request ID"}}, fields);
 }
 
 RPCHelpMan listlip007requests()
 {
     return Method(Action::LIST, "listlip007requests", "List withdrawal candidates and next-block admission capacity.",
                   {SCOPE, TIPS, {"after", RPCArg::Type::STR_HEX, RPCArg::Default{UniValue{}}, "Exclusive request ID or null to start"},
-                   {"limit", RPCArg::Type::NUM, REQUIRED, "Page size from 1 through 64"}},
-                  "admission and items in ascending request ID order");
+                   {"limit", RPCArg::Type::NUM, REQUIRED, "Page size from 1 through 64"}}, {
+                      {Type::STR, "admission", "open, blocked or conditional"},
+                      {Type::ARR, "items", "Candidates in ascending request ID order", {
+                          {Type::OBJ, "", "Committed request", RequestFields()},
+                      }},
+                  });
 }
 
 RPCHelpMan submitlip007transaction()
 {
     return Method(Action::TRANSACTION, "submitlip007transaction", "Submit a signed transaction at the next account sequence.",
-                  {SCOPE, TIPS, HEX}, "status, txid when decoded and request if applicable");
+                  {SCOPE, TIPS, HEX}, {
+                      {Type::STR, "status", "queued, duplicate, conflict, invalid or stale"},
+                      {Type::STR_HEX, "txid", true, "Transaction ID when decoded"},
+                      {Type::STR_HEX, "request", true, "Withdrawal request ID when applicable"},
+                  });
 }
 
 RPCHelpMan getlip007job()
 {
     return Method(Action::JOB, "getlip007job", "Create a native Scrypt or auxiliary work template for these tips.",
                   {SCOPE, TIPS, {"mode", RPCArg::Type::NUM, REQUIRED, "0 for native or 1 for auxiliary"},
-                   {"miner", RPCArg::Type::STR_HEX, REQUIRED, "32-byte reward program"}},
-                  "jobid, mode, height, algorithm, reference, parent, target, header, body, miner, fees and auxiliary child and commitment");
+                   {"miner", RPCArg::Type::STR_HEX, REQUIRED, "32-byte reward program"}}, {
+                      {Type::STR_HEX, "jobid", "Opaque job handle"},
+                      {Type::NUM, "mode", "0 for native or 1 for auxiliary"},
+                      {Type::NUM, "height", "Candidate sidechain height"},
+                      {Type::NUM, "algorithm", "Registered algorithm ID"},
+                      ReferenceField(/*nullable=*/false),
+                      {Type::STR_HEX, "parent", "Parent sidechain block ID"},
+                      {Type::STR_HEX, "target", "Little-endian proof target"},
+                      {Type::STR_HEX, "header", "Serialized candidate header"},
+                      {Type::STR_HEX, "body", "Serialized candidate body"},
+                      {Type::STR_HEX, "miner", "Reward program"},
+                      {Type::NUM, "fees", "Total transaction fees"},
+                      {Type::STR_HEX, "child", true, "Auxiliary child ID"},
+                      {Type::STR_HEX, "commitment", true, "Auxiliary coinbase commitment"},
+                  });
 }
 
 RPCHelpMan submitlip007work()
@@ -389,13 +485,13 @@ RPCHelpMan submitlip007work()
     return Method(Action::WORK, "submitlip007work", "Submit a nonce or auxiliary proof for a retained job.",
                   {SCOPE, {"jobid", RPCArg::Type::STR_HEX, REQUIRED, "Opaque job handle"},
                    {"solution", RPCArg::Type::STR_HEX, REQUIRED, "Eight little-endian nonce bytes or one complete auxiliary proof"}},
-                  "status, child if known and reason on failure");
+                  SUBMISSION_FIELDS);
 }
 
 RPCHelpMan submitlip007block()
 {
     return Method(Action::BLOCK, "submitlip007block", "Validate a complete block against its own parent and reference.",
-                  {SCOPE, HEX}, "status, child if known and reason on failure");
+                  {SCOPE, HEX}, SUBMISSION_FIELDS);
 }
 } // namespace
 

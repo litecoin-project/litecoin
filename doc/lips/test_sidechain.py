@@ -86,9 +86,12 @@ class Instance:
                 "reserved": committed.reserved, "cancelled": cancelled}
 
     def refresh(self, committed, litecoin_hash, *, pending=(), candidate=None, eligible=True, syncing=False,
-                litecoin_height=None, reference_hash=None, lifecycle="active"):
+                litecoin_height=None, reference_hash=None, lifecycle="active", skipped_tip=False):
         """Select a new tip pair and recheck surviving entries before serving it."""
-        # Candidate includes next-block peg and maturity events, without queued transactions.
+        # A disconnect and reconnect can restore the same hash between reads.
+        litecoin_changed = skipped_tip or (self.tips is not None and self.tips[0] != litecoin_hash)
+        # Committed accounts suffice only when already at the Litecoin tip.
+        # The projection includes peg events. Admission matures any remaining rewards.
         candidate = committed if candidate is None else candidate
         self.syncing = syncing
         self.litecoin_height = litecoin_height
@@ -97,15 +100,18 @@ class Instance:
         self.lifecycle = lifecycle
         self.ready = (self.active and eligible and not syncing and committed is not None
                       and self.identity.registration == committed.registration == candidate.registration
-                      and committed.tip == candidate.tip and committed.sequence == candidate.sequence)
+                      and committed.tip == candidate.tip and committed.sequence == candidate.sequence
+                      and candidate.reference == self.litecoin_height)
         self.tips = litecoin_hash, committed.tip if self.ready else None
         if not self.ready:
+            self.committed = self.candidate = None
+            self.queued.clear()
             return
         self.reference_hash = litecoin_hash if committed.reference == self.litecoin_height else reference_hash
         self.committed, self.candidate, self.pending = committed, candidate, pending
         for owner, (_, _, tx) in list(self.queued.items()):
             try:
-                self.check(tx)
+                self.check(tx, litecoin_changed=litecoin_changed)
             except (ValueError, StructError):
                 del self.queued[owner]
 
@@ -115,16 +121,19 @@ class Instance:
             return -8
         selected = self.committed if self.ready else None
         reference = None
+        lag = None
         if selected is not None:
             if self.reference_hash is None:
                 raise ValueError("missing reference hash in test snapshot")
             reference = {"height": selected.reference, "hash": self.reference_hash}
+            if self.litecoin_height is not None and self.litecoin_height >= selected.reference:
+                lag = self.litecoin_height - selected.reference
         return {
             "scope": scope, "state": self.lifecycle, "eligible": self.ready, "syncing": self.syncing,
             "tips": {"litecoin": self.tips[0] if self.tips else None,
                      "sidechain": selected.tip if selected else None},
             "heights": {"litecoin": self.litecoin_height, "sidechain": selected.height if selected else None},
-            "reference": reference,
+            "reference": reference, "litecoinlag": lag,
         }
 
     def status(self, scope, tips):
@@ -141,10 +150,12 @@ class Instance:
         error = self.status(scope, tips)
         if error is not None:
             return error
+        if not valid_page_size(limit):
+            return -8
+        if after is not None and (not isinstance(after, bytes) or len(after) != 32):
+            return -22
         if contest.height != self.litecoin_height:
             raise ValueError("contest from another height")
-        if self.candidate.reference != self.litecoin_height:
-            return -28  # No complete projection for this pair yet.
         return offers(self.committed, contest, lifecycle=self.lifecycle, projected=self.candidate,
                       after=after, limit=limit)
 
@@ -168,11 +179,13 @@ class Instance:
             "queued": None if entry is None else {"sequence": entry[0], "txid": entry[1]},
         }
 
-    def check(self, tx):
+    def check(self, tx, *, litecoin_changed=False):
         owner, sequence, _, payload = decode_envelope(tx, self.identity.registration)
-        deepcopy(self.candidate).execute(tx)
+        self.candidate.with_matured_rewards(self.committed.height + 1).execute(tx)
         request = None
         if payload.startswith(wire.message(7, self.identity.registration)):
+            if litecoin_changed:
+                raise ValueError("height-bound request needs resubmission")
             request = wire.hash256(b"LIP5/request" + self.identity.registration + payload[38:])
         elif payload.startswith(wire.message(8, self.identity.registration)):
             request = payload[38:]
@@ -219,9 +232,14 @@ def admission(contest, lifecycle):
     return "open" if True in outcomes else "blocked"
 
 
+def valid_page_size(limit):
+    # JSON booleans are distinct from integers even though bool subclasses int.
+    return isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= 64
+
+
 def offers(state, contest, *, lifecycle="active", projected=None, after=None, limit=64):
     """One page on an eligible branch. Represent each item by its request ID."""
-    if not 1 <= limit <= 64:
+    if not valid_page_size(limit):
         raise ValueError("invalid page size")
     gate = admission(contest, lifecycle)
     items = []
@@ -316,6 +334,7 @@ class SidechainInterfaces(unittest.TestCase):
         self.assertFalse(starting["eligible"])
         self.assertIsNone(starting["state"])
         self.assertIsNone(starting["reference"])
+        self.assertIsNone(starting["litecoinlag"])
         self.assertIsNone(starting["heights"]["sidechain"])
         self.assertIsNone(starting["tips"]["litecoin"])
         self.assertIsNone(starting["heights"]["litecoin"])
@@ -326,17 +345,25 @@ class SidechainInterfaces(unittest.TestCase):
         self.assertEqual(waiting["tips"], {"litecoin": self.litecoin, "sidechain": None})
         self.assertEqual(waiting["heights"], {"litecoin": 8_089, "sidechain": None})
         self.assertIsNone(waiting["reference"])
+        self.assertIsNone(waiting["litecoinlag"])
         self.assertFalse(waiting["eligible"])
 
         genesis = Accounts(self.identity.registration, self.identity.genesis, 8_065, self.owner, 0)
         activation = wire.hash256(b"deciding block")
         node.refresh(genesis, self.litecoin, litecoin_height=8_089, reference_hash=activation)
+        self.assertFalse(node.getlip007info(scope)["eligible"])
+        self.assertEqual(node.getlip007account(scope, (self.litecoin, genesis.tip), self.owner), -28)
+
+        # The deposit matures in the projection, while genesis itself remains empty.
+        node.refresh(genesis, self.litecoin, candidate=self.funded, reference_hash=activation)
         selected = node.getlip007info(scope)
         self.assertEqual(selected["tips"]["sidechain"], self.identity.genesis)
         self.assertEqual(selected["heights"]["sidechain"], 0)
         self.assertEqual(selected["reference"], {"height": 8_065, "hash": activation})
+        self.assertEqual(selected["litecoinlag"], 24)
         self.assertTrue(selected["eligible"])
         self.assertFalse(selected["syncing"])
+        self.assertEqual(node.getlip007account(scope, node.tips, self.owner)["spendable"], 0)
 
     def test_info_hides_displaced_tip_until_reconciled(self):
         node = Instance(self.identity)
@@ -345,6 +372,7 @@ class SidechainInterfaces(unittest.TestCase):
         node.refresh(first, self.litecoin)
         prior = node.tips
         self.assertEqual(node.getlip007info(scope)["heights"]["sidechain"], 1)
+        self.assertEqual(node.getlip007info(scope)["litecoinlag"], 0)
         # A live authorization for a different request has no matching reservation.
         missing = View(height=8_089, request_height=8_089, reserved=0)
         approved = missing.advance(60_690)
@@ -359,6 +387,7 @@ class SidechainInterfaces(unittest.TestCase):
             self.assertEqual(info["heights"], {"litecoin": 60_690, "sidechain": None})
             self.assertEqual(info["state"], "active")
             self.assertIsNone(info["reference"])
+            self.assertIsNone(info["litecoinlag"])
             self.assertEqual(node.getlip007account(scope, prior, self.owner), -28)
             self.assertEqual(node.listlip007requests(scope, prior, Contest(60_690)), -28)
             self.assertEqual(node.status(scope, node.tips), -28)
@@ -371,6 +400,7 @@ class SidechainInterfaces(unittest.TestCase):
         self.assertEqual(restored["reference"], {"height": 8_089, "hash": self.litecoin})
         self.assertEqual(restored["tips"], {"litecoin": replacement, "sidechain": first.tip})
         self.assertEqual(restored["heights"], {"litecoin": 8_090, "sidechain": 1})
+        self.assertEqual(restored["litecoinlag"], 1)
         self.assertTrue(restored["eligible"])
         self.assertFalse(restored["syncing"])
         self.assertEqual(node.listlip007requests(scope, prior, Contest(8_090)), "stale")
@@ -405,6 +435,89 @@ class SidechainInterfaces(unittest.TestCase):
         node.suspend()
         self.assertEqual(node.getlip007account(scope, tips, self.owner), -28)
 
+    def test_eligibility_loss_requires_explicit_resubmission(self):
+        node = Instance(self.identity)
+        scope, tips = self.identity.scope, (self.litecoin, self.funded.tip)
+        queued = node.submit(scope, tips, self.request, self.funded, self.litecoin)
+        self.assertEqual(queued[0], "queued")
+        self.assertEqual(node.lookup(self.q, None, None), "queued")
+
+        node.refresh(self.funded, wire.hash256(b"unmatched authorization"), eligible=False)
+        self.assertEqual(node.getlip007account(scope, tips, self.owner), -28)
+        node.refresh(self.funded, self.litecoin)
+        self.assertEqual(node.tips, tips)
+        self.assertIsNone(node.getlip007account(scope, tips, self.owner)["queued"])
+        self.assertEqual(node.lookup(self.q, None, None), "unknown")
+        self.assertEqual(node.submit(scope, tips, self.request, self.funded, self.litecoin), queued)
+
+    def test_missing_projection_withholds_selection_and_clears_queue(self):
+        node = Instance(self.identity)
+        scope = self.identity.scope
+        old = self.litecoin, self.funded.tip
+        replacement = wire.hash256(b"new Litecoin tip")
+        self.assertEqual(node.submit(scope, old, self.request, self.funded, self.litecoin)[0], "queued")
+        node.refresh(self.funded, replacement, litecoin_height=8_090, reference_hash=self.litecoin)
+        info = node.getlip007info(scope)
+        self.assertFalse(info["eligible"])
+        self.assertEqual(info["tips"], {"litecoin": replacement, "sidechain": None})
+        self.assertEqual(info["heights"], {"litecoin": 8_090, "sidechain": None})
+        self.assertIsNone(info["reference"])
+        self.assertIsNone(info["litecoinlag"])
+        self.assertEqual(node.lookup(self.q, None, None), "unknown")
+        tips = replacement, self.funded.tip
+        self.assertEqual(node.getlip007account(scope, old, self.owner), -28)
+        self.assertEqual(node.getlip007account(scope, tips, self.owner), -28)
+        self.assertEqual(node.listlip007requests(scope, tips, Contest(8_090)), -28)
+        self.assertEqual(node.submit(scope, tips, self.request, self.funded, replacement), -28)
+        transfer = self.transfer(1, 0, self.miner, 1)
+        self.assertEqual(node.submit(scope, tips, transfer, self.funded, replacement), -28)
+
+    def test_complete_projection_publishes_lag_and_committed_balances(self):
+        node = Instance(self.identity)
+        scope = self.identity.scope
+        replacement = wire.hash256(b"new Litecoin tip")
+        tips = replacement, self.funded.tip
+        candidate = deepcopy(self.funded)
+        candidate.reference = 8_090
+        node.refresh(self.funded, replacement, candidate=candidate, reference_hash=self.litecoin)
+        info = node.getlip007info(scope)
+        self.assertTrue(info["eligible"])
+        self.assertEqual(info["litecoinlag"], 1)
+        self.assertEqual(node.getlip007account(scope, tips, self.owner)["spendable"], 100 * wire.COIN)
+        self.assertEqual(node.listlip007requests(scope, tips, Contest(8_090)), {"admission": "open", "items": []})
+        self.assertEqual(node.submit(scope, tips, self.request, self.funded, replacement), "invalid")
+        transfer = self.transfer(1, 0, self.miner, 1)
+        self.assertEqual(node.submit(scope, tips, transfer, self.funded, replacement)[0], "queued")
+
+        # Losing and rebuilding the projection at the same tip must not revive the transfer.
+        node.refresh(self.funded, replacement, litecoin_height=8_090, reference_hash=self.litecoin)
+        self.assertFalse(node.queued)
+        self.assertEqual(node.getlip007account(scope, tips, self.owner), -28)
+        node.refresh(self.funded, replacement, candidate=candidate, reference_hash=self.litecoin)
+        self.assertEqual(node.getlip007info(scope)["litecoinlag"], 1)
+        self.assertIsNone(node.getlip007account(scope, tips, self.owner)["queued"])
+
+    def test_skipped_litecoin_tip_evicts_only_height_bound_requests(self):
+        scope = self.identity.scope
+        first = self.funded.connect(self.blocks["native"], [self.request])
+        transfer = self.transfer(1, 0, self.miner, 1)
+        for action, state, tx in (("request", self.funded, self.request),
+                                  ("transfer", self.funded, transfer),
+                                  ("cancellation", first, self.cancel)):
+            with self.subTest(action=action):
+                node = Instance(self.identity)
+                args = scope, (self.litecoin, state.tip), tx, state, self.litecoin
+                self.assertEqual(node.submit(*args)[0], "queued")
+                node.refresh(state, self.litecoin)
+                self.assertEqual(node.submit(*args), "duplicate")
+                # A one-block advance and rollback can restore the same tips.
+                node.refresh(state, self.litecoin, skipped_tip=True)
+                if action == "request":
+                    self.assertEqual(node.lookup(self.q, None, None), "unknown")
+                    self.assertEqual(node.submit(*args)[0], "queued")
+                else:
+                    self.assertEqual(node.submit(*args), "duplicate")
+
     def test_fee_variants_and_litecoin_tip_refresh(self):
         node = Instance(self.identity)
         scope, tips = self.identity.scope, (self.litecoin, self.funded.tip)
@@ -422,7 +535,9 @@ class SidechainInterfaces(unittest.TestCase):
         node.refresh(self.funded, replacement)
         self.assertEqual(node.getlip007account(scope, tips, self.owner), "stale")
         account = node.getlip007account(scope, node.tips, self.owner)
-        self.assertEqual(account["queued"], {"sequence": 0, "txid": queued[1]})
+        # A same-height replacement went through an earlier Litecoin height.
+        self.assertIsNone(account["queued"])
+        self.assertEqual(node.submit(scope, node.tips, self.request, self.funded, replacement), queued)
         self.assertEqual((account["nextsequence"], account["lastnonce"]), (0, None))
         self.assertEqual((account["spendable"], account["reserved"]), (100 * wire.COIN, 0))
         # Advancing the intended reference invalidates the height-bound signature.
@@ -476,6 +591,31 @@ class SidechainInterfaces(unittest.TestCase):
             if state is first:
                 self.assertEqual(node.submit(scope, node.tips, self.cancel, first, reference)[0], "queued")
 
+    def test_queue_matures_rewards_at_the_next_block_height(self):
+        node = Instance(self.identity)
+        scope = self.identity.scope
+        early = self.funded.connect(self.blocks["native"], [self.request])
+        while early.height < 99:
+            early = self.child(early)
+        spend = self.transfer(2, 0, self.owner, 1_000)
+        self.assertEqual(node.submit(scope, (self.litecoin, early.tip), spend, early, self.litecoin), "invalid")
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            self.child(early, [spend])
+
+        # Reward from block 1 can fund block 101 even if Litecoin has not advanced.
+        parent = self.child(early)
+        args = scope, (self.litecoin, parent.tip), spend, parent, self.litecoin
+        self.assertEqual(node.submit(*args), ("queued", wire.hash256(b"LIP7/regtest/tx" + spend), None))
+        node.refresh(parent, self.litecoin)
+        self.assertEqual(node.submit(*args), "duplicate")
+        account = node.getlip007account(scope, node.tips, self.miner)
+        self.assertEqual((account["spendable"], account["immature"], account["nextsequence"]), (0, 1_000, 0))
+        confirmed = self.child(parent, [spend])
+        self.assertEqual(confirmed.sequence[self.miner], 1)
+        self.assertEqual(confirmed.available[self.miner], 0)
+        node.refresh(early, self.litecoin)
+        self.assertFalse(node.queued)
+
     def test_account_maturity_reads_only_committed_balances(self):
         node = Instance(self.identity)
         scope = self.identity.scope
@@ -493,6 +633,9 @@ class SidechainInterfaces(unittest.TestCase):
         candidate.reference += 23  # The 200 arrived at the committed reference.
         pending = [(self.miner, 200), (self.owner, 70)]
         node.refresh(parent, b"\x44" * 32, pending=pending, candidate=candidate, reference_hash=self.litecoin)
+        # This explicit projection already includes the reward. Credit it only once.
+        excess = self.transfer(2, 0, self.owner, 1_201)
+        self.assertEqual(node.submit(scope, node.tips, excess, parent, node.tips[0]), "invalid")
         spend = self.transfer(2, 0, self.owner, 1_200)
         self.assertEqual(node.submit(scope, node.tips, spend, parent, node.tips[0])[0], "queued")
         row = node.getlip007account(scope, node.tips, self.miner)
@@ -641,11 +784,41 @@ class SidechainInterfaces(unittest.TestCase):
         for q in ids:
             state.reserved[q] = Reservation(b"\x11" * 32, 1_000, 16_153)
         contest = Contest(8_089)
-        first = offers(state, contest)["items"]
-        second = offers(state, contest, after=first[-1])["items"]
+        node = Instance(self.identity)
+        node.refresh(state, self.litecoin)
+        args = self.identity.scope, node.tips, contest
+        first = node.listlip007requests(*args)["items"]
+        second = node.listlip007requests(*args, after=first[-1])["items"]
         self.assertEqual((len(first), len(second)), (64, 2))
         self.assertEqual(first + second, sorted(ids))
         self.assertEqual(offers(state, Contest(8_088))["items"], [])
+
+    def test_offer_rpc_checks_integer_limits(self):
+        node = Instance(self.identity)
+        node.refresh(self.funded.connect(self.blocks["native"], [self.request]), self.litecoin)
+        args = self.identity.scope, node.tips, Contest(8_089)
+        for limit in (1, 64):
+            self.assertEqual(node.listlip007requests(*args, limit=limit)["items"], [self.q])
+        for limit in (0, 65, 2**31, 0.5, 1.5, True, "1", None):
+            with self.subTest(limit=limit):
+                self.assertEqual(node.listlip007requests(*args, limit=limit), -8)
+
+    def test_offer_rpc_checks_decoded_cursor(self):
+        node = Instance(self.identity)
+        first = self.funded.connect(self.blocks["native"], [self.request])
+        node.refresh(first, self.litecoin)
+        args = self.identity.scope, node.tips, Contest(8_089)
+        for cursor in (None, bytes(32)):
+            self.assertEqual(node.listlip007requests(*args, after=cursor)["items"], [self.q])
+        self.assertEqual(node.listlip007requests(*args, after=self.q)["items"], [])
+        for cursor in (b"", bytes(31), bytes(33), 12, self.q.hex()):
+            with self.subTest(cursor=cursor):
+                self.assertEqual(node.listlip007requests(*args, after=cursor), -22)
+        # Tip and page-size checks take precedence, even with an invalid cursor.
+        self.assertEqual(node.listlip007requests(*args, after=b"", limit=0), -8)
+        node.refresh(self.funded, self.litecoin)
+        self.assertEqual(node.listlip007requests(*args, after=b""), "stale")
+        self.assertEqual(node.listlip007requests(self.identity.scope, node.tips, Contest(8_089), after=b""), -22)
 
     def test_offer_rpc_replays_coverage_closure_and_fork(self):
         node = Instance(self.identity)

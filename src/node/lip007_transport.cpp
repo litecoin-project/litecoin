@@ -149,42 +149,79 @@ struct Session {
 // A replacement can join while the child is still awaiting validation.
 struct Retry {
     enum class Source { ANY, ADVERTISER, DISCONNECTED };
-    std::optional<uint256> child;
+    Peer::Download download;
     std::set<uint64_t> failed_sources;
+    uint64_t yielded{0};
     Source source{Source::ANY};
+    bool was_deferred{false};
 };
 
-void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessions, const Chain& chain)
+void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessions, const Chain& chain,
+                    uint64_t now, std::set<uint256> withdrawn)
 {
+    const bool offline = std::none_of(sessions.begin(), sessions.end(), [](const Session& s) { return !s.close; });
     for (auto& session : sessions) {
         if (session.close) {
             // Serials are never reused. Bound the set to live sessions.
             for (auto& [target, retry] : retries) retry.failed_sources.erase(session.serial);
         }
-        if (const auto id = session.peer.TakeMissingTransaction(session.close)) {
+        while (const auto id = session.peer.TakeMissingTransaction(session.close)) {
             for (auto& source : sessions) {
                 if (!source.close && source.serial != session.serial && source.peer.RetryTransaction(*id)) break;
             }
         }
-        const auto failed = session.peer.TakeUnavailable(session.close);
+        auto failed = session.peer.TakeUnavailable(session.close);
         if (!failed || chain.Lookup(failed->target)) continue;
         if (!retries.count(failed->target) && retries.size() >= MAX_INBOUND + MAX_OUTBOUND) continue;
         auto& retry = retries[failed->target];
-        // A peer can select the branch again after a TIP change.
-        if (!session.close && !failed->withdrawn) retry.failed_sources.insert(session.serial);
-        retry.child = failed->child;
+        // Local eviction and failed replay both remove a deferred proof.
+        // Prefer another provider for one pass, then allow the original
+        // source again if the alternate is busy, disconnects or reports MISSING.
+        if (failed->dropped) {
+            retry.yielded = session.serial;
+            retry.failed_sources.erase(session.serial);
+        } else if (!session.close && !failed->withdrawn && !failed->paused_page) {
+            retry.failed_sources.insert(session.serial);
+        }
+        retry.was_deferred = failed->dropped || failed->withdrawn || failed->paused_page || session.peer.DeferredTarget() == failed->target;
         retry.source = failed->withdrawn ? Retry::Source::ADVERTISER : Retry::Source::ANY;
+        retry.download = std::move(*failed);
     }
+    // A paused page can move directly to a borrowed stream via OfferMissing.
+    // Its original advertiser can still withdraw it. Count even a closing
+    // advertiser here because a disconnect must retain the continuation.
+    if (!withdrawn.empty()) {
+        for (const auto& session : sessions) {
+            if (const auto& tip = session.peer.RemoteTip()) withdrawn.erase(*tip);
+        }
+        for (const auto& target : withdrawn) retries.erase(target);
+        for (auto& session : sessions) {
+            if (const auto& target = session.peer.Target(); target && withdrawn.count(*target)) {
+                session.peer.ReleaseBorrowedTarget();
+            }
+        }
+    }
+    // Process fresh offers after misses, including a MISSING and a new TIP
+    // in one read. A cached RemoteTip alone must never undo a later miss.
+    for (auto& session : sessions) {
+        const auto tip = session.peer.TakeHandoffTip();
+        if (!tip || session.close) continue;
+        const auto it = retries.find(*tip);
+        if (it != retries.end()) it->second.failed_sources.erase(session.serial);
+    }
+    auto parents = chain.MissingParents();
     for (auto it = retries.begin(); it != retries.end();) {
         const auto& target = it->first;
         auto& retry = it->second;
+        const auto yielded = std::exchange(retry.yielded, 0);
         bool pending{false};
         if (!chain.Lookup(target)) {
             pending = std::any_of(sessions.begin(), sessions.end(), [&](const Session& session) {
                 return !session.close && session.peer.Target() == target;
             });
             if (!pending) {
-                const bool deferred = retry.child && !chain.Lookup(*retry.child) && chain.HasDeferred(*retry.child);
+                const auto& child = retry.download.child;
+                const bool deferred = child && !chain.Lookup(*child) && chain.HasDeferred(*child);
                 // After a TIP switch, prefer a peer still advertising this
                 // branch. Keep the child pending across a disconnect. Another
                 // peer can serve history if validation finishes first.
@@ -195,17 +232,48 @@ void RetryDownloads(std::map<uint256, Retry>& retries, std::list<Session>& sessi
                         if (!session.close) break;
                     }
                 }
-                pending = deferred && retry.source != Retry::Source::ADVERTISER;
+                // Only a deferred proof survives the loss of all connections.
+                // Ordinary in-flight GETBLOCKs restart from headers. Keep the
+                // deferred child's locator even if validation finishes offline.
+                pending = (deferred || (offline && retry.was_deferred)) && retry.source != Retry::Source::ADVERTISER;
                 for (auto& session : sessions) {
-                    if (session.close || retry.failed_sources.count(session.serial)) continue;
+                    if (session.close || session.serial == yielded || retry.failed_sources.count(session.serial)) continue;
                     if (retry.source == Retry::Source::ADVERTISER && session.peer.RemoteTip() != target) continue;
-                    pending = true;
-                    if (deferred || session.peer.Resume({target, retry.child})) break;
+                    if (deferred || session.peer.Resume(retry.download, now)) {
+                        pending = true;
+                        break;
+                    }
+                    // A busy alternate may be waiting indefinitely on a
+                    // displaced reference. Return an unclaimed parent to the
+                    // scheduler below so each peer can retry after its timeout.
+                    pending = !parents.count(target);
                 }
             }
+            if (yielded) pending = true;
         }
         if (pending) ++it;
         else it = retries.erase(it);
+    }
+
+    // A header page can have a missing parent before its child arrives.
+    // Try another stream immediately, retaining the page if all are busy.
+    for (auto& source : sessions) {
+        if (source.close || !source.peer.Target()) continue;
+        for (auto& alternate : sessions) {
+            if (!alternate.close && source.peer.OfferMissing(alternate.peer, parents, now)) break;
+        }
+    }
+
+    // Direct block submissions can extend a fork that no peer advertises.
+    // Ask for its missing ancestry via the normal paginated header download,
+    // without stealing a target already owned by a stream or a handoff.
+    if (parents.empty()) return;
+    for (const auto& entry : retries) parents.erase(entry.first);
+    for (const auto& session : sessions) {
+        if (!session.close && session.peer.Target()) parents.erase(*session.peer.Target());
+    }
+    for (auto& session : sessions) {
+        if (!session.close) session.peer.RequestParent(parents, now);
     }
 }
 
@@ -280,6 +348,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                     return !session.close && session.peer.Ready();
                 }) > 1;
                 bool announced{false};
+                std::set<uint256> withdrawn;
                 for (auto& session : sessions) {
                     // A downstream connection cannot use our unverified local
                     // head to complete its sync. Permit only the one outbound
@@ -290,6 +359,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                     const auto previous = session.peer.RemoteTip();
                     if (!session.close) session.close = !session.Advance(*chain, service.Miner(), snapshot, now, handoffs);
                     if (const auto target = session.peer.DeferredTarget()) handoffs.insert(*target);
+                    if (previous && previous != session.peer.RemoteTip()) withdrawn.insert(*previous);
                     // An inbound announcement cannot replace a configured
                     // outbound peer's first TIP or its disconnected target.
                     if (!session.close && (session.outbound || endpoints.connect.empty()) &&
@@ -298,7 +368,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                 // A peer may deliver a valid block followed by a malformed
                 // frame. Persist every accepted block before sending a reply.
                 if (accepted != chain->Accepted().size()) service.Commit(snapshot);
-                RetryDownloads(retries, sessions, *chain);
+                RetryDownloads(retries, sessions, *chain, now, std::move(withdrawn));
                 if (!caught_up && (waiting_for_tip || initial_target || announced)) {
                     // An advertised target is complete only when a full block
                     // validated. An idle connection, a page boundary, or a

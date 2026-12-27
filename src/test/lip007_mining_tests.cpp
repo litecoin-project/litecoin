@@ -61,6 +61,36 @@ BOOST_AUTO_TEST_CASE(queue_ownership_conflicts_and_revalidation)
     BOOST_CHECK(mining.SubmitTransaction(chain, tip, request).status == QueueStatus::CONFLICT);
 }
 
+BOOST_AUTO_TEST_CASE(skipped_litecoin_tip_drops_only_height_bound_requests)
+{
+    // Fund a second owner, then queue a transfer alongside a withdrawal.
+    const auto payment = Sign(registration, 1, 0, 0, Send(miner, 10));
+    const auto block = Mine(*chain.Selected(), tip, 60, {payment});
+    BOOST_REQUIRE(chain.Submit(EncodeBlock(block), tip, 60) == SubmitStatus::ACCEPTED);
+    auto terms = bundle->entries.front().terms;
+    terms.nonce = 1;
+    const auto withdraw = Sign(registration, 1, 1, 0, lip005::EncodeMessage(lip005::Request{registration, terms}));
+    const auto transfer = Sign(registration, 2, 0, 0, Send(owner, 10));
+    const auto queued = mining.SubmitTransaction(chain, tip, withdraw);
+    const auto other = mining.SubmitTransaction(chain, tip, transfer);
+    BOOST_REQUIRE(queued.status == QueueStatus::QUEUED && queued.txid && queued.request);
+    BOOST_REQUIRE(other.status == QueueStatus::QUEUED && other.txid);
+    const auto revision = mining.Revision();
+    mining.DropHeightBoundRequests();
+    BOOST_CHECK(mining.Revision() != revision);
+    BOOST_CHECK(!mining.Queued(owner) && !mining.FindTx(*queued.txid) && !mining.QueuedRequest(*queued.request));
+    BOOST_CHECK(mining.LookupRequest(*chain.Projected(), *queued.request).phase == RequestPhase::UNKNOWN);
+    BOOST_CHECK(mining.FindTx(*other.txid) && mining.FindTx(*other.txid) == mining.Queued(miner));
+    BOOST_CHECK_EQUAL(mining.Inventory().size(), 1U);
+    const auto clean = mining.Revision();
+    mining.DropHeightBoundRequests();
+    BOOST_CHECK_EQUAL(mining.Revision(), clean);
+    const auto job = mining.Issue(chain, tip, 0, miner, 120);
+    BOOST_REQUIRE(job);
+    BOOST_CHECK_EQUAL(ReadLE32(job->body.data()), 1U);
+    BOOST_CHECK(mining.SubmitTransaction(chain, tip, withdraw).status == QueueStatus::QUEUED);
+}
+
 BOOST_AUTO_TEST_CASE(queue_excludes_unconfirmed_transfers)
 {
     const auto payment = Sign(registration, 1, 0, 0, Send(miner, 10));

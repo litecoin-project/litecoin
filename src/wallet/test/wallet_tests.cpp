@@ -113,7 +113,7 @@ static void CheckHoldWriteFailure(interfaces::Chain& chain, const ArgsManager& a
 BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
 {
     CWallet wallet(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
-    LOCK(wallet.cs_wallet);
+    WAIT_LOCK(wallet.cs_wallet, wallet_lock);
     wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
     wallet.SetBroadcastTransactions(false);
     AddKey(wallet, coinbaseKey);
@@ -230,6 +230,23 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
     offline_child.vin.front().prevout.hash = pending->GetHash();
     auto* pending_child = wallet.AddToWallet(MakeTransactionRef(offline_child), std::nullopt, TxStateInactive{});
     BOOST_REQUIRE(pending_child);
+
+    // Even an otherwise admissible transaction must wait while a block
+    // notification is outstanding. Do not convert the delay into a hold.
+    const auto current_tip = wallet.GetLastBlockHash();
+    const auto prior_tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain()[99]->GetBlockHash());
+    wallet.SetLastBlockProcessed(99, prior_tip);
+    wallet.SetBroadcastTransactions(true);
+    {
+        REVERSE_LOCK(wallet_lock);
+        wallet.ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
+    }
+    BOOST_CHECK(!m_node.chain->isInMempool(pending->GetHash()));
+    BOOST_CHECK(!pending->m_lip005_hold && !pending_child->m_lip005_hold);
+    BOOST_CHECK(pending->m_lip005_checked == current_tip);
+    wallet.SetBroadcastTransactions(false);
+    wallet.SetLastBlockProcessed(100, current_tip);
+
     {
         LOCK(cs_main);
         pending->m_lip005_checked = m_node.chainman->ActiveChain()[98]->GetBlockHash();
@@ -241,7 +258,8 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
         reg.outpoint.SetNull();
         install();
     }
-    BOOST_CHECK(m_node.chain->isLIP005DepositCurrent(id, {}));
+    BOOST_CHECK(m_node.chain->checkLIP005DepositHistory(id, {}, wallet.GetLastBlockHash()) ==
+                interfaces::Chain::LIP005DepositStatus::CURRENT);
     // Re-observing a valid transaction must not hide intervening history.
     BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(offline), std::nullopt, TxStateInactive{}));
     wallet.postInitProcess();
@@ -322,6 +340,13 @@ BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
         const auto* received = receiver.GetWalletTx(first->GetHash());
         BOOST_REQUIRE(received && !CachedTxIsFromMe(receiver, *received, ISMINE_ALL));
         BOOST_CHECK_EQUAL(CachedTxGetCredit(receiver, *received, ISMINE_ALL), 2 * COIN);
+        // A lagging wallet must wait for its own confirmation callbacks.
+        const auto previous_tip = received->m_lip005_checked;
+        receiver.SetLastBlockProcessed(99, prior_tip);
+        receiver.postInitProcess();
+        BOOST_CHECK(!received->m_lip005_hold && received->m_lip005_checked == previous_tip);
+        BOOST_CHECK(!receiver.GetWalletTx(descendant->GetHash())->m_lip005_hold);
+        receiver.SetLastBlockProcessed(100, wallet.GetLastBlockHash());
         receiver.postInitProcess();
         BOOST_CHECK(received->m_lip005_hold);
         BOOST_CHECK(receiver.GetWalletTx(descendant->GetHash())->m_lip005_hold);
@@ -445,7 +470,7 @@ BOOST_FIXTURE_TEST_CASE(lip007_wallet_profile, LIP005WalletSetup)
     reg.proposal.aux = true;
     install(/*deployment=*/2);
     BOOST_CHECK(check(false) == Profile::UNAVAILABLE);
-    BOOST_CHECK(!m_node.chain->isLIP005DepositCurrent(id, {}));
+    BOOST_CHECK(m_node.chain->checkLIP005DepositHistory(id, {}, block) == interfaces::Chain::LIP005DepositStatus::HOLD);
     install();
     BOOST_CHECK(check(true) == Profile::VALID);
 }
