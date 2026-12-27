@@ -52,9 +52,10 @@ struct PSBTAnalysis {
  * Provides helpful miscellaneous information about where a PSBT is in the signing workflow.
  *
  * @param[in] psbtx the PSBT to analyze
+ * @param[in] chain optional current chain view for LIP005 deposits
  * @return A PSBTAnalysis with information about the provided PSBT.
  */
-PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx);
+PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, interfaces::Chain* chain = nullptr);
 } // namespace node
 
 #endif // BITCOIN_NODE_PSBT_H

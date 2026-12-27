@@ -194,6 +194,13 @@ public:
     virtual LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
                                              bool deposit) = 0;
 
+    enum class LIP007Signing { VALID, STALE, UNAVAILABLE, UNSUPPORTED, INVALID };
+    //! Check both tips and return the v3 request reference height. If a signed
+    //! transaction is supplied, also simulate admission without queuing it.
+    virtual LIP007Signing checkLIP007Transaction(const uint256& network, const uint256& id, const uint256& tip,
+                                                const uint256& sidechain, uint32_t& reference,
+                                                const std::vector<unsigned char>& tx = {}) = 0;
+
     //! Recover the first spent output of a confirmed deposit, when available.
     virtual std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) = 0;
 

@@ -4,6 +4,7 @@
 
 #include <chain.h>
 #include <clientversion.h>
+#include <consensus/lip005.h>
 #include <core_io.h>
 #include <fs.h>
 #include <interfaces/chain.h>
@@ -200,6 +201,15 @@ RPCHelpMan importprivkey()
     };
 }
 
+// Exact treasuries cannot become watch-only wallet outputs. Check the
+// expanded script before producing spendability warnings or writing keys.
+static void CheckLegacyImportScript(const CScript& script)
+{
+    if (lip005::DecodeTreasury(script)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Cannot import a LIP005 treasury as a wallet output");
+    }
+}
+
 RPCHelpMan importaddress()
 {
     return RPCHelpMan{"importaddress",
@@ -280,13 +290,17 @@ RPCHelpMan importaddress()
         } else if (IsHex(request.params[0].get_str())) {
             std::vector<unsigned char> data(ParseHex(request.params[0].get_str()));
             CScript redeem_script(data.begin(), data.end());
-
-            pwallet->ImportScripts({redeem_script}, 0 /* timestamp */);
-            
-            std::set<GenericAddress> scripts = {redeem_script};
+            std::set<GenericAddress> scripts;
             if (fP2SH) {
+                // The redeem script is needed for the wrapper, but an exact
+                // treasury must never be registered as a bare watch-only output.
                 scripts.insert(GetScriptForDestination(ScriptHash(redeem_script)));
+                if (!lip005::DecodeTreasury(redeem_script)) scripts.insert(redeem_script);
+            } else {
+                CheckLegacyImportScript(redeem_script);
+                scripts.insert(redeem_script);
             }
+            pwallet->ImportScripts({redeem_script}, 0 /* timestamp */);
 
             pwallet->ImportScriptPubKeys(strLabel, scripts, false /* have_solving_data */, true /* apply_label */, 1 /* timestamp */);
         } else {
@@ -966,6 +980,7 @@ static UniValue ProcessImportLegacy(ImportData& import_data, std::map<CKeyID, CP
         }
         std::vector<unsigned char> vData(ParseHex(output));
         script = CScript(vData.begin(), vData.end());
+        CheckLegacyImportScript(script);
         CTxDestination dest;
         if (!ExtractDestination(script, dest) && !internal) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Internal must be set to true for nonstandard scriptPubKey imports.");
@@ -1107,7 +1122,10 @@ static UniValue ProcessImportDescriptor(ImportData& import_data, std::map<CKeyID
         FlatSigningProvider out_keys;
         std::vector<GenericAddress> scripts_temp;
         parsed_desc->Expand(i, keys, scripts_temp, out_keys);
-        std::copy(scripts_temp.begin(), scripts_temp.end(), std::inserter(script_pub_keys, script_pub_keys.end()));
+        for (const auto& script : scripts_temp) {
+            if (!script.IsMWEB()) CheckLegacyImportScript(script.GetScript());
+            script_pub_keys.insert(script);
+        }
         for (const auto& key_pair : out_keys.pubkeys) {
             ordered_pubkeys.push_back(key_pair.first);
         }

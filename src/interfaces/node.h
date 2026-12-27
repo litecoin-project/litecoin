@@ -38,6 +38,7 @@ struct PartiallySignedTransaction;
 struct bilingual_str;
 namespace node {
 struct NodeContext;
+struct PSBTAnalysis;
 } // namespace node
 namespace wallet {
 class CCoinControl;
@@ -213,6 +214,9 @@ public:
 
     //! Check a deposit against the active treasury and fill its inputs for unsigned review.
     virtual bool prepareLIP005PSBT(PartiallySignedTransaction& psbt) = 0;
+
+    //! Analyze a PSBT using the same active chain view as online deposit finalization.
+    virtual node::PSBTAnalysis analyzePSBT(const PartiallySignedTransaction& psbt) = 0;
 
     //! Combine signatures and check any LIP005 deposit against the current chain.
     virtual util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) = 0;

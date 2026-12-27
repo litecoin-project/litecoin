@@ -18,6 +18,12 @@ namespace lip007 {
 class Service
 {
     class Store;
+    struct Activation {
+        uint32_t height;
+        uint256 hash;
+    };
+    // Litecoin can prove activation even when pruning prevents sidechain replay.
+    std::optional<Activation> m_activation;
     const fs::path m_base;
     std::unique_ptr<Store> m_store;
     std::map<uint32_t, PegBlock> m_history;
@@ -27,6 +33,7 @@ class Service
     bool m_replay{true};
     bool m_storage_failed{false};
     bool m_syncing{true};
+    bool m_unsupported_profile{false};
     bool m_wait_for_peer{false};
     bool m_initial_sync{false};
     std::optional<Chain> m_chain;
@@ -58,7 +65,12 @@ public:
         if (value && !m_initial_sync) m_mining = Mining{};
         m_initial_sync = value;
     }
-    bool Syncing() const { return m_syncing || m_initial_sync; }
+    bool HasKnownActivation(const LitecoinSnapshot& snapshot) const
+    {
+        return m_activation && snapshot.active && snapshot.active(m_activation->height, m_activation->hash);
+    }
+    bool UnsupportedProfile() const { return m_unsupported_profile; }
+    bool Syncing() const { return !m_unsupported_profile && (m_syncing || m_initial_sync); }
 };
 
 } // namespace lip007

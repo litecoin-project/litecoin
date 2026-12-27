@@ -4779,6 +4779,21 @@ ScriptPubKeyMan* CWallet::AddWalletDescriptor(WalletDescriptor& desc, const Flat
         return nullptr;
     }
 
+    // A raw treasury descriptor describes an output but cannot add any
+    // wallet scripts. Reject it before registering a manager or persisting
+    // its descriptor and cache in TopUp().
+    if (!desc.descriptor->IsRange() && !desc.descriptor->IsSolvable()) {
+        std::vector<GenericAddress> scripts;
+        FlatSigningProvider expanded;
+        if (!desc.descriptor->Expand(0, signing_provider, scripts, expanded)) return nullptr;
+        for (const auto& address : scripts) {
+            if (!address.IsMWEB() && lip005::DecodeTreasury(address.GetScript())) {
+                WalletLogPrintf("Cannot import a LIP005 treasury as a wallet descriptor\n");
+                return nullptr;
+            }
+        }
+    }
+
     desc.mweb_internal = desc.descriptor->GetOutputType() == OutputType::MWEB && internal;
     auto spk_man = GetDescriptorScriptPubKeyMan(desc);
     if (spk_man) {

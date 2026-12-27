@@ -183,7 +183,7 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
         return coins.GetLIP005Undo(index->GetBlockHash(), record) && record.height == index->nHeight &&
                record.parent == index->pprev->GetBlockHash() && record.checksum == record.Checksum(index->GetBlockHash());
     };
-    if (!m_store) {
+    if (!m_store || !HasKnownActivation(snapshot)) {
         // Resolve the registration from validated Litecoin state before even
         // creating the instance directory. A closed slot may have been reused:
         // recover the original profile from the undo of its removal.
@@ -201,10 +201,14 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
             !snapshot.active(reg->origin.height, reg->origin.block) ||
             !snapshot.active(reg->activation_height, reg->activation)) return false;
         const auto& proposal = reg->proposal;
-        if (registration != lip005::RegistrationId(network, proposal.slot, reg->origin.block, reg->origin.index) ||
-            proposal.algorithm != 1 || !proposal.aux || proposal.genesis != RegtestGenesisID() ||
-            proposal.rules != RegtestRulesDigest()) return false;
-        m_store = std::make_unique<Store>(m_base, network, registration);
+        if (registration != lip005::RegistrationId(network, proposal.slot, reg->origin.block, reg->origin.index)) return false;
+        m_activation = Activation{reg->activation_height, reg->activation};
+        if (proposal.algorithm != 1 || !proposal.aux || proposal.genesis != RegtestGenesisID() ||
+            proposal.rules != RegtestRulesDigest()) {
+            m_unsupported_profile = true;
+            return false;
+        }
+        if (!m_store) m_store = std::make_unique<Store>(m_base, network, registration);
     }
     auto journal = m_store->Journal(registration);
     if (!m_chain) {
@@ -270,6 +274,8 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
 LitecoinSnapshot Service::Refresh(ChainstateManager& manager, uint64_t now, bool initializing)
 {
     AssertLockHeld(cs_main);
+    // A reorg can return an incompatible registration to the proposal stage.
+    m_unsupported_profile = false;
     const CBlockIndex* tip = manager.ActiveTip();
     if (!tip || !manager.ActiveChainstate().LIP005Ready()) {
         Suspend();

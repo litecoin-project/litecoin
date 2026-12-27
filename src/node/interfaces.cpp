@@ -31,6 +31,8 @@
 #include <node/context.h>
 #include <node/transaction.h>
 #include <node/interface_ui.h>
+#include <node/lip007_service.h>
+#include <node/psbt.h>
 #include <policy/feerate.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
@@ -50,6 +52,7 @@
 #include <univalue.h>
 #include <util/check.h>
 #include <util/system.h>
+#include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -349,6 +352,10 @@ public:
     bool prepareLIP005PSBT(PartiallySignedTransaction& psbt) override
     {
         return PrepareLIP005PSBT(psbt, m_context->chain.get()) == TransactionError::OK;
+    }
+    PSBTAnalysis analyzePSBT(const PartiallySignedTransaction& psbt) override
+    {
+        return AnalyzePSBT(psbt, m_context->chain.get());
     }
     util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) override
     {
@@ -706,6 +713,37 @@ public:
             proposal.algorithm != 1 || !proposal.aux || proposal.genesis != lip007::RegtestGenesisID() ||
             proposal.rules != lip007::RegtestRulesDigest()) return LIP007Profile::UNSUPPORTED;
         return LIP007Profile::VALID;
+    }
+    LIP007Signing checkLIP007Transaction(const uint256& network, const uint256& id, const uint256& tip,
+                                        const uint256& sidechain, uint32_t& reference,
+                                        const std::vector<unsigned char>& tx) override
+    {
+        LOCK(::cs_main);
+        switch (checkLIP007Profile(network, id, tip, /*deposit=*/false)) {
+        case LIP007Profile::STALE: return LIP007Signing::STALE;
+        case LIP007Profile::UNAVAILABLE: return LIP007Signing::UNAVAILABLE;
+        case LIP007Profile::UNSUPPORTED: return LIP007Signing::UNSUPPORTED;
+        case LIP007Profile::VALID: break;
+        }
+        const auto& service = m_node.sidechain;
+        if (!service || service->network != network || service->registration != id) return LIP007Signing::UNSUPPORTED;
+        const auto snapshot = service->Refresh(chainman(), GetTime());
+        const auto* chain = service->GetChain();
+        if (!chain || service->Syncing()) return LIP007Signing::UNAVAILABLE;
+        switch (chain->CheckTips(tip, sidechain)) {
+        case lip007::ViewStatus::UNAVAILABLE: return LIP007Signing::UNAVAILABLE;
+        case lip007::ViewStatus::STALE: return LIP007Signing::STALE;
+        case lip007::ViewStatus::VALID: break;
+        }
+        if (!tx.empty()) {
+            // Run the ordinary next-block checks against a disposable queue.
+            // This also checks the owner of a cancellation and any live coverage.
+            const auto result = lip007::Mining{}.SubmitTransaction(*chain, snapshot, tx);
+            if (result.status == lip007::QueueStatus::UNAVAILABLE) return LIP007Signing::UNAVAILABLE;
+            if (result.status != lip007::QueueStatus::QUEUED) return LIP007Signing::INVALID;
+        }
+        reference = snapshot.height;
+        return LIP007Signing::VALID;
     }
     std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) override
     {

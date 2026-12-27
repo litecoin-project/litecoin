@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/lip005.h>
+#include <hash.h>
 #include <key_io.h>
 #include <logging.h>
 #include <outputtype.h>
@@ -18,6 +19,7 @@
 
 #include <limits>
 #include <optional>
+#include <string_view>
 
 namespace wallet {
 //! Value for the first BIP 32 hardened derivation. Can be used as a bit mask and as a value. See BIP 32 for more details.
@@ -1108,10 +1110,26 @@ bool LegacyScriptPubKeyMan::HaveKey(const CKeyID &address) const
     return mapCryptedKeys.count(address) > 0;
 }
 
+bool ScriptPubKeyMan::GetLIP007Key(const CPubKey& pubkey, CKey& key) const
+{
+    return GetKey(pubkey.GetID(), key) && key.GetPubKey() == pubkey;
+}
+
 bool ScriptPubKeyMan::CanSignLIP007(const CPubKey& pubkey) const
 {
     CKey key;
-    return GetKey(pubkey.GetID(), key) && key.GetPubKey() == pubkey;
+    return GetLIP007Key(pubkey, key);
+}
+
+bool ScriptPubKeyMan::SignLIP007(const CPubKey& pubkey, std::vector<unsigned char>& tx) const
+{
+    CKey key;
+    if (!GetLIP007Key(pubkey, key)) return false;
+    std::vector<unsigned char> signature;
+    if (!key.Sign(Hash(std::string_view{"LIP7/regtest/sign"}, tx), signature)) return false;
+    tx.push_back(static_cast<uint8_t>(signature.size()));
+    tx.insert(tx.end(), signature.begin(), signature.end());
+    return true;
 }
 
 bool LegacyScriptPubKeyMan::GetKey(const CKeyID &address, CKey& keyOut) const
@@ -2813,12 +2831,11 @@ bool DescriptorScriptPubKeyMan::HavePrivateKeys() const
     return m_map_keys.size() > 0 || m_map_crypted_keys.size() > 0;
 }
 
-bool DescriptorScriptPubKeyMan::CanSignLIP007(const CPubKey& pubkey) const
+bool DescriptorScriptPubKeyMan::GetLIP007Key(const CPubKey& pubkey, CKey& key) const
 {
     // A ranged descriptor stores its master key. Resolve the derived key
     // for this exact public key, as when signing a PSBT.
     const auto provider = GetSigningProvider(pubkey);
-    CKey key;
     return provider && provider->GetKey(pubkey.GetID(), key) && key.GetPubKey() == pubkey;
 }
 

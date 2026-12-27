@@ -13,6 +13,10 @@
 #include <qt/clientmodel.h>
 #include <qt/walletmodel.h>
 
+namespace node {
+struct PSBTAnalysis;
+}
+
 namespace Ui {
 class PSBTOperationsDialog;
 }
@@ -51,10 +55,10 @@ private:
     std::set<size_t> unconfirmedMWEBOutputs(const PartiallySignedTransaction &psbtx);
     //! Whether a peg-in goes through a kernel that the wallet did not create.
     bool pegsInThroughForeignKernel(const PartiallySignedTransaction &psbtx);
-    void updateTransactionDisplay();
-    std::string renderTransaction(const PartiallySignedTransaction &psbtx);
+    bool updateTransactionDisplay(const PartiallySignedTransaction* finalized = nullptr);
+    std::string renderTransaction(const PartiallySignedTransaction& psbtx, const node::PSBTAnalysis& analysis);
     void showStatus(const QString &msg, StatusLevel level);
-    void showTransactionStatus(const PartiallySignedTransaction &psbtx);
+    void showTransactionStatus(const PartiallySignedTransaction& psbtx, const node::PSBTAnalysis& analysis);
 };
 
 #endif // BITCOIN_QT_PSBTOPERATIONSDIALOG_H

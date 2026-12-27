@@ -30,7 +30,11 @@
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
 #include <qt/walletmodeltransaction.h>
+#include <script/signingprovider.h>
+#include <script/standard.h>
 #include <test/util/setup_common.h>
+#include <txmempool.h>
+#include <util/error.h>
 #include <util/strencodings.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
@@ -798,9 +802,90 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
     QVERIFY(broadcast_button->isEnabled());
 }
 
+// Each signer returns a partial signature for the same P2WSH top-up.
+void TestLIP005CombinedPSBT(TestChain100Setup& test, ClientModel& client, CMutableTransaction tx,
+                           WalletModel& wallet, WalletModel& watch_only, WalletModel& blank)
+{
+    CKey cosigner;
+    cosigner.MakeNewKey(true);
+    const CScript script = GetScriptForMultisig(2, {test.coinbaseKey.GetPubKey(), cosigner.GetPubKey()});
+    tx.vin.at(1).prevout = COutPoint{uint256{9}, 4};
+    {
+        LOCK(cs_main);
+        auto& view = test.m_node.chainman->ActiveChainstate().CoinsTip();
+        const CTxOut funding{10 * COIN + 10000, GetScriptForDestination(WitnessV0ScriptHash(script))};
+        view.AddCoin(tx.vin[1].prevout, Coin{funding, 3, false}, false);
+    }
+    PartiallySignedTransaction original(tx, 2);
+    QVERIFY(client.node().prepareLIP005PSBT(original));
+    original.inputs[1].witness_script = script;
+    const auto txdata = PrecomputePSBTData(original);
+    std::vector<PartiallySignedTransaction> partials;
+    for (const auto* key : {&test.coinbaseKey, &cosigner}) {
+        FillableSigningProvider signer;
+        QVERIFY(signer.AddKey(*key));
+        partials.push_back(original);
+        QVERIFY(!SignPSBTInput(signer, partials.back(), 1, &txdata));
+        QVERIFY(partials.back().inputs[1].partial_sigs.size() == 1);
+    }
+
+    PartiallySignedTransaction combined;
+    QVERIFY(CombinePSBTs(combined, partials) == TransactionError::OK);
+    QVERIFY(combined.inputs[1].partial_sigs.size() == 2);
+    QVERIFY(!PSBTInputSigned(combined.inputs[1]));
+    CDataStream expected(SER_NETWORK, PROTOCOL_VERSION);
+    expected << combined;
+    for (WalletModel* model : {&wallet, &watch_only, &blank, static_cast<WalletModel*>(nullptr)}) {
+        PSBTOperationsDialog review(nullptr, model, &client);
+        review.openWithPSBT(partials.front());
+        QVERIFY(!review.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
+        review.openWithPSBT(combined);
+        QVERIFY(!review.findChild<QPushButton*>("signTransactionButton")->isEnabled());
+        QVERIFY(review.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
+        QVERIFY(review.findChild<QLabel*>("statusBar")->text().contains("Sidechain deposit is ready for broadcast."));
+        QVERIFY(!review.findChild<QTextEdit*>("transactionDescription")->toPlainText().contains("unsigned inputs"));
+
+        if (model == &blank) {
+            // The node can finalize the two signatures without any wallet keys.
+            QVERIFY(!test.m_node.chain->isInMempool(tx.GetHash()));
+            review.findChild<QPushButton*>("broadcastTransactionButton")->click();
+            auto& pool = *test.m_node.mempool;
+            const auto accepted = pool.get(tx.GetHash());
+            QVERIFY2(accepted, qPrintable(review.findChild<QLabel*>("statusBar")->text()));
+            auto copy = combined;
+            const auto finalized = client.node().finalizePSBT(copy);
+            QVERIFY(finalized.has_value());
+            QVERIFY(accepted->GetWitnessHash() == CTransaction{*finalized}.GetWitnessHash());
+
+            // Free the treasury for the independent stale and signing cases.
+            WITH_LOCK(pool.cs, pool.removeRecursive(*accepted, MemPoolRemovalReason::REORG));
+        }
+
+        // Review and broadcast keep the supplied PSBT intact for export.
+        review.copyToClipboard();
+        QCOMPARE(QByteArray::fromBase64(QApplication::clipboard()->text().toLatin1()), QByteArray::fromStdString(expected.str()));
+    }
+
+    // Spending the funding coin after review must invalidate the combined deposit.
+    PSBTOperationsDialog stale(nullptr, &blank, &client);
+    stale.openWithPSBT(combined);
+    auto* broadcast = stale.findChild<QPushButton*>("broadcastTransactionButton");
+    QVERIFY(broadcast->isEnabled());
+    {
+        LOCK(cs_main);
+        QVERIFY(test.m_node.chainman->ActiveChainstate().CoinsTip().SpendCoin(tx.vin[1].prevout));
+    }
+    broadcast->click();
+    QVERIFY(!broadcast->isEnabled());
+    QVERIFY(stale.findChild<QLabel*>("statusBar")->text().contains("Cannot finalize"));
+    QVERIFY(!test.m_node.chain->isInMempool(tx.GetHash()));
+    stale.copyToClipboard();
+    QCOMPARE(QByteArray::fromBase64(QApplication::clipboard()->text().toLatin1()), QByteArray::fromStdString(expected.str()));
+}
+
 // Exercise the real Sign and Broadcast buttons, including a treasury change
 // between review and submission. No wallet is needed to open a signed PSBT.
-void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& watch_only, ClientModel& client)
+void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& watch_only, WalletModel& blank, ClientModel& client)
 {
     auto& manager = *test.m_node.chainman;
     const auto& network = manager.GetConsensus().hashGenesisBlock;
@@ -897,6 +982,40 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
         QVERIFY(!watch_review.findChild<QPushButton*>("signTransactionButton")->isEnabled());
         QVERIFY(!watch_review.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
         QCOMPARE(watch_review.findChild<QTextEdit*>("transactionDescription")->toPlainText(), unsigned_text->toPlainText());
+
+        if (topup) {
+            TestLIP005CombinedPSBT(test, client, tx, wallet, watch_only, blank);
+
+            // An external signer can supply a final witness with no sighash
+            // metadata. Show the same funding guidance even without a wallet.
+            FillableSigningProvider signer;
+            QVERIFY(signer.AddKey(test.coinbaseKey));
+            auto external_psbt = populated;
+            const auto txdata = PrecomputePSBTData(external_psbt);
+            QVERIFY(SignPSBTInput(signer, external_psbt, 1, &txdata, SIGHASH_NONE));
+            QVERIFY(!external_psbt.inputs[1].sighash_type);
+            QVERIFY(PSBTInputSignedAndVerified(external_psbt, 1, &txdata));
+            const auto check_retry = [&](const PartiallySignedTransaction& previous) {
+                for (WalletModel* model : {&wallet, &watch_only, &blank, static_cast<WalletModel*>(nullptr)}) {
+                    PSBTOperationsDialog retry(nullptr, model, &client);
+                    retry.openWithPSBT(previous);
+                    const auto message = retry.findChild<QLabel*>("statusBar")->text();
+                    QVERIFY2(message.contains("Replace the funding signatures using SIGHASH_ALL"), qPrintable(message));
+                    QVERIFY(!retry.findChild<QPushButton*>("signTransactionButton")->isEnabled());
+                    QVERIFY(!retry.findChild<QPushButton*>("broadcastTransactionButton")->isEnabled());
+                }
+            };
+            check_retry(external_psbt);
+
+            // A fee revision also needs a new signature from the funding wallet.
+            auto signed_original = populated;
+            QVERIFY(SignPSBTInput(signer, signed_original, 1, &txdata, SIGHASH_ALL));
+            auto revised = tx;
+            --revised.vout[0].nValue;
+            PartiallySignedTransaction stale(revised, 2);
+            stale.inputs = signed_original.inputs;
+            check_retry(stale);
+        }
 
         PSBTOperationsDialog dialog(nullptr, &wallet, &client);
         dialog.openWithPSBT(unsigned_psbt);
@@ -1182,10 +1301,18 @@ void TestGUI(interfaces::Node& node)
     TestPSBTOperations(clientModel);
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
-    auto watch_only = std::make_shared<CWallet>(test.m_node.chain.get(), "watch", gArgs, CreateMockWalletDatabase());
-    watch_only->LoadWallet();
-    watch_only->SetWalletFlag(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
-    watch_only->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    const auto make_watch_wallet = [&](const std::string& name) {
+        auto watch = std::make_shared<CWallet>(test.m_node.chain.get(), name, gArgs, CreateMockWalletDatabase());
+        watch->LoadWallet();
+        watch->SetWalletFlag(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        watch->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        return watch;
+    };
+    auto blank = make_watch_wallet("blank");
+    blank->SetWalletFlag(wallet::WALLET_FLAG_BLANK_WALLET);
+    QVERIFY(blank->GetAllScriptPubKeyMans().empty());
+    WalletModel blank_model(interfaces::MakeWallet(context, blank), clientModel, platformStyle.get());
+    auto watch_only = make_watch_wallet("watch");
     {
         LOCK(watch_only->cs_wallet);
         FlatSigningProvider provider;
@@ -1196,7 +1323,7 @@ void TestGUI(interfaces::Node& node)
         QVERIFY(watch_only->AddWalletDescriptor(descriptor, provider, "", false));
     }
     WalletModel watch_model(interfaces::MakeWallet(context, watch_only), clientModel, platformStyle.get());
-    TestLIP005PSBT(test, walletModel, watch_model, clientModel);
+    TestLIP005PSBT(test, walletModel, watch_model, blank_model, clientModel);
 }
 
 } // namespace

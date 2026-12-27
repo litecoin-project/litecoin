@@ -2164,7 +2164,8 @@ static RPCHelpMan joinpsbts()
 static RPCHelpMan analyzepsbt()
 {
     return RPCHelpMan{"analyzepsbt",
-            "\nAnalyzes and provides information about the current status of a PSBT and its inputs\n",
+            "\nAnalyzes and provides information about the current status of a PSBT and its inputs.\n"
+            "LIP005 deposits are checked against the current treasury and confirmed funding inputs.\n",
             {
                 {"psbt", RPCArg::Type::STR, RPCArg::Optional::NO, "A base64 string of a PSBT"}
             },
@@ -2215,7 +2216,8 @@ static RPCHelpMan analyzepsbt()
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strprintf("TX decode failed %s", error));
     }
 
-    PSBTAnalysis psbta = AnalyzePSBT(psbtx);
+    auto* chain = HasLIP005TreasuryOutput(psbtx) ? EnsureAnyNodeContext(request.context).chain.get() : nullptr;
+    PSBTAnalysis psbta = AnalyzePSBT(std::move(psbtx), chain);
 
     UniValue result(UniValue::VOBJ);
     UniValue inputs_result(UniValue::VARR);

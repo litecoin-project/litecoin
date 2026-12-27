@@ -14,8 +14,10 @@ from test_framework.blocktools import (
     add_witness_commitment,
     create_block,
 )
+from test_framework.descriptors import descsum_create
 from test_framework.messages import CTxOut, hash256
-from test_framework.script import CScript, OP_RETURN
+from test_framework.script import CScript, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
+from test_framework.script_util import script_to_p2sh_script, script_to_p2wsh_script
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, get_rpc_proxy
 
@@ -123,6 +125,42 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         assert_equal(node.getblocktemplate(missing_job), "inconclusive-not-best-prevblk")
         return block.hash
 
+    def check_scan_limit(self, node, registration, slot):
+        """Distinguish the LIP005 message budget from the AuxPoW stripped coinbase limit."""
+        self.log.info("Edit the final coinbase at 65,536 and 65,537 qualifying LIP005 script bytes")
+        before = node.getlip005info()
+        job = {"tip": before["bestblock"], "scripts": [registration.hex()], "payouts": []}
+        template = node.getblocktemplate({"rules": [*NORMAL_GBT_REQUEST_PARAMS["rules"], "lip005"], "lip005": job})
+
+        def check_edit(scripts, instructions):
+            block = create_block(tmpl=template)
+            block.vtx[0].vout.extend(CTxOut(0, script) for script in scripts)
+            add_witness_commitment(block)
+            proposal = {"mode": "proposal", "data": block.serialize().hex()}
+            assert_equal(node.getblocktemplate(proposal), None)
+            assert_equal(node.getblocktemplate({**proposal, "lip005": instructions}), "lip005-mismatch")
+            assert_equal(node.getlip005info(), before)
+            return block
+
+        # The script list matches exactly, but there is no such vote on this parent.
+        ignored = CScript([OP_RETURN, b"LIP5\x01\x03" + b"\x33" * 32])
+        check_edit([ignored], {**job, "scripts": [ignored.hex()]})
+
+        for total in (65_536, 65_537):
+            # Canonically pushed type 02 envelopes count before their bodies are
+            # decoded. Each has four script bytes and a six-byte message header.
+            size, extra = divmod(total - len(registration), 8)
+            padding = [CScript([OP_RETURN, b"LIP5\x01\x02" + bytes(size + (i < extra) - 10)]) for i in range(8)]
+            scripts = [*padding, registration]
+            assert_equal(sum(map(len, scripts)), total)
+            block = check_edit(scripts, template["lip005"])
+            block.solve()
+            assert_equal(node.submitblock(block.serialize().hex()), None)
+            assert_equal(node.getbestblockhash(), block.hash)
+            assert_equal(node.getlip005info()["slots"][slot] is not None, total == 65_536)
+            node.invalidateblock(block.hash)
+            assert_equal(node.getlip005info(), before)
+
     def check_registration(self, node):
         genesis = node.getblockhash(0)
         slot = 255
@@ -130,6 +168,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         data = b"LIP5\x01\x01" + bytes([slot, len(name)]) + name
         data += b"\x11" * 32 + b"\x22" * 32 + struct.pack("<HB", 1, 1)
         proposal = CScript([OP_RETURN, data])
+        self.check_scan_limit(node, proposal, slot)
         block = self.mine_message(node, proposal)
         origin_bytes = bytes.fromhex(block)[::-1] + struct.pack("<I", 1)
         registration = hash256(b"LIP5/reg" + bytes.fromhex(genesis)[::-1] + bytes([slot]) + origin_bytes)
@@ -204,6 +243,128 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         assert_equal(node.getlip007info(scope)["state"], "proposed")
         assert not any(instance.iterdir())
 
+    def check_treasury_boundary(self, node):
+        """A preactivation output matching a treasury is never a wallet coin or a live peg."""
+        registration = bytes(range(32))
+        exact = CScript([OP_NOP8, registration, OP_DROP, OP_TRUE])
+        variants = [exact[:-1], script_to_p2sh_script(exact), script_to_p2wsh_script(exact), bytes.fromhex("b7010051")]
+        descriptor = descsum_create(f"raw({exact.hex()})")
+        wallet_name = "treasury-watch"
+        with_wallet = self.is_wallet_compiled() and self.is_sqlite_compiled()
+        if with_wallet:
+            node.createwallet(wallet_name, disable_private_keys=True, blank=True, descriptors=True, load_on_startup=True)
+
+        # Pay the first block to the exact bytes while deployment is inactive.
+        first, = self.generatetodescriptor(node, 1, descriptor, sync_fun=self.no_op)
+        txid = node.getblock(first)["tx"][0]
+        address = node.get_deterministic_priv_key().address
+        spend = node.createrawtransaction([{"txid": txid, "vout": 0}], [{address: 1}])
+
+        def check_scripts():
+            decoded = node.decodescript(exact.hex())
+            assert_equal(decoded["desc"], descriptor)
+            for script in (decoded, node.gettxout(txid, 0)["scriptPubKey"]):
+                assert_equal(script["type"], "drivechain")
+                assert_equal(script["registration"], registration.hex())
+                assert not {"address", "p2sh", "segwit", "p2sh-segwit"}.intersection(script)
+            for script in variants:
+                result = node.decodescript(script.hex())
+                assert result["type"] != "drivechain" and "registration" not in result
+            assert_equal(node.getlip005info()["slots"], [None] * 256)
+            if not with_wallet:
+                return
+
+            wallet = node.get_wallet_rpc(wallet_name)
+            before = wallet.listdescriptors()
+            failed, = wallet.importdescriptors([{"desc": descriptor, "timestamp": 0}])
+            assert not failed["success"]
+            assert_equal(failed["error"]["code"], -4)
+            assert_equal(wallet.listdescriptors(), before)
+            node.syncwithvalidationinterfacequeue()
+            assert_equal(wallet.listunspent(0), [])
+            assert_equal(wallet.listtransactions(), [])
+            assert_equal(wallet.getbalance(), 0)
+            assert not wallet.signrawtransactionwithwallet(spend)["complete"]
+            processed = wallet.walletprocesspsbt(node.converttopsbt(spend))
+            assert not processed["complete"]
+            assert not node.finalizepsbt(processed["psbt"])["complete"]
+
+        self.log.info("Check treasury decoding and wallet exclusions before activation")
+        check_scripts()
+        if with_wallet:
+            wallet = node.get_wallet_rpc(wallet_name)
+            assert_equal(wallet.listdescriptors()["descriptors"], [])
+            # Non-treasury scripts remain importable in the same batch as a failed item.
+            controls = [descsum_create(f"raw({s.hex()})") for s in variants]
+            results = wallet.importdescriptors([{"desc": d, "timestamp": 0} for d in [descriptor, *controls]])
+            assert_equal([r["success"] for r in results], [False] + [True] * len(controls))
+            expected = wallet.listdescriptors()
+            assert_equal({d["desc"] for d in expected["descriptors"]}, set(controls))
+
+        # The restored tip must also seed long polling before another block arrives.
+        self.restart_node(2)
+        if with_wallet:
+            assert_equal(node.get_wallet_rpc(wallet_name).listdescriptors(), expected)
+
+        self.log.info("Cross the next-block rule boundary with long polls already waiting")
+        basic = NORMAL_GBT_REQUEST_PARAMS
+        aware = {"rules": [*basic["rules"], "lip005"]}
+
+        def poll(params):
+            pool = get_rpc_proxy(node.url, node.index, timeout=30, coveragedir=node.coverage_dir)
+            return pool.getblocktemplate(params)
+
+        def waiting():
+            return any(cmd["method"] == "getblocktemplate" and cmd["duration"] > 10_000
+                       for cmd in node.getrpcinfo()["active_commands"])
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            def start_poll(request, poll_id):
+                pending = executor.submit(poll, {**request, "longpollid": poll_id})
+                self.wait_until(lambda: pending.done() or waiting(), timeout=10)
+                assert not pending.done(), "Long poll returned before the tip changed"
+                return pending
+
+            before = self.check_template(node, active=False)
+            pending = start_poll(basic, before)
+            boundary, = self.generatetoaddress(node, 1, address, sync_fun=self.no_op)
+            assert_raises_rpc_error(-8, "lip005", pending.result, timeout=15)
+            at_boundary = self.check_template(node, active=True)
+            pending = start_poll(aware, at_boundary)
+            node.invalidateblock(boundary)
+            restored = pending.result(timeout=15)
+            assert_equal(restored["previousblockhash"], first)
+            assert "!lip005" not in restored["rules"]
+            self.check_template(node, active=False)
+            node.reconsiderblock(boundary)
+
+            self.log.info("Recheck a waiting pool job on rollback and on a new enforcing tip")
+            custom = {**aware, "lip005": {"tip": boundary, "scripts": [], "payouts": []}}
+            pending = start_poll(custom, node.getblocktemplate(custom)["longpollid"])
+            node.invalidateblock(boundary)
+            assert_raises_rpc_error(-8, "Inactive lip005 deployment", pending.result, timeout=15)
+            node.reconsiderblock(boundary)
+            pending = start_poll(custom, node.getblocktemplate(custom)["longpollid"])
+            self.generatetoaddress(node, 1, address, sync_fun=self.no_op)
+            assert_raises_rpc_error(-25, "Stale lip005 tip", pending.result, timeout=15)
+
+        after = self.check_template(node, active=True)
+        self.log.info("Check the original treasury lookalike after activation, rollback and maturity")
+        check_scripts()
+        node.invalidateblock(boundary)
+        assert_equal(node.getblockcount(), 1)
+        self.check_template(node, active=False)
+        assert "!lip005" not in node.getblocktemplate({**basic, "longpollid": after})["rules"]
+        check_scripts()
+        node.reconsiderblock(boundary)
+        assert_equal(node.getblockcount(), 3)
+        self.check_template(node, active=True)
+        self.generatetoaddress(node, 100, address, sync_fun=self.no_op)
+        check_scripts()
+        if with_wallet:
+            self.restart_node(2)
+            assert_equal(node.get_wallet_rpc(wallet_name).listdescriptors(), expected)
+
     def run_test(self):
         disabled, immediate, delayed = self.nodes
         self.check_template(disabled, active=False)
@@ -225,24 +386,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         with delayed.assert_debug_log(["Overriding -assumevalid with 0", "Validating signatures for all blocks"]):
             self.restart_node(2)
 
-        self.log.info("Cross activation, then disconnect below height H - 1")
-        address = delayed.get_deterministic_priv_key().address
-        self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)
-        before = self.check_template(delayed, active=False)
-        boundary = self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)[0]
-        self.check_template(delayed, active=True)
-        assert_raises_rpc_error(-8, "lip005", delayed.getblocktemplate,
-                                {**NORMAL_GBT_REQUEST_PARAMS, "longpollid": before})
-        self.generatetoaddress(delayed, 1, address, sync_fun=self.no_op)
-        after = self.check_template(delayed, active=True)
-        delayed.invalidateblock(boundary)
-        assert_equal(delayed.getblockcount(), 1)
-        self.check_template(delayed, active=False)
-        restored = delayed.getblocktemplate({**NORMAL_GBT_REQUEST_PARAMS, "longpollid": after})
-        assert "!lip005" not in restored["rules"]
-        delayed.reconsiderblock(boundary)
-        assert_equal(delayed.getblockcount(), 3)
-        self.check_template(delayed, active=True)
+        self.check_treasury_boundary(delayed)
 
         self.log.info("Reject invalid heights and non-regtest deployments at startup")
         self.stop_node(0)

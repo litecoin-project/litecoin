@@ -7,6 +7,7 @@
 #include <hash.h>
 #include <interfaces/chain.h>
 #include <key.h>
+#include <node/psbt.h>
 #include <psbt.h>
 #include <script/standard.h>
 #include <streams.h>
@@ -417,9 +418,12 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
     BOOST_REQUIRE(keys.AddKey(key));
 
     const COutPoint treasury{uint256{8}, 0};
-    const COutPoint funding{uint256{9}, 1};
     const CTxOut old(100 * COIN, TreasuryScript(ID));
     const CTxOut contribution(12 * COIN + 1000, GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey())));
+    CMutableTransaction source;
+    source.vin.emplace_back(COutPoint{uint256{9}, 1});
+    source.vout.push_back(contribution);
+    const COutPoint funding{source.GetHash(), 0};
     std::map<AnyOutputID, AnyCoin> coins;
     coins.emplace(treasury, AnyCoin(treasury, Coin(old, 3, false)));
     coins.emplace(funding, AnyCoin(funding, Coin(contribution, 3, false)));
@@ -464,12 +468,33 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
         BOOST_CHECK(psbt.inputs[0].witness_utxo == old);
         BOOST_CHECK(psbt.inputs[1].witness_utxo == contribution);
         BOOST_CHECK(!FinalizePSBT(psbt, chain));
+        const auto partial = node::AnalyzePSBT(psbt, chain);
+        BOOST_REQUIRE_EQUAL(partial.inputs.size(), 2U);
+        BOOST_CHECK(!partial.inputs[0].is_final);
+        BOOST_CHECK(partial.next != PSBTRole::EXTRACTOR);
         const auto txdata = PrecomputePSBTData(psbt);
+        // An external signer can finalize an ordinary input without setting
+        // the optional sighash field. Re-finalizing cannot change that witness.
+        auto external = psbt;
+        BOOST_REQUIRE(SignPSBTInput(keys, external, 1, &txdata, SIGHASH_NONE));
+        BOOST_REQUIRE(!external.inputs[1].sighash_type);
+        BOOST_REQUIRE(PSBTInputSignedAndVerified(external, 1, &txdata));
+        const auto rejected = node::AnalyzePSBT(external, chain);
+        BOOST_CHECK(rejected.next == PSBTRole::CREATOR);
+        BOOST_CHECK(rejected.error.find("SIGHASH_ALL") != std::string::npos);
+        BOOST_CHECK(!FinalizePSBT(external, chain));
+
         BOOST_CHECK(!SignPSBTInput(keys, psbt, 0, &txdata));
         BOOST_REQUIRE(SignPSBTInput(keys, psbt, 1, &txdata));
         BOOST_CHECK(!PSBTInputSigned(psbt.inputs[0]));
         BOOST_CHECK(!psbt.IsComplete());
         BOOST_CHECK(!FinalizePSBT(psbt));
+        BOOST_CHECK(node::AnalyzePSBT(psbt).next != PSBTRole::EXTRACTOR);
+        const auto analysis = node::AnalyzePSBT(psbt, chain);
+        BOOST_REQUIRE_EQUAL(analysis.inputs.size(), 2U);
+        BOOST_CHECK(analysis.inputs[0].is_final && analysis.inputs[1].is_final);
+        BOOST_CHECK(analysis.next == PSBTRole::EXTRACTOR);
+        BOOST_CHECK(analysis.estimated_vsize.has_value());
         const auto result = FinalizePSBT(psbt, chain);
         BOOST_REQUIRE(result.has_value());
         BOOST_CHECK_EQUAL(EncodeHexTx(CTransaction{*result}), EncodeHexTx(CTransaction{raw}));
@@ -480,6 +505,30 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
         changed = psbt;
         changed.inputs[1].witness_utxo.SetNull();
         BOOST_CHECK(!FinalizePSBT(changed, chain));
+        BOOST_CHECK(node::AnalyzePSBT(changed, chain).next == PSBTRole::UPDATER);
+
+        // The original witness cannot finalize the revised fee, with either
+        // representation of the previous output. A fresh signature can.
+        auto revised_tx = tx;
+        --revised_tx.vout[2].nValue;
+        PartiallySignedTransaction revised(revised_tx, version);
+        BOOST_REQUIRE(PrepareLIP005PSBT(revised, chain) == TransactionError::OK);
+        auto stale_witness = revised;
+        stale_witness.inputs[1].final_script_witness = psbt.inputs[1].final_script_witness;
+        for (bool full : {false, true}) {
+            if (full) {
+                stale_witness.inputs[1].non_witness_utxo = MakeTransactionRef(source);
+                stale_witness.inputs[1].witness_utxo.SetNull();
+            }
+            const auto retry = node::AnalyzePSBT(stale_witness, chain);
+            BOOST_CHECK(retry.next == PSBTRole::CREATOR);
+            BOOST_CHECK(retry.error.find("SIGHASH_ALL") != std::string::npos);
+            BOOST_CHECK(!FinalizePSBT(stale_witness, chain));
+        }
+        const auto revised_data = PrecomputePSBTData(revised);
+        BOOST_REQUIRE(SignPSBTInput(keys, revised, 1, &revised_data));
+        BOOST_CHECK(node::AnalyzePSBT(revised, chain).next == PSBTRole::EXTRACTOR);
+        BOOST_CHECK(FinalizePSBT(revised, chain).has_value());
         changed = psbt;
         changed.inputs[0].final_script_witness.stack = {{}};
         BOOST_CHECK(!FinalizePSBT(changed, chain));
@@ -491,6 +540,9 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
         reg.outpoint = COutPoint(uint256{10}, 0);
         install();
         BOOST_CHECK(!chain->isLIP005DepositCurrent(ID, treasury));
+        const auto stale = node::AnalyzePSBT(psbt, chain);
+        BOOST_CHECK(stale.next == PSBTRole::CREATOR);
+        BOOST_CHECK(!stale.error.empty());
         BOOST_CHECK(!FinalizePSBT(psbt, chain));
         BOOST_CHECK(!CheckLIP005RawDeposit(raw, chain, coins, SIGHASH_ALL, errors, true));
         reg.outpoint = treasury;

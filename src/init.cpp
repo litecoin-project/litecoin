@@ -1845,7 +1845,15 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info,
     // If we do not do this, RPC's view of the best block will be height=0 and
     // hash=0x0. This will lead to erroroneous responses for things like
     // waitforblockheight.
-    RPCNotifyBlockChange(WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
+    const CBlockIndex* rpc_tip;
+    {
+        // Loading an existing tip need not call UpdateTip. Seed the mining
+        // long-poll hash before the first getblocktemplate request can wait.
+        LOCK2(chainman.GetMutex(), g_best_block_mutex);
+        rpc_tip = chainman.ActiveTip();
+        if (rpc_tip) g_best_block = rpc_tip->GetBlockHash();
+    }
+    RPCNotifyBlockChange(rpc_tip);
     SetRPCWarmupFinished();
 
     uiInterface.InitMessage(_("Done loading").translated);

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -150,7 +151,10 @@ void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
     m_ui->broadcastTransactionButton->setEnabled(false);
     // Combine on a copy so review and export preserve the supplied PSBT.
     bool complete = m_client_model->node().finalizePSBT(psbtx).has_value();
-    if (m_wallet_model) {
+    // A complete deposit needs no wallet update. A blank wallet has no
+    // script managers to combine the same signatures a second time.
+    const bool finalized_deposit = complete && HasLIP005TreasuryOutput(psbtx);
+    if (m_wallet_model && !finalized_deposit) {
         size_t n_could_sign;
         TransactionError err = m_wallet_model->wallet().fillPSBT(SIGHASH_ALL, false /* sign */, true /* bip32derivs */, &n_could_sign, m_transaction_data, complete);
         if (err != TransactionError::OK) {
@@ -166,7 +170,7 @@ void PSBTOperationsDialog::openWithPSBT(PartiallySignedTransaction psbtx)
 
     m_ui->broadcastTransactionButton->setEnabled(complete);
 
-    updateTransactionDisplay();
+    updateTransactionDisplay(finalized_deposit ? &psbtx : nullptr);
 }
 
 void PSBTOperationsDialog::signTransaction()
@@ -210,7 +214,7 @@ void PSBTOperationsDialog::signTransaction()
 
     m_ui->broadcastTransactionButton->setEnabled(complete);
     if (complete) m_ui->signTransactionButton->setEnabled(false);
-    updateTransactionDisplay();
+    if (!updateTransactionDisplay()) return;
 
     if (!complete && !ctx.isValid()) {
         showStatus(tr("Cannot sign inputs while wallet is locked."), StatusLevel::WARN);
@@ -227,11 +231,14 @@ void PSBTOperationsDialog::signTransaction()
 
 void PSBTOperationsDialog::broadcastTransaction()
 {
-    // A competing transaction can replace the treasury after review.
-    auto result = m_client_model->node().finalizePSBT(m_transaction_data);
+    // Recheck the current treasury and funding without replacing the
+    // independently supplied signatures if the deposit is now stale.
+    std::optional<PartiallySignedTransaction> deposit;
+    if (HasLIP005TreasuryOutput(m_transaction_data)) deposit.emplace(m_transaction_data);
+    auto result = m_client_model->node().finalizePSBT(deposit ? *deposit : m_transaction_data);
     if (!result) {
         m_ui->broadcastTransactionButton->setEnabled(false);
-        showStatus(HasLIP005TreasuryOutput(m_transaction_data)
+        showStatus(deposit
                        ? tr("Cannot finalize this sidechain deposit against the current chain.")
                        : tr("Unknown error processing transaction."), StatusLevel::ERR);
         return;
@@ -289,26 +296,37 @@ void PSBTOperationsDialog::saveTransaction() {
     showStatus(tr("PSBT saved to disk."), StatusLevel::INFO);
 }
 
-void PSBTOperationsDialog::updateTransactionDisplay() {
+bool PSBTOperationsDialog::updateTransactionDisplay(const PartiallySignedTransaction* finalized)
+{
+    PSBTAnalysis analysis;
     // Review uses the current chain even when no wallet can sign. Preserve
     // the supplied PSBT for export and repeat finalization before broadcast.
     if (HasLIP005TreasuryOutput(m_transaction_data)) {
-        auto review = m_transaction_data;
+        auto review = finalized ? *finalized : m_transaction_data;
         if (!m_client_model->node().prepareLIP005PSBT(review)) {
             m_ui->signTransactionButton->setEnabled(false);
             m_ui->broadcastTransactionButton->setEnabled(false);
             m_ui->transactionDescription->setPlainText(tr("Cannot verify this sidechain deposit against the current chain."));
             showStatus(tr("Check the funding inputs and current treasury before continuing."), StatusLevel::WARN);
-            return;
+            return false;
         }
-        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(review)));
+        // A finalized input can require a replacement signature. Neither
+        // signing the blank treasury nor re-finalizing the PSBT can fix it.
+        analysis = m_client_model->node().analyzePSBT(review);
+        if (!analysis.error.empty()) {
+            m_ui->signTransactionButton->setEnabled(false);
+            m_ui->broadcastTransactionButton->setEnabled(false);
+        }
+        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(review, analysis)));
     } else {
-        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(m_transaction_data)));
+        analysis = AnalyzePSBT(m_transaction_data);
+        m_ui->transactionDescription->setText(QString::fromStdString(renderTransaction(m_transaction_data, analysis)));
     }
-    showTransactionStatus(m_transaction_data);
+    showTransactionStatus(m_transaction_data, analysis);
+    return analysis.error.empty();
 }
 
-std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransaction &psbtx)
+std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransaction& psbtx, const PSBTAnalysis& analysis)
 {
     QString tx_description = "";
     if (psbtx.HasMWEBDisclosure()) {
@@ -376,7 +394,6 @@ std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransac
         tx_description.append("<br>");
     }
 
-    PSBTAnalysis analysis = AnalyzePSBT(psbtx);
     tx_description.append(" * ");
     if (!analysis.fee) {
         // This happens if the transaction is missing input UTXO information, or is not valid.
@@ -470,10 +487,12 @@ size_t PSBTOperationsDialog::couldSignInputs(const PartiallySignedTransaction &p
     return n_signed;
 }
 
-void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransaction &psbtx) {
+void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransaction& psbtx, const PSBTAnalysis& analysis) {
+    if (!analysis.error.empty()) {
+        showStatus(QString::fromStdString(analysis.error), StatusLevel::ERR);
+        return;
+    }
     if (HasLIP005TreasuryOutput(psbtx)) {
-        // Generic analysis cannot distinguish a valid blank treasury input
-        // from a missing signature, or check a signed first deposit for staleness.
         if (m_ui->broadcastTransactionButton->isEnabled()) {
             showStatus(tr("Sidechain deposit is ready for broadcast."), StatusLevel::INFO);
         } else if (m_ui->signTransactionButton->isEnabled()) {
@@ -481,12 +500,6 @@ void PSBTOperationsDialog::showTransactionStatus(const PartiallySignedTransactio
         } else {
             showStatus(tr("This wallet cannot complete the sidechain deposit."), StatusLevel::WARN);
         }
-        return;
-    }
-    PSBTAnalysis analysis = AnalyzePSBT(psbtx);
-    if (!analysis.error.empty()) {
-        // Say what is wrong with the PSBT; it has no next role to report.
-        showStatus(QString::fromStdString(analysis.error), StatusLevel::ERR);
         return;
     }
     size_t n_could_sign = couldSignInputs(psbtx);

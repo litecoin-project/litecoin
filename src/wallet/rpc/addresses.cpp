@@ -2,11 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
 #include <core_io.h>
+#include <hash.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <rpc/protocol.h>
 #include <rpc/util.h>
+#include <streams.h>
 #include <util/bip32.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
@@ -16,9 +19,84 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <limits>
+#include <string_view>
 #include <univalue.h>
 
 namespace wallet {
+namespace {
+std::vector<unsigned char> LIP007Bytes(const UniValue& value, size_t size)
+{
+    if (!value.isStr() || value.get_str().size() != 2 * size || !IsHex(value.get_str()) ||
+        value.get_str().find_first_of("ABCDEF") != std::string::npos) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected fixed-length lowercase hexadecimal bytes");
+    }
+    return ParseHex(value.get_str());
+}
+
+std::pair<uint256, uint256> LIP007Scope(const UniValue& scope)
+{
+    if (!scope.isObject() || scope.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 scope");
+    return {uint256{LIP007Bytes(scope["networkgenesis"], 32)}, uint256{LIP007Bytes(scope["registration"], 32)}};
+}
+
+CPubKey LIP007PubKey(const UniValue& witness, const uint256& program)
+{
+    const auto script = LIP007Bytes(witness, 35);
+    const CPubKey pubkey{script.begin() + 1, script.end() - 1};
+    if (script.front() != CPubKey::COMPRESSED_SIZE || script.back() != OP_CHECKSIG ||
+        !pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 witness script");
+    }
+    if (program.IsNull() || WitnessV0ScriptHash{CScript{script.begin(), script.end()}} != WitnessV0ScriptHash{program}) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP007 witness program mismatch");
+    }
+    return pubkey;
+}
+
+CAmount LIP007Amount(const UniValue& value)
+{
+    const auto amount = value.isNum() ? ToIntegral<CAmount>(value.getValStr()) : std::nullopt;
+    if (!amount || !MoneyRange(*amount)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected nonnegative integer litoshis in range");
+    return *amount;
+}
+
+std::vector<unsigned char> LIP007Payload(const UniValue& action, const uint256& registration, const uint256& owner,
+                                         uint64_t sequence, CAmount fee, uint32_t reference, std::optional<uint256>& request)
+{
+    if (!action.isObject() || !action["type"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected a LIP007 action");
+    const auto& type = action["type"].get_str();
+    if (type == "transfer" && action.size() == 4) {
+        const uint256 recipient{LIP007Bytes(action["program"], 32)};
+        LIP007PubKey(action["witnessscript"], recipient);
+        const CAmount amount = LIP007Amount(action["amount"]);
+        if (!amount || amount > MAX_MONEY - fee) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid transfer amount or fee");
+        std::vector<unsigned char> payload;
+        CVectorWriter{SER_NETWORK, 0, payload, 0, uint8_t{0}, recipient, amount};
+        return payload;
+    }
+    if (type == "request" && action.size() == 4) {
+        const auto& destination = action["destination"];
+        const auto script = LIP007Bytes(destination, destination.isStr() && destination.get_str().size() == 44 ? 22 : 34);
+        const CAmount net = LIP007Amount(action["net"]);
+        const CAmount share = LIP007Amount(action["share"]);
+        if (!net || net > MAX_MONEY - fee - share) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid withdrawal amount or fees");
+        const lip005::Terms terms{owner, sequence, reference, CScript{script.begin(), script.end()}, net, share};
+        try {
+            request = lip005::RequestId(registration, terms);
+            return lip005::EncodeMessage(lip005::Request{registration, terms});
+        } catch (const std::invalid_argument&) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid withdrawal destination");
+        }
+    }
+    if (type == "cancel" && action.size() == 2) {
+        request = uint256{LIP007Bytes(action["request"], 32)};
+        return lip005::EncodeMessage(lip005::Cancel{registration, *request});
+    }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 action or fields");
+}
+} // namespace
+
 RPCHelpMan verifylip007destination()
 {
     constexpr auto REQUIRED = RPCArg::Optional::NO;
@@ -45,33 +123,14 @@ RPCHelpMan verifylip007destination()
             const auto wallet = GetWalletForJSONRPCRequest(request);
             if (!wallet) return UniValue::VNULL;
 
-            const auto bytes = [](const UniValue& value, size_t size) {
-                if (!value.isStr() || value.get_str().size() != 2 * size || !IsHex(value.get_str()) ||
-                    value.get_str().find_first_of("ABCDEF") != std::string::npos) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected fixed-length lowercase hexadecimal bytes");
-                }
-                return ParseHex(value.get_str());
-            };
-            const auto& scope = request.params[0];
-            if (scope.size() != 2) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 scope");
-            const uint256 network{bytes(scope["networkgenesis"], 32)};
-            const uint256 registration{bytes(scope["registration"], 32)};
+            const auto [network, registration] = LIP007Scope(request.params[0]);
             const auto tip = ParseHashV(request.params[1], "tip");
-            const auto script = bytes(request.params[2], 35);
-            const uint256 program{bytes(request.params[3], 32)};
+            const uint256 program{LIP007Bytes(request.params[3], 32)};
+            const CPubKey pubkey = LIP007PubKey(request.params[2], program);
             const auto& purpose = request.params[4].get_str();
             const bool deposit = purpose == "deposit" || purpose == "selfdeposit";
             const bool local = purpose == "selfdeposit" || purpose == "receive" || purpose == "reward";
             if (!deposit && !local && purpose != "transfer") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown LIP007 purpose");
-
-            const CPubKey pubkey{script.begin() + 1, script.end() - 1};
-            if (script.front() != CPubKey::COMPRESSED_SIZE || script.back() != OP_CHECKSIG ||
-                !pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 witness script");
-            }
-            if (program.IsNull() || WitnessV0ScriptHash{CScript{script.begin(), script.end()}} != WitnessV0ScriptHash{program}) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP007 witness program mismatch");
-            }
 
             wallet->BlockUntilSyncedToCurrentChain();
             LOCK(wallet->cs_wallet);
@@ -94,6 +153,119 @@ RPCHelpMan verifylip007destination()
             result.pushKV("program", HexStr(program));
             result.pushKV("bestblock", tip.GetHex());
             result.pushKV("purpose", purpose);
+            return result;
+        }};
+}
+
+RPCHelpMan signlip007transaction()
+{
+    constexpr auto REQUIRED = RPCArg::Optional::NO;
+    constexpr auto OPTIONAL = RPCArg::Optional::OMITTED;
+    return RPCHelpMan{"signlip007transaction",
+        "Sign a v3 regtest transaction with a local wallet key. All amounts are integer litoshis.\n"
+        "Both tips must be current. Submit the returned hex separately with submitlip007transaction.\n"
+        "Cancellation leaves the funds reserved through the admission window." + HELP_REQUIRING_PASSPHRASE,
+        {
+            {"scope", RPCArg::Type::OBJ, REQUIRED, "Configured instance in wire order", {
+                {"networkgenesis", RPCArg::Type::STR_HEX, REQUIRED, "Litecoin genesis"},
+                {"registration", RPCArg::Type::STR_HEX, REQUIRED, "Registration ID"},
+            }},
+            {"tips", RPCArg::Type::OBJ, REQUIRED, "Tip pair from getlip007info", {
+                {"litecoin", RPCArg::Type::STR_HEX, REQUIRED, "Litecoin tip in display order"},
+                {"sidechain", RPCArg::Type::STR_HEX, REQUIRED, "Sidechain tip in wire order"},
+            }},
+            {"witnessscript", RPCArg::Type::STR_HEX, REQUIRED, "Owner's 35-byte compressed public key CHECKSIG script"},
+            {"owner", RPCArg::Type::STR_HEX, REQUIRED, "Expected SHA256 of the owner's witness script"},
+            {"sequence", RPCArg::Type::NUM, REQUIRED, "Next sequence from getlip007account"},
+            {"fee", RPCArg::Type::NUM, REQUIRED, "Sidechain miner fee"},
+            {"operation", RPCArg::Type::OBJ, REQUIRED, "Supply exactly the fields for one action", {
+                {"type", RPCArg::Type::STR, REQUIRED, "transfer, request or cancel"},
+                {"witnessscript", RPCArg::Type::STR_HEX, OPTIONAL, "Transfer recipient's witness script"},
+                {"program", RPCArg::Type::STR_HEX, OPTIONAL, "Transfer recipient's expected witness program"},
+                {"amount", RPCArg::Type::NUM, OPTIONAL, "Positive transfer amount"},
+                {"destination", RPCArg::Type::STR_HEX, OPTIONAL, "Withdrawal output script (P2WPKH or P2WSH)"},
+                {"net", RPCArg::Type::NUM, OPTIONAL, "Positive net withdrawal amount"},
+                {"share", RPCArg::Type::NUM, OPTIONAL, "Withdrawal share of the Litecoin miner fee"},
+                {"request", RPCArg::Type::STR_HEX, OPTIONAL, "ID of the owner's unbundled withdrawal to cancel"},
+            }},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::OBJ, "scope", "Checked registration", {
+                {RPCResult::Type::STR_HEX, "networkgenesis", "Litecoin genesis"},
+                {RPCResult::Type::STR_HEX, "registration", "Registration ID"},
+            }},
+            {RPCResult::Type::OBJ, "tips", "Checked tips", {
+                {RPCResult::Type::STR_HEX, "litecoin", "Litecoin tip"},
+                {RPCResult::Type::STR_HEX, "sidechain", "Sidechain tip"},
+            }},
+            {RPCResult::Type::STR_HEX, "owner", "Owner program"},
+            {RPCResult::Type::NUM, "sequence", "Signed sequence"},
+            {RPCResult::Type::NUM, "fee", "Sidechain miner fee in litoshis"},
+            {RPCResult::Type::STR_HEX, "hex", "Complete signed transaction"},
+            {RPCResult::Type::STR_HEX, "txid", "Transaction ID in wire order"},
+            {RPCResult::Type::STR_HEX, "request", /*optional=*/true, "Request ID for a withdrawal or cancellation"},
+        }},
+        RPCExamples{HelpExampleCli("signlip007transaction",
+            "'{\"networkgenesis\":\"...\",\"registration\":\"...\"}' '{\"litecoin\":\"...\",\"sidechain\":\"...\"}' "
+            "witnessscript owner 0 100 '{\"type\":\"request\",\"destination\":\"...\",\"net\":10000,\"share\":500}'")},
+        [&](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            const auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return UniValue::VNULL;
+            const auto& args = request.params;
+            const auto scope = LIP007Scope(args[0]);
+            const auto& tips = args[1];
+            if (!tips.isObject() || tips.size() != 2 || !tips["litecoin"].isStr()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected both tip hashes");
+            }
+            const auto tip = ParseHashV(tips["litecoin"], "litecoin");
+            const uint256 sidechain{LIP007Bytes(tips["sidechain"], 32)};
+            const uint256 owner{LIP007Bytes(args[3], 32)};
+            const auto pubkey = LIP007PubKey(args[2], owner);
+            const auto sequence = args[4].isNum() ? ToIntegral<uint64_t>(args[4].getValStr()) : std::nullopt;
+            if (!sequence || *sequence == std::numeric_limits<uint64_t>::max()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid LIP007 sequence");
+            }
+            const CAmount fee = LIP007Amount(args[5]);
+
+            wallet->BlockUntilSyncedToCurrentChain();
+            std::vector<unsigned char> tx;
+            uint32_t reference{0};
+            const auto check = [&] {
+                using Status = interfaces::Chain::LIP007Signing;
+                switch (wallet->chain().checkLIP007Transaction(scope.first, scope.second, tip, sidechain, reference, tx)) {
+                case Status::STALE: throw JSONRPCError(RPC_VERIFY_ERROR, "Stale Litecoin or LIP007 tip");
+                case Status::UNAVAILABLE: throw JSONRPCError(RPC_IN_WARMUP, "LIP007 view unavailable");
+                case Status::UNSUPPORTED: throw JSONRPCError(RPC_INVALID_PARAMETER, "Unsupported LIP007 registration or profile");
+                case Status::INVALID: throw JSONRPCError(RPC_VERIFY_ERROR, "Invalid LIP007 sequence, balance or withdrawal state");
+                case Status::VALID: break;
+                }
+            };
+            check();
+            std::optional<uint256> request_id;
+            const auto payload = LIP007Payload(args[6], scope.second, owner, *sequence, fee, reference, request_id);
+            CVectorWriter out{SER_NETWORK, 0, tx, 0, uint8_t{1}, scope.second};
+            out.write(MakeByteSpan(pubkey));
+            out << *sequence << fee << static_cast<uint16_t>(payload.size());
+            out.write(MakeByteSpan(payload));
+            {
+                LOCK(wallet->cs_wallet);
+                EnsureWalletIsUnlocked(*wallet);
+                const auto managers = wallet->GetAllScriptPubKeyMans();
+                if (std::none_of(managers.begin(), managers.end(), [&](const auto* man) { return man->SignLIP007(pubkey, tx); })) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "No matching local signing key");
+                }
+            }
+            // Recheck the pair after signing and validate the completed bytes.
+            check();
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("scope", args[0]);
+            result.pushKV("tips", tips);
+            result.pushKV("owner", HexStr(owner));
+            result.pushKV("sequence", *sequence);
+            result.pushKV("fee", fee);
+            result.pushKV("hex", HexStr(tx));
+            result.pushKV("txid", HexStr(Hash(std::string_view{"LIP7/regtest/tx"}, tx)));
+            if (request_id) result.pushKV("request", HexStr(*request_id));
             return result;
         }};
 }

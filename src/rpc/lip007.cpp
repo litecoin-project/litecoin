@@ -189,7 +189,9 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
                 case lip005::Status::ACTIVE: state = "active"; break;
                 case lip005::Status::RETIRING: state = "retiring"; break;
                 }
-            } else if (chain) {
+            } else if (service->HasKnownActivation(snapshot)) {
+                // The registration activated on this branch and is no longer
+                // in the peg view. Its lifecycle is independent of local replay.
                 state = "retired";
             }
         }
@@ -203,6 +205,7 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
         result.pushKV("eligible", best != nullptr);
         result.pushKV("state", state);
         result.pushKV("syncing", service->Syncing());
+        if (service->UnsupportedProfile()) result.pushKV("reason", "unsupported-profile");
         return result;
     }
 
@@ -250,7 +253,13 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
     if (!tips.isObject() || tips.size() != 2 || !tips["litecoin"].isStr() || !tips["sidechain"].isStr()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected both tip hashes");
     }
-    if (chain->CheckTips(ParseHashV(tips["litecoin"], "litecoin"), ParseID(tips["sidechain"])) != ViewStatus::VALID) {
+    // Litecoin hashes use Core display order. Keep LIP007's malformed-hex
+    // error consistent with the wire-order sidechain ID.
+    const auto& litecoin_tip = tips["litecoin"].get_str();
+    if (litecoin_tip.size() != 64 || !IsHex(litecoin_tip)) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Expected a 32-byte Litecoin tip hash");
+    }
+    if (chain->CheckTips(uint256S(litecoin_tip), ParseID(tips["sidechain"])) != ViewStatus::VALID) {
         result.pushKV("status", "stale");
         return result;
     }
@@ -334,8 +343,9 @@ RPCHelpMan getlip007info()
     return Method(Action::INFO, "getlip007info",
                   "Inspect the selected sidechain and its committed Litecoin reference.\n"
                   "litecoinlag is the number of Litecoin blocks between the committed reference and the validated tip "
-                  "(heights.litecoin - reference.height), or null if either is unavailable.",
-                  {SCOPE}, "heights, reference, litecoinlag, state, eligible and syncing");
+                  "(heights.litecoin - reference.height), or null if either is unavailable. "
+                  "An incompatible registration reports reason=unsupported-profile with syncing and eligible both false.",
+                  {SCOPE}, "heights, reference, litecoinlag, state, eligible, syncing and optional reason");
 }
 
 RPCHelpMan getlip007account()

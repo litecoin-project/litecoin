@@ -22,6 +22,7 @@
 #include <policy/policy.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
+#include <script/descriptor.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test_framework/TxBuilder.h>
@@ -30,6 +31,7 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/receive.h>
+#include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
@@ -43,6 +45,7 @@ using node::UnlinkPrunedFiles;
 
 namespace wallet {
 RPCHelpMan approvelip005transaction();
+RPCHelpMan importaddress();
 RPCHelpMan importmulti();
 RPCHelpMan dumpwallet();
 RPCHelpMan importwallet();
@@ -568,6 +571,91 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK(!result.last_scanned_height);
         BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 0);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_importmulti_treasury, TestChain100Setup)
+{
+    const auto* tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    wallet->SetupLegacyScriptPubKeyMan();
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+        wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        wallet->SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
+    }
+    WalletContext context;
+    context.args = &m_args;
+    AddWallet(context, wallet);
+    const auto run_import = [&](const UniValue& item) {
+        UniValue entries(UniValue::VARR), options(UniValue::VOBJ);
+        entries.push_back(item);
+        options.pushKV("rescan", UniValue(false));
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(entries);
+        request.params.push_back(options);
+        return importmulti().HandleRequest(request);
+    };
+
+    const CScript treasury = lip005::TreasuryScript(uint256{1});
+    UniValue item(UniValue::VOBJ);
+    item.pushKV("timestamp", 0);
+    item.pushKV("watchonly", UniValue(true));
+    auto desc = item;
+    desc.pushKV("desc", InferDescriptor(treasury, DUMMY_SIGNING_PROVIDER)->ToString());
+    auto script = item;
+    script.pushKV("internal", UniValue(true));
+    script.pushKV("scriptPubKey", HexStr(treasury));
+    for (const auto& entry : {desc, script}) {
+        const auto result = run_import(entry);
+        BOOST_REQUIRE_EQUAL(result.size(), 1U);
+        BOOST_CHECK(!result[0]["success"].get_bool());
+        BOOST_CHECK_EQUAL(result[0]["error"]["code"].getInt<int>(), RPC_WALLET_ERROR);
+        BOOST_CHECK(!result[0].exists("warnings"));
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly());
+    }
+
+    const auto import_address = [&](const CScript& output, bool p2sh) {
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(HexStr(output));
+        request.params.push_back("");
+        request.params.push_back(UniValue(false)); // no rescan
+        request.params.push_back(UniValue(p2sh));
+        return importaddress().HandleRequest(request);
+    };
+    BOOST_CHECK_EXCEPTION(import_address(treasury, false), UniValue, [](const UniValue& error) {
+        return error["code"].getInt<int>() == RPC_WALLET_ERROR;
+    });
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly());
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveCScript(CScriptID(treasury)));
+    }
+
+    // Only the exact script is reserved. A wrapped script remains importable.
+    const CScript wrapped = GetScriptForDestination(ScriptHash(treasury));
+    item.pushKV("desc", InferDescriptor(wrapped, DUMMY_SIGNING_PROVIDER)->ToString());
+    const auto result = run_import(item);
+    BOOST_CHECK(result[0]["success"].get_bool());
+    const CScript redeem = lip005::TreasuryScript(uint256{2});
+    BOOST_CHECK(import_address(redeem, true).isNull());
+    {
+        LOCK(wallet->cs_wallet);
+        auto& legacy = *wallet->GetLegacyScriptPubKeyMan();
+        BOOST_CHECK(legacy.HaveCScript(CScriptID(redeem)));
+        BOOST_CHECK(legacy.HaveWatchOnly(GetScriptForDestination(ScriptHash(redeem))));
+        BOOST_CHECK(!legacy.HaveWatchOnly(redeem));
+        BOOST_CHECK(legacy.HaveWatchOnly(wrapped));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly(treasury));
+    }
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
 BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
