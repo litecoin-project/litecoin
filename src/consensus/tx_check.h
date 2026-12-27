@@ -15,6 +15,7 @@
 class CTransaction;
 class TxValidationState;
 
-bool CheckTransaction(const CTransaction& tx, TxValidationState& state);
+/** Only block validation may defer the Signet HogEx input requirement to the MWEB checks. */
+bool CheckTransaction(const CTransaction& tx, TxValidationState& state, bool allow_empty_hogex = false);
 
 #endif // BITCOIN_CONSENSUS_TX_CHECK_H

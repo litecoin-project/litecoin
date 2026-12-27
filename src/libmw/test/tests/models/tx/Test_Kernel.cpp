@@ -23,6 +23,10 @@ BOOST_AUTO_TEST_CASE(FeatureActivationHeights_Test)
     BOOST_REQUIRE_EQUAL(testnet_params->GetConsensus().mweb_pegout_feature_activation_height, 0);
     BOOST_REQUIRE_EQUAL(testnet_params->GetConsensus().mweb_extradata_feature_activation_height, 0);
 
+    const auto signet_params = CreateChainParams(*m_node.args, CBaseChainParams::SIGNET);
+    BOOST_REQUIRE_EQUAL(signet_params->GetConsensus().mweb_pegout_feature_activation_height, 0);
+    BOOST_REQUIRE_EQUAL(signet_params->GetConsensus().mweb_extradata_feature_activation_height, 0);
+
     const auto regtest_params = CreateChainParams(*m_node.args, CBaseChainParams::REGTEST);
     BOOST_REQUIRE_EQUAL(regtest_params->GetConsensus().mweb_pegout_feature_activation_height, 0);
     BOOST_REQUIRE_EQUAL(regtest_params->GetConsensus().mweb_extradata_feature_activation_height, 0);

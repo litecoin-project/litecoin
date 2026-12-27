@@ -4,6 +4,7 @@
 
 #include <util/system.h>
 
+#include <chainparamsbase.h>
 #include <clientversion.h>
 #include <fs.h>
 #include <hash.h> // For Hash()
@@ -977,6 +978,34 @@ BOOST_AUTO_TEST_CASE(util_GetChainName)
     BOOST_CHECK(test_args.ParseParameters(3, (char**)argv_both, error));
     test_args.ReadConfigString(testnetconf);
     BOOST_CHECK_THROW(test_args.GetChainName(), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(util_SignetConfig)
+{
+    TestArgsManager args;
+    SetupChainParamsBaseOptions(args);
+    args.SetupArgs({{"-port", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY}});
+    args.ReadConfigString("port=9333\n[test]\nport=19335\n[signet]\nport=39345\nsignetlegacy=1\n");
+
+    std::string error;
+    const char* signet[] = {"cmd", "-signet"};
+    BOOST_REQUIRE(args.ParseParameters(2, signet, error));
+    BOOST_REQUIRE_EQUAL(args.GetChainName(), CBaseChainParams::SIGNET);
+    args.SelectConfigNetwork(args.GetChainName());
+    BOOST_CHECK_EQUAL(args.GetIntArg("-port", 0), 39345);
+    BOOST_CHECK(args.GetBoolArg("-signetlegacy", false));
+
+    const char* overrides[] = {"cmd", "-chain=signet", "-port=39346", "-signetlegacy=0"};
+    BOOST_REQUIRE(args.ParseParameters(4, overrides, error));
+    BOOST_REQUIRE_EQUAL(args.GetChainName(), CBaseChainParams::SIGNET);
+    BOOST_CHECK_EQUAL(args.GetIntArg("-port", 0), 39346);
+    BOOST_CHECK(!args.GetBoolArg("-signetlegacy", true));
+
+    const char* testnet[] = {"cmd", "-testnet"};
+    BOOST_REQUIRE(args.ParseParameters(2, testnet, error));
+    args.SelectConfigNetwork(args.GetChainName());
+    BOOST_CHECK_EQUAL(args.GetIntArg("-port", 0), 19335);
+    BOOST_CHECK(!args.IsArgSet("-signetlegacy"));
 }
 
 // Test different ways settings can be merged, and verify results. This test can

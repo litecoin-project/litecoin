@@ -1,12 +1,12 @@
 # 1. Multisig Tutorial
 
-Currently, it is possible to create a multisig wallet using Bitcoin Core only.
+This tutorial uses Litecoin Signet to create and fund a multisig wallet.
+For background, see the [descriptors documentation](descriptors.md#multisig).
 
-Although there is already a brief explanation about the multisig in the [Descriptors documentation](https://github.com/bitcoin/bitcoin/blob/master/doc/descriptors.md#multisig), this tutorial proposes to use the signet (instead of regtest), bringing the reader closer to a real environment and explaining some functions in more detail.
+The examples use [jq](https://github.com/stedolan/jq) to extract values
+from RPC responses and store them in Bash variables.
 
-This tutorial uses [jq](https://github.com/stedolan/jq) JSON processor to process the results from RPC and stores the relevant values in bash variables. This makes the tutorial reproducible and easier to follow step by step.
-
-Before starting this tutorial, start the bitcoin node on the signet network.
+Start the Litecoin node on [Signet](../SIGNET.md).
 
 ```bash
 ./src/litecoind -signet -daemon
@@ -124,27 +124,23 @@ for ((n=1;n<=3;n++)); do ./src/litecoin-cli -signet loadwallet "participant_${n}
 
 ### 1.4 Fund the wallet
 
-The wallet can receive signet coins by generating a new address and passing it as parameters to `getcoins.py` script.
-
-This script will print a captcha in dot-matrix to the terminal, using unicode Braille characters. After solving the captcha, the coins will be sent directly to the address or wallet (according to the parameters).
-
-The url used by the script can also be accessed directly. At time of writing, the url is [`https://signetfaucet.com`](https://signetfaucet.com).
-
-Coins received by the wallet must have at least 1 confirmation before they can be spent. It is necessary to wait for a new block to be mined before continuing.
+Generate a receiving address for the multisig wallet. If your Litecoin Signet
+network has a compatible faucet, set `FAUCET_URL` to its claim endpoint and
+use [getcoins.py](../contrib/signet/README.md#getcoinspy) to request funds.
 
 ```bash
 receiving_address=$(./src/litecoin-cli -signet -rpcwallet="multisig_wallet_01" getnewaddress)
-
-./contrib/signet/getcoins.py -c ./src/litecoin-cli -a $receiving_address
+./contrib/signet/getcoins.py --faucet "$FAUCET_URL" --addr "$receiving_address"
 ```
 
-To copy the receiving address onto the clipboard, use the following command. This can be useful when getting coins via the signet faucet mentioned above.
+Alternatively, send funds from another wallet on the same Signet. To copy
+the address to the clipboard, run
 
 ```bash
 echo -n "$receiving_address" | xclip -sel clip
 ```
 
-The `getbalances` RPC may be used to check the balance. Coins with `trusted` status can be spent.
+Wait for the funding transaction to confirm. Check `getbalances` for a `trusted` balance before continuing.
 
 ```bash
 ./src/litecoin-cli -signet -rpcwallet="multisig_wallet_01" getbalances

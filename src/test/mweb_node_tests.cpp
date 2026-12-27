@@ -3,7 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/merkle.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <dbwrapper.h>
 #include <mweb/mweb_node.h>
@@ -22,6 +24,7 @@
 #include <test/util/setup_common.h>
 #include <undo.h>
 #include <validation.h>
+#include <versionbits.h>
 
 #include <test_framework/Miner.h>
 #include <test_framework/TxBuilder.h>
@@ -301,17 +304,20 @@ struct ExitOnlyMWEBNodeTestingSetup : public MWEBNodeTestingSetup
 class MWEBActivationBoundaryTestingSetup : public TestingSetup
 {
 public:
-    MWEBActivationBoundaryTestingSetup()
-        : TestingSetup{
-              CBaseChainParams::REGTEST,
-              {"-vbparams=mweb:0:0:0:144"}},
+    MWEBActivationBoundaryTestingSetup(const std::string& chain, const std::vector<const char*>& args)
+        : TestingSetup{chain, args},
           m_db{std::make_unique<CDBWrapper>(m_path_root / "mweb_activation_db", 1 << 15)},
           m_miner{m_path_root / "mweb_activation_miner"}
     {
-        m_chain.reserve(432);
-        for (int height = 0; height < 432; ++height) {
+        const auto& consensus = m_node.chainman->GetConsensus();
+        const int window = consensus.nMinerConfirmationWindow;
+        m_chain.reserve(3 * window);
+        for (int height = 0; height < 3 * window; ++height) {
             auto index = std::make_unique<CBlockIndex>();
             index->nHeight = height;
+            if (consensus.signet_blocks && height >= window) {
+                index->nVersion = VERSIONBITS_TOP_BITS | VersionBitsCache::Mask(consensus, Consensus::DEPLOYMENT_MWEB);
+            }
             index->pprev = m_chain.empty() ? nullptr : m_chain.back().get();
             m_chain.push_back(std::move(index));
         }
@@ -331,7 +337,7 @@ public:
     CBlock BuildFirstMWEBBlock(const std::vector<test::Tx>& transactions = {})
     {
         return BuildCanonicalBlock(
-            m_miner.MineBlock(432, transactions),
+            m_miner.MineBlock(PreviousBlock()->nHeight + 1, transactions),
             std::nullopt,
             /*previous_mweb_amount=*/0);
     }
@@ -341,6 +347,11 @@ public:
     mw::CoinsViewDB::Ptr m_base_view;
     mw::CoinsViewCache::Ptr m_view;
     test::Miner m_miner;
+};
+
+struct RegtestActivationSetup : MWEBActivationBoundaryTestingSetup
+{
+    RegtestActivationSetup() : MWEBActivationBoundaryTestingSetup{CBaseChainParams::REGTEST, {"-vbparams=mweb:0:0:0:144"}} {}
 };
 
 CMutableTransaction HybridPeginTransaction(
@@ -1002,11 +1013,46 @@ BOOST_AUTO_TEST_CASE(InvalidMWEBSignatureIncludesConsensusErrorInRejectReason)
 
 BOOST_AUTO_TEST_SUITE_END()
 
-BOOST_FIXTURE_TEST_SUITE(mweb_node_activation_tests, MWEBActivationBoundaryTestingSetup)
+BOOST_AUTO_TEST_SUITE(mweb_node_activation_tests)
+
+BOOST_AUTO_TEST_CASE(FirstSignetHogExWithoutPegins)
+{
+    MWEBActivationBoundaryTestingSetup setup{CBaseChainParams::SIGNET, {}};
+    auto& chainman = *Assert(setup.m_node.chainman);
+    const CBlockIndex* prev = setup.PreviousBlock();
+    BOOST_REQUIRE_EQUAL(prev->nHeight, 6047);
+    BOOST_REQUIRE(!DeploymentActiveAt(*prev, chainman, Consensus::DEPLOYMENT_MWEB));
+    BOOST_REQUIRE(DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_MWEB));
+
+    CBlock block = setup.BuildFirstMWEBBlock();
+    CMutableTransaction coinbase{*block.vtx.front()};
+    coinbase.vin.front().scriptSig = CScript() << 6048 << OP_0;
+    ReplaceTransaction(block, 0, std::move(coinbase));
+    BOOST_REQUIRE(block.vtx.back()->IsHogEx());
+    BOOST_REQUIRE(block.vtx.back()->vin.empty());
+
+    BlockValidationState block_state;
+    BOOST_REQUIRE_MESSAGE(CheckBlock(block, block_state, chainman.GetConsensus(),
+                                     /*fCheckPOW=*/false, /*fCheckMerkleRoot=*/false), block_state.ToString());
+    BlockValidationState connect_state;
+    CBlockUndo undo;
+    BOOST_REQUIRE_MESSAGE(MWEB::Node::ConnectBlock(
+        block, chainman.GetConsensus(), chainman, prev, undo, *setup.m_view, connect_state),
+        connect_state.ToString());
+
+    // The exception is specific to a Signet block, never a standalone transaction.
+    TxValidationState tx_state;
+    BOOST_CHECK(!CheckTransaction(*block.vtx.back(), tx_state));
+    BOOST_CHECK_EQUAL(tx_state.GetRejectReason(), "bad-txns-vin-empty");
+    const auto regtest = CreateChainParams(*setup.m_node.args, CBaseChainParams::REGTEST);
+    BlockValidationState regtest_state;
+    BOOST_CHECK(!CheckBlock(block, regtest_state, regtest->GetConsensus(), false, false));
+    BOOST_CHECK_EQUAL(regtest_state.GetRejectReason(), "bad-txns-vin-empty");
+}
 
 // At the activation boundary, the first HogEx spends only the pegin and has no previous HogAddr input.
 // The block passes contextual validation and connects its MWEB output successfully.
-BOOST_AUTO_TEST_CASE(FirstHogExUsesOnlyPeginInputs)
+BOOST_FIXTURE_TEST_CASE(FirstHogExUsesOnlyPeginInputs, RegtestActivationSetup)
 {
     const test::Tx transaction = test::Tx::CreatePegIn(PEGIN_AMOUNT);
     const CBlock block = BuildFirstMWEBBlock({transaction});

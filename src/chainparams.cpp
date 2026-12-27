@@ -311,6 +311,13 @@ public:
     }
 };
 
+static CBlock CreateSignetGenesisBlock()
+{
+    const char* pszTimestamp = "Litecoin Signet 27/Apr/2026 - A predictable test network for Litecoin";
+    const CScript genesisOutputScript = CScript() << ParseHex("040184710fa689ad5023690c80f3a49c8f13f8d45b8c857fbcbc8bc4a8e4d3eb4b10f4d4604fa08dce601aaf0f470216fe1b51850b4acf21b179c45070ac7b03a9") << OP_CHECKSIG;
+    return CreateGenesisBlock(pszTimestamp, genesisOutputScript, 1777248000, 1603, 0x1f00ffff, 1, 50 * COIN);
+}
+
 /**
  * Signet: test network with an additional consensus parameter (see BIP325).
  */
@@ -319,27 +326,25 @@ class SigNetParams : public CChainParams
 public:
     explicit SigNetParams(const ArgsManager& args)
     {
-        std::vector<uint8_t> bin;
-        vSeeds.clear();
-
-        if (!args.IsArgSet("-signetchallenge")) {
-            bin = ParseHex("512103ad5e0edad18cb1f0fc0d28a3d4f1f3e445640337489abb10404f2d1e086be430210359ef5021964fe22d6f8e05b2463c9540ce96883fe3b278760f048f5189f2e6c452ae");
-        } else {
-            const auto signet_challenge = args.GetArgs("-signetchallenge");
-            if (signet_challenge.size() != 1) {
-                throw std::runtime_error(strprintf("%s: -signetchallenge cannot be multiple values.", __func__));
-            }
-            bin = ParseHex(signet_challenge[0]);
-            LogPrintf("Signet with challenge %s\n", signet_challenge[0]);
-        }
-
-        if (args.IsArgSet("-signetseednode")) {
-            vSeeds = args.GetArgs("-signetseednode");
-        }
-
+        // The original Litecoin Signet has a different genesis and difficulty schedule.
+        const bool legacy = args.GetBoolArg("-signetlegacy", false);
         strNetworkID = CBaseChainParams::SIGNET;
         consensus.signet_blocks = true;
-        consensus.signet_challenge.assign(bin.begin(), bin.end());
+        const auto challenges = args.GetArgs("-signetchallenge");
+        if (challenges.size() > 1) {
+            throw std::runtime_error("-signetchallenge cannot be multiple values.");
+        }
+        if (!challenges.empty()) {
+            if (!IsHex(challenges.front())) {
+                throw std::runtime_error(strprintf("Invalid -signetchallenge '%s'. Must be hex.", challenges.front()));
+            }
+            consensus.signet_challenge = ParseHex(challenges.front());
+        } else if (legacy) {
+            consensus.signet_challenge = ParseHex("512103ad5e0edad18cb1f0fc0d28a3d4f1f3e445640337489abb10404f2d1e086be430210359ef5021964fe22d6f8e05b2463c9540ce96883fe3b278760f048f5189f2e6c452ae");
+        } else {
+            consensus.signet_challenge = {OP_TRUE};
+        }
+
         consensus.nSubsidyHalvingInterval = 840000;
         consensus.BIP34Height = 1;
         consensus.BIP34Hash = uint256{};
@@ -348,13 +353,15 @@ public:
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
         consensus.MinBIP9WarningHeight = 0;
-        consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        consensus.powLimit = legacy
+            ? uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+            : uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 3.5 * 24 * 60 * 60; // 3.5 days
         consensus.nPowTargetSpacing = 2.5 * 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
-        consensus.fPowNoRetargeting = true;
-        consensus.nRuleChangeActivationThreshold = 108;
-        consensus.nMinerConfirmationWindow = 144;
+        consensus.fPowNoRetargeting = legacy;
+        consensus.nRuleChangeActivationThreshold = legacy ? 108 : 1512;
+        consensus.nMinerConfirmationWindow = legacy ? 144 : 2016;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -363,9 +370,18 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
 
-        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].bit = 4;
-        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
-        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        auto& mweb = consensus.vDeployments[Consensus::DEPLOYMENT_MWEB];
+        mweb.bit = 4;
+        if (legacy) {
+            mweb.nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+            mweb.nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        } else {
+            // Both time fields must be zero for height-based signalling.
+            mweb.nStartTime = 0;
+            mweb.nTimeout = 0;
+            mweb.nStartHeight = 0;
+            mweb.nTimeoutHeight = Consensus::BIP9Deployment::NO_TIMEOUT;
+        }
 
         // Dormant pegout-only deployment. Activation requires a separate decision.
         consensus.vDeployments[Consensus::DEPLOYMENT_MWEB_EXIT].bit = 5;
@@ -383,11 +399,20 @@ public:
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
-        genesis = CreateGenesisBlock(1598918400, 0, 0x207fffff, 1, 50 * COIN);
-        consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256S("0x5557c281d5f0f394bd38c9c4c6bd641d2920ffae34a3c7713da43eb2ce80a4aa"));
-        assert(genesis.hashMerkleRoot == uint256S("0x97ddfbbae6be97fd6cdf3e7ca13232a3afff2353e29badfab7f73011edd4ced9"));
+        if (legacy) {
+            genesis = CreateGenesisBlock(1598918400, 0, 0x207fffff, 1, 50 * COIN);
+            consensus.hashGenesisBlock = genesis.GetHash();
+            assert(consensus.hashGenesisBlock == uint256S("0x5557c281d5f0f394bd38c9c4c6bd641d2920ffae34a3c7713da43eb2ce80a4aa"));
+            assert(genesis.hashMerkleRoot == uint256S("0x97ddfbbae6be97fd6cdf3e7ca13232a3afff2353e29badfab7f73011edd4ced9"));
+        } else {
+            genesis = CreateSignetGenesisBlock();
+            consensus.hashGenesisBlock = genesis.GetHash();
+            assert(consensus.hashGenesisBlock == uint256S("0x41b5ad040995f9deab05f0a61c0e992164f6e689a8ea32a4b7450bd313210a43"));
+            assert(genesis.hashMerkleRoot == uint256S("0x99d360668018416a453d5c2bba870f1846a4f5969b7e80ecaf3aa444a825d8dd"));
+            checkpointData = {{{0, consensus.hashGenesisBlock}}};
+        }
 
+        vSeeds.clear();
         vFixedSeeds.clear();
 
         chainTxData = ChainTxData{
@@ -407,7 +432,7 @@ public:
         mweb_hrp = "tmweb";
 
         fDefaultConsistencyChecks = false;
-        fRequireStandard = true;
+        fRequireStandard = legacy;
         m_is_test_chain = true;
         m_is_mockable_chain = false;
     }

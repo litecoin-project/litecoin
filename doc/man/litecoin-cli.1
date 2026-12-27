@@ -150,21 +150,22 @@ signet, regtest
 .HP
 \fB\-signet\fR
 .IP
-Use the signet chain. Equivalent to \fB\-chain\fR=\fI\,signet\/\fR. Note that the network
-is defined by the \fB\-signetchallenge\fR parameter
+Use the signet chain. Equivalent to \fB\-chain\fR=\fI\,signet\/\fR.
 .HP
-\fB\-signetchallenge\fR
+\fB\-signetchallenge=\fR<hex>
 .IP
-Blocks must satisfy the given script to be considered valid (only for
-signet networks; defaults to the global default signet test
-network challenge)
+Require signet blocks to satisfy this script (default: OP_TRUE, or the
+original challenge with \fB\-signetlegacy\fR)
 .HP
-\fB\-signetseednode\fR
+\fB\-signetlegacy\fR
 .IP
-Specify a seed node for the signet network, in the hostname[:port]
-format, e.g. sig.net:1234 (may be used multiple times to specify
-multiple seed nodes; defaults to the global default signet test
-network seed node(s))
+Use the original Litecoin signet genesis, rules and default challenge
+with an existing signet directory (only with \fB\-signet\fR)
+.HP
+\fB\-signetseednode=\fR<host[:port]>
+.IP
+Specify a seed node for signet (may be used multiple times, no default
+seeds)
 .HP
 \fB\-testnet\fR
 .IP

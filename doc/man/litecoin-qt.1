@@ -25,7 +25,9 @@ and potentially skip their script verification (0 to verify all,
 default:
 62e2e3d21343a00994d38a63524867507dbeee6850e8fbf02e9c47a3ccf82f24,
 testnet:
-4a280c0e150e3b74ebe19618e6394548c8a39d5549fd9941b9c431c73822fbd5)
+4a280c0e150e3b74ebe19618e6394548c8a39d5549fd9941b9c431c73822fbd5,
+signet:
+0000000000000000000000000000000000000000000000000000000000000000)
 .HP
 \fB\-blockfilterindex=\fR<type>
 .IP
@@ -216,7 +218,7 @@ Bind to given address and always listen on it (default: 0.0.0.0). Use
 [host]:port notation for IPv6. Append =onion to tag any incoming
 connections to that address and port as incoming Tor connections
 (default: 127.0.0.1:9333=onion, testnet: 127.0.0.1:19335=onion,
-regtest: 127.0.0.1:19444=onion)
+signet: 127.0.0.1:39336=onion, regtest: 127.0.0.1:19444=onion)
 .HP
 \fB\-cjdnsreachable\fR
 .IP
@@ -340,8 +342,9 @@ Support filtering of blocks and transaction with bloom filters (default:
 \fB\-port=\fR<port>
 .IP
 Listen for connections on <port>. Nodes not using the default ports
-(default: 9333, testnet: 19335, regtest: 19444) are unlikely to
-get incoming connections. Not relevant for I2P (see doc/i2p.md).
+(default: 9333, testnet: 19335, signet: 39335, regtest: 19444)
+are unlikely to get incoming connections. Not relevant for I2P
+(see doc/i2p.md).
 .HP
 \fB\-proxy=\fR<ip:port>
 .IP
@@ -630,21 +633,22 @@ signet, regtest
 .HP
 \fB\-signet\fR
 .IP
-Use the signet chain. Equivalent to \fB\-chain\fR=\fI\,signet\/\fR. Note that the network
-is defined by the \fB\-signetchallenge\fR parameter
+Use the signet chain. Equivalent to \fB\-chain\fR=\fI\,signet\/\fR.
 .HP
-\fB\-signetchallenge\fR
+\fB\-signetchallenge=\fR<hex>
 .IP
-Blocks must satisfy the given script to be considered valid (only for
-signet networks; defaults to the global default signet test
-network challenge)
+Require signet blocks to satisfy this script (default: OP_TRUE, or the
+original challenge with \fB\-signetlegacy\fR)
 .HP
-\fB\-signetseednode\fR
+\fB\-signetlegacy\fR
 .IP
-Specify a seed node for the signet network, in the hostname[:port]
-format, e.g. sig.net:1234 (may be used multiple times to specify
-multiple seed nodes; defaults to the global default signet test
-network seed node(s))
+Use the original Litecoin signet genesis, rules and default challenge
+with an existing signet directory (only with \fB\-signet\fR)
+.HP
+\fB\-signetseednode=\fR<host[:port]>
+.IP
+Specify a seed node for signet (may be used multiple times, no default
+seeds)
 .HP
 \fB\-testnet\fR
 .IP
@@ -752,7 +756,7 @@ Password for JSON\-RPC connections
 \fB\-rpcport=\fR<port>
 .IP
 Listen for JSON\-RPC connections on <port> (default: 9332, testnet:
-19332, regtest: 19443)
+19332, signet: 39332, regtest: 19443)
 .HP
 \fB\-rpcserialversion\fR
 .IP

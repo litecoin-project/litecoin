@@ -406,6 +406,8 @@ struct Peer {
 
     /** Time of the last getheaders message to this peer */
     NodeClock::time_point m_last_getheaders_timestamp{};
+    /** Our first ordinary Signet getheaders is still unanswered. */
+    bool m_signet_initial_headers_pending{false};
 
     /** Protects m_headers_sync **/
     Mutex m_headers_sync_mutex;
@@ -3168,6 +3170,7 @@ bool PeerManagerImpl::MaybeSendGetHeaders(CNode& pfrom, const CBlockLocator& loc
     if (current_time - peer.m_last_getheaders_timestamp > HEADERS_RESPONSE_TIME) {
         m_connman.PushMessage(&pfrom, msgMaker.Make(NetMsgType::GETHEADERS, locator, uint256()));
         peer.m_last_getheaders_timestamp = current_time;
+        peer.m_signet_initial_headers_pending = false;
         return true;
     }
     return false;
@@ -4322,6 +4325,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                         presync_height = m_headers_presync_resume_state->GetPresyncHeight();
                     }
                 }
+                // Core Plus ignores getheaders during initial download, including
+                // after an idle chain resumes. Retry once on a new block announcement.
+                // MaybeSendGetHeaders clears the flag when it sends the retry.
+                if (peer->m_signet_initial_headers_pending && !presync_height) {
+                    peer->m_last_getheaders_timestamp = {};
+                }
                 if (MaybeSendGetHeaders(pfrom, locator, *peer)) {
                     LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n",
                             presync_height.value_or(m_chainman.m_best_header->nHeight), best_block->ToString(),
@@ -5161,6 +5170,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // Assume that this is in response to any outstanding getheaders
         // request we may have sent, and clear out the time of our last request
         peer->m_last_getheaders_timestamp = {};
+        peer->m_signet_initial_headers_pending = false;
 
         std::vector<CBlockHeader> headers;
 
@@ -6157,6 +6167,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                         LogPrint(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", pindexStart->nHeight, pto->GetId(), peer->m_starting_height);
                     }
 
+                    peer->m_signet_initial_headers_pending = consensusParams.signet_blocks && !presync_height;
                     state.fSyncStarted = true;
                     state.m_headers_sync_timeout = current_time + HEADERS_DOWNLOAD_TIMEOUT_BASE +
                         (

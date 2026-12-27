@@ -47,6 +47,15 @@ BOOST_AUTO_TEST_CASE(cnode_listen_port)
     BOOST_CHECK(port == altPort);
 }
 
+BOOST_AUTO_TEST_CASE(signet_listen_port)
+{
+    const auto signet = CreateChainParams(gArgs, CBaseChainParams::SIGNET);
+    const auto base = CreateBaseChainParams(CBaseChainParams::SIGNET);
+    BOOST_CHECK_EQUAL(signet->GetDefaultPort(), 39335);
+    BOOST_CHECK_EQUAL(base->RPCPort(), 39332);
+    BOOST_CHECK_NE(base->OnionServiceTargetPort(), signet->GetDefaultPort());
+}
+
 BOOST_AUTO_TEST_CASE(cnode_simple_test)
 {
     NodeId id = 0;

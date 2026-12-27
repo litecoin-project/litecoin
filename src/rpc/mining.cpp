@@ -365,10 +365,10 @@ static RPCHelpMan generateblock()
         block = blocktemplate->block;
     }
 
-    CHECK_NONFATAL(block.vtx.size() == 1);
-
-    // Add transactions
-    block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
+    // An empty template contains the coinbase and, once MWEB is active,
+    // a mandatory final HogEx. Keep the caller's transactions between them.
+    CHECK_NONFATAL(block.vtx.size() == (block.GetHogEx() ? 2U : 1U));
+    block.vtx.insert(block.vtx.begin() + 1, txs.begin(), txs.end());
     RegenerateCommitments(block, chainman);
 
     {
@@ -409,7 +409,8 @@ static RPCHelpMan getmininginfo()
                         {RPCResult::Type::NUM, "difficulty", "The current difficulty"},
                         {RPCResult::Type::NUM, "networkhashps", "The network hashes per second"},
                         {RPCResult::Type::NUM, "pooledtx", "The size of the mempool"},
-                        {RPCResult::Type::STR, "chain", "current network name (main, test, regtest)"},
+                        {RPCResult::Type::STR, "chain", "current network name (main, test, signet, regtest)"},
+                        {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "The active block challenge in hexadecimal, only on signet"},
                         {RPCResult::Type::STR, "warnings", "any network and blockchain warnings"},
                     }},
                 RPCExamples{
@@ -433,6 +434,9 @@ static RPCHelpMan getmininginfo()
     obj.pushKV("networkhashps",    getnetworkhashps().HandleRequest(request));
     obj.pushKV("pooledtx",         (uint64_t)mempool.size());
     obj.pushKV("chain", chainman.GetParams().NetworkIDString());
+    if (chainman.GetConsensus().signet_blocks) {
+        obj.pushKV("signet_challenge", HexStr(chainman.GetConsensus().signet_challenge));
+    }
     obj.pushKV("warnings",         GetWarnings(false).original);
     return obj;
 },
@@ -678,6 +682,13 @@ static RPCHelpMan getblocktemplate()
     static unsigned int nTransactionsUpdatedLast;
     const CTxMemPool& mempool = EnsureMemPool(node);
 
+    // Report missing Signet rules even when the requested tip has not changed.
+    const Consensus::Params& consensusParams = chainman.GetParams().GetConsensus();
+    const bool missing_rules = !setClientRules.count("segwit") || !setClientRules.count("mweb");
+    if (consensusParams.signet_blocks && (missing_rules || !setClientRules.count("signet"))) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate on Signet requires all three rules (call with {\"rules\": [\"signet\", \"mweb\", \"segwit\"]})");
+    }
+
     if (!lpval.isNull())
     {
         // Wait to respond until either the best block changes, OR a minute has passed and there are more transactions
@@ -725,14 +736,7 @@ static RPCHelpMan getblocktemplate()
         // TODO: Maybe recheck connections/IBD and (if something wrong) send an expires-immediately template to stop miners?
     }
 
-    const Consensus::Params& consensusParams = chainman.GetParams().GetConsensus();
-
-    if (consensusParams.signet_blocks && setClientRules.count("signet") != 1) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate must be called with the signet rule set (call with {\"rules\": [\"signet\"]})");
-    }
-
-    // GBT must be called with 'segwit' and 'mweb' set in the rules
-    if (setClientRules.count("segwit") != 1 || setClientRules.count("mweb") != 1) {
+    if (missing_rules) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate must be called with the segwit & mweb rule set (call with {\"rules\": [\"mweb\", \"segwit\"]})");
     }
 
