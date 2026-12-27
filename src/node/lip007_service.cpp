@@ -8,6 +8,7 @@
 #include <logging.h>
 #include <node/blockstorage.h>
 #include <node/lip007_journal.h>
+#include <txdb.h>
 #include <util/strencodings.h>
 #include <util/system.h>
 #include <validation.h>
@@ -29,8 +30,13 @@ class Service::Store
     bool m_checkpoint_pending{false};
     std::optional<std::pair<uint256, uint256>> m_checkpoint;
 public:
+    static fs::path Directory(const fs::path& base, const uint256& network, const uint256& registration)
+    {
+        return base / "sidechains" / fs::PathFromString(HexStr(network)) / fs::PathFromString(HexStr(registration));
+    }
+
     Store(const fs::path& base, const uint256& network, const uint256& registration)
-        : m_dir{base / "sidechains" / fs::PathFromString(HexStr(network)) / fs::PathFromString(HexStr(registration))}
+        : m_dir{Directory(base, network, registration)}
     {
         const bool fresh = TryCreateDirectories(m_dir);
         if (!LockDirectory(m_dir, ".lock")) throw std::runtime_error("LIP007 instance is already locked");
@@ -183,6 +189,7 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
         return coins.GetLIP005Undo(index->GetBlockHash(), record) && record.height == index->nHeight &&
                record.parent == index->pprev->GetBlockHash() && record.checksum == record.Checksum(index->GetBlockHash());
     };
+    std::optional<lip005::RegistrationState> cached;
     if (!m_store || !HasKnownActivation(snapshot)) {
         // Resolve the registration from validated Litecoin state before even
         // creating the instance directory. A closed slot may have been reused:
@@ -191,7 +198,23 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
         lip005::UndoRecord record;
         const uint64_t earliest = static_cast<uint64_t>(tip->activation) + lip005::LIFECYCLE_WINDOW;
         for (const auto* index = manager.ActiveTip(); !reg && static_cast<uint64_t>(index->nHeight) > earliest; index = index->pprev) {
-            if (!read_undo(index, record)) return false;
+            if (!read_undo(index, record)) {
+                // While this registration was disabled, pruning could pass its
+                // closure. Only an existing journal can supply the activation.
+                // Check its ancestry and profile below, then replay the same
+                // contiguous events and checkpoints as on a normal restart.
+                // Reimporting a Litecoin block restores its data without
+                // rebuilding the peg undo erased at the prune cursor.
+                if (!manager.ActiveChainstate().CoinsDB().IsLIP005UndoPruned(*manager.ActiveTip(), *index)) return false;
+                if (!m_store) {
+                    if (!fs::exists(Store::Directory(m_base, network, registration) / "chain" / "CURRENT")) return false;
+                    m_store = std::make_unique<Store>(m_base, network, registration);
+                }
+                cached = m_store->Journal(registration).Activation(snapshot, tip->activation);
+                if (!cached) return false;
+                reg = &*cached;
+                break;
+            }
             const auto removed = record.undo.removed.find(registration);
             if (removed != record.undo.removed.end()) reg = &removed->second;
         }
@@ -212,7 +235,8 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
     }
     auto journal = m_store->Journal(registration);
     if (!m_chain) {
-        if (const auto cached = journal.Activation(snapshot, tip->activation)) {
+        if (!cached) cached = journal.Activation(snapshot, tip->activation, m_activation->hash);
+        if (cached) {
             if (!snapshot.active(cached->origin.height, cached->origin.block)) return false;
             lip005::State activation;
             activation.registrations.emplace(registration, *cached);
@@ -262,7 +286,8 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
     }
     if (!m_chain) return false;
     try {
-        journal.Append(activation ? &*activation : nullptr, m_history.empty() ? nullptr : &m_history.rbegin()->second, added);
+        journal.Append(tip->activation, activation ? &*activation : nullptr,
+                       m_history.empty() ? nullptr : &m_history.rbegin()->second, added);
     } catch (...) {
         m_storage_failed = true;
         throw;

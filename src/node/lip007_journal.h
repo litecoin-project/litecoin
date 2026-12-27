@@ -24,9 +24,12 @@ public:
 
     /** Persist a contiguous extension before publishing it. Each record refers
      * to its parent. Dropping the suffix restores that parent's own history. */
-    void Append(const lip005::RegistrationState* activation, const PegBlock* previous,
+    void Append(uint32_t deployment, const lip005::RegistrationState* activation, const PegBlock* previous,
                 const std::map<uint32_t, PegBlock>& blocks);
-    std::optional<lip005::RegistrationState> Activation(const LitecoinSnapshot& tip, uint32_t deployment) const;
+    /** Older activations without a deployment height need independent confirmation
+     * by Litecoin state or its undo before they can be reused. */
+    std::optional<lip005::RegistrationState> Activation(const LitecoinSnapshot& tip, uint32_t deployment,
+                                                       const std::optional<uint256>& confirmed = {});
     std::optional<PegBlock> Load(uint32_t height, const uint256& hash, const uint256& parent,
                                  const PegBlock* previous) const;
 

@@ -1833,10 +1833,9 @@ RPCHelpMan walletprocesspsbt()
     };
 }
 
-// A deposit has a fixed absolute fee and at most 16 ordinary inputs. Prefer
-// an exact match, then the smallest single coin covering spendable change.
-// Otherwise consume the largest coin and repeat for the remaining amount.
-static CAmount FundLIP005Deposit(CWallet& wallet, CMutableTransaction& tx, CAmount target, bool watch_only)
+// A deposit has a fixed absolute fee and at most 16 ordinary inputs.
+static CAmount FundLIP005Deposit(CWallet& wallet, CMutableTransaction& tx, CAmount target, bool watch_only,
+                                const util::Result<CTxDestination>& change_dest)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     CCoinControl control;
@@ -1848,20 +1847,50 @@ static CAmount FundLIP005Deposit(CWallet& wallet, CMutableTransaction& tx, CAmou
     coins.erase(std::remove_if(coins.begin(), coins.end(), [](const auto& coin) { return !coin.IsSolvable(); }), coins.end());
     std::sort(coins.begin(), coins.end(), [](const auto& a, const auto& b) { return a.GetValue() < b.GetValue(); });
 
-    const CTxOut example{0, GetScriptForDestination(WitnessV0KeyHash{})};
-    const CAmount dust = GetDustThreshold(example, wallet.chain().relayDustFee());
+    // An internal bech32 descriptor may produce P2WPKH or P2WSH. A wallet
+    // without a change descriptor can still fund an exact match.
+    const CAmount dust = change_dest ? GetDustThreshold(CTxOut{0, GetScriptForDestination(*change_dest)}, wallet.chain().relayDustFee()) : MAX_MONEY;
+    const size_t first_input = tx.vin.size(); // A top-up already has the treasury input.
+    constexpr size_t MAX_INPUTS{16};
+    const auto less = [](const auto& coin, CAmount value) { return coin.GetValue() < value; };
+
+    // Prefer an exact match, then the smallest coin covering spendable
+    // change. Otherwise take the largest and repeat on the remaining prefix.
     CAmount change = -target;
-    for (int i = 0; i < 16 && !coins.empty(); ++i) {
-        const auto less = [](const auto& coin, CAmount value) { return coin.GetValue() < value; };
-        auto next = std::lower_bound(coins.begin(), coins.end(), -change, less);
-        if (next != coins.end() && next->GetValue() != -change) {
-            next = std::lower_bound(next, coins.end(), dust - change, less);
+    auto end = coins.end();
+    for (size_t i = 0; i < MAX_INPUTS && end != coins.begin(); ++i) {
+        auto next = std::lower_bound(coins.begin(), end, -change, less);
+        if (next != end && next->GetValue() != -change) {
+            next = std::lower_bound(next, end, dust - change, less);
         }
-        if (next == coins.end()) next = std::prev(coins.end());
+        if (next == end) next = --end;
         tx.vin.emplace_back(next->GetID().ToOutPoint());
         change += next->GetValue();
         if (change == 0 || change >= dust) return change;
-        coins.erase(next);
+    }
+
+    // If the largest possible sum leaves dust, only an exact subset can
+    // work. Bound both depth and work, skipping equal-valued alternatives.
+    if (change > 0) {
+        tx.vin.resize(first_input);
+        size_t attempts{100000};
+        const auto exact = [&](auto&& self, auto limit, CAmount remaining, size_t slots) -> bool {
+            auto it = std::upper_bound(coins.begin(), limit, remaining,
+                                       [](CAmount value, const auto& coin) { return value < coin.GetValue(); });
+            while (it != coins.begin() && attempts) {
+                --it;
+                const CAmount value = it->GetValue();
+                if (value * static_cast<CAmount>(slots) < remaining) break;
+                --attempts;
+                tx.vin.emplace_back(it->GetID().ToOutPoint());
+                if (value == remaining || (slots > 1 && self(self, it, remaining - value, slots - 1))) return true;
+                tx.vin.pop_back();
+                it = std::lower_bound(coins.begin(), it, value, less);
+            }
+            return false;
+        };
+        if (exact(exact, coins.end(), target, MAX_INPUTS)) return 0;
+        if (!change_dest) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(change_dest).original);
     }
     throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Cannot fund this deposit and exact fee with up to 16 confirmed native v0 inputs and non-dust change");
 }
@@ -1926,18 +1955,15 @@ RPCHelpMan walletcreatefundedlip005psbt()
             CMutableTransaction tx;
             tx.nVersion = 2;
             if (!vault.first.IsNull()) tx.vin.emplace_back(vault.first);
-            const CAmount change = FundLIP005Deposit(*wallet, tx, amount + fee, watch_only);
+            ReserveDestination reserved{wallet.get(), OutputType::BECH32};
+            const auto dest = reserved.GetReservedDestination(/*internal=*/true);
+            const CAmount change = FundLIP005Deposit(*wallet, tx, amount + fee, watch_only, dest);
             tx.vout.emplace_back(vault.second + amount, lip005::TreasuryScript(registration));
             tx.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{registration, program}));
-            ReserveDestination reserved{wallet.get(), OutputType::BECH32};
             UniValue result{UniValue::VOBJ};
             if (change) {
-                const auto dest = reserved.GetReservedDestination(/*internal=*/true);
                 if (!dest) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(dest).original);
                 tx.vout.emplace_back(change, GetScriptForDestination(*dest));
-                if (IsDust(tx.vout.back(), wallet->chain().relayDustFee())) {
-                    throw JSONRPCError(RPC_WALLET_ERROR, "Change would be dust at the requested fee");
-                }
                 result.pushKV("changeaddress", EncodeDestination(*dest));
             }
 

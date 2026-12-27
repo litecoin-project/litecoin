@@ -19,6 +19,7 @@
 
 static constexpr uint8_t DB_COIN{'C'};
 static constexpr uint8_t DB_LIP005{'L'}; // tip, or tip prefix plus block hash for undo
+static constexpr auto DB_LIP005_PRUNED = std::make_pair(DB_LIP005, uint8_t{'U'});
 static constexpr uint8_t DB_BLOCK_FILES{'f'};
 static constexpr uint8_t DB_BLOCK_INDEX{'b'};
 
@@ -321,6 +322,32 @@ bool CCoinsViewDB::GetLIP005Undo(const uint256& block, lip005::UndoRecord& recor
     }
 }
 
+static bool ReadLIP005PrunePosition(const CDBWrapper& db, const CBlockIndex& tip, std::pair<int32_t, uint256>& pruned)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (!db.Exists(DB_LIP005_PRUNED)) {
+        pruned = {};
+        return true;
+    }
+    if (!db.Read(DB_LIP005_PRUNED, pruned) || pruned.first <= 0 || pruned.first > tip.nHeight ||
+        tip.GetAncestor(pruned.first)->GetBlockHash() != pruned.second) {
+        return error("Inconsistent LIP005 prune position");
+    }
+    return true;
+}
+
+bool CCoinsViewDB::IsLIP005UndoPruned(const CBlockIndex& tip, const CBlockIndex& block) const
+{
+    AssertLockHeld(cs_main);
+    if (m_flush_failed || block.nHeight <= 0 || tip.GetAncestor(block.nHeight) != &block) return false;
+    try {
+        std::pair<int32_t, uint256> pruned;
+        return ReadLIP005PrunePosition(*m_db, tip, pruned) && block.nHeight <= pruned.first;
+    } catch (const dbwrapper_error& e) {
+        return error("LIP005 prune position read failed: %s", e.what());
+    }
+}
+
 bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
 {
     AssertLockHeld(cs_main);
@@ -334,14 +361,10 @@ bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
     // The block index is committed before the coins flush. If that flush or
     // this cleanup is interrupted, the same prefix is rediscovered at startup
     // without relying on dirty index entries or a DB_HEAD_BLOCKS marker.
-    const auto key = std::make_pair(DB_LIP005, uint8_t{'U'});
     std::pair<int32_t, uint256> pruned{};
     try {
         if (m_flush_failed || GetBestBlock() != tip.GetBlockHash()) return false;
-        if (m_db->Exists(key) && (!m_db->Read(key, pruned) || pruned.first <= 0 || pruned.first > tip.nHeight ||
-            tip.GetAncestor(pruned.first)->GetBlockHash() != pruned.second)) {
-            return error("Inconsistent LIP005 prune position");
-        }
+        if (!ReadLIP005PrunePosition(*m_db, tip, pruned)) return false;
         if (pruned.first >= through) return true;
         const auto snapshot = GetLIP005Snapshot();
         if (!snapshot || snapshot->version != 1 || snapshot->block != tip.GetBlockHash()) return false;
@@ -360,7 +383,7 @@ bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
             CDBBatch batch{*m_db};
             if (!lip005::WriteBatch(*m_db, batch, changes)) return false;
             // The cursor, undo erasures and final payload releases move together.
-            batch.Write(key, pruned);
+            batch.Write(DB_LIP005_PRUNED, pruned);
             if (!m_db->WriteBatch(batch, true)) return false;
         }
         return true;

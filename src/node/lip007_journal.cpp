@@ -53,15 +53,21 @@ Bytes Read(const CDBWrapper& db, const Key& key, uint8_t kind, const uint256& re
     return std::move(record.data);
 }
 
-lip005::RegistrationState ReadActivation(const CDBWrapper& db, const uint256& id)
+struct SavedActivation {
+    lip005::RegistrationState registration;
+    uint32_t deployment{0};
+};
+
+SavedActivation ReadActivation(const CDBWrapper& db, const uint256& id)
 {
     const auto bytes = Read(db, ACTIVATION, ACTIVATION, id);
     SpanReader in{SER_DISK, 0, bytes};
     uint8_t version;
-    lip005::RegistrationState registration;
-    in >> version >> registration;
+    SavedActivation saved;
+    in >> version >> saved.registration;
+    if (!in.empty()) in >> saved.deployment;
     if (!in.empty()) throw std::runtime_error("Trailing LIP007 activation data");
-    return registration;
+    return saved;
 }
 
 void WriteLive(CVectorWriter& out, const LiveBundles& live)
@@ -140,7 +146,7 @@ Bytes EncodeEvent(const PegBlock& block, const PegBlock* previous)
 }
 } // namespace
 
-void PegJournal::Append(const lip005::RegistrationState* activation, const PegBlock* previous,
+void PegJournal::Append(uint32_t deployment, const lip005::RegistrationState* activation, const PegBlock* previous,
                         const std::map<uint32_t, PegBlock>& blocks)
 {
     if (!activation && blocks.empty()) return;
@@ -148,12 +154,12 @@ void PegJournal::Append(const lip005::RegistrationState* activation, const PegBl
     std::optional<lip005::RegistrationState> retained;
     if (activation) {
         Bytes data;
-        CVectorWriter{SER_DISK, 0, data, 0, FORMAT, *activation};
+        CVectorWriter{SER_DISK, 0, data, 0, FORMAT, *activation, deployment};
         batch.Write(ACTIVATION, Seal(ACTIVATION, m_registration, std::move(data)));
     } else if (!previous) {
         // The service may already have committed the activation at its tip,
         // or just rewound to it. No intervening peg event exists in that case.
-        retained = ReadActivation(m_db, m_registration);
+        retained = ReadActivation(m_db, m_registration).registration;
         activation = &*retained;
     }
     const auto flush = [&] {
@@ -174,11 +180,22 @@ void PegJournal::Append(const lip005::RegistrationState* activation, const PegBl
     if (batch.SizeEstimate()) flush();
 }
 
-std::optional<lip005::RegistrationState> PegJournal::Activation(const LitecoinSnapshot& tip, uint32_t deployment) const
+std::optional<lip005::RegistrationState> PegJournal::Activation(const LitecoinSnapshot& tip, uint32_t deployment,
+                                                               const std::optional<uint256>& confirmed)
 {
     if (!m_db.Exists(ACTIVATION)) return {};
-    auto registration = ReadActivation(m_db, m_registration);
+    auto [registration, stored] = ReadActivation(m_db, m_registration);
     if (registration.origin.height < deployment || !tip.active(registration.activation_height, registration.activation)) return {};
+    // Reindexing the same Litecoin blocks with a different deployment can
+    // change which proposal occupied the slot. Block hashes alone cannot
+    // distinguish those histories. A proposal at height one has only one
+    // possible deployment, even in journals predating this field.
+    if (stored == 0) {
+        if (registration.origin.height != 1 && confirmed != registration.activation) return {};
+        Append(deployment, &registration, nullptr, {});
+    } else if (stored != deployment) {
+        return {};
+    }
     return registration;
 }
 

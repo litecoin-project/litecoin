@@ -2,7 +2,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <dbwrapper.h>
+#include <hash.h>
 #include <node/lip007_journal.h>
+#include <streams.h>
 #include <test/util/lip007.h>
 
 namespace {
@@ -279,7 +281,7 @@ BOOST_AUTO_TEST_CASE(first_event_after_activation_only_restart)
     {
         CDBWrapper db{path, 1 << 20};
         PegJournal history{db, registration};
-        history.Append(&activation.registrations.at(registration), nullptr, {});
+        history.Append(1, &activation.registrations.at(registration), nullptr, {});
     }
     CDBWrapper db{path, 1 << 20};
     PegJournal history{db, registration};
@@ -288,10 +290,40 @@ BOOST_AUTO_TEST_CASE(first_event_after_activation_only_restart)
     const auto event = *snapshot.history(registration, height);
     auto invalid = event;
     invalid.previous.SetNull();
-    BOOST_CHECK_THROW(history.Append(nullptr, nullptr, {{height, invalid}}), std::runtime_error);
+    BOOST_CHECK_THROW(history.Append(1, nullptr, nullptr, {{height, invalid}}), std::runtime_error);
     BOOST_CHECK(!history.Load(height, event.hash, event.previous, nullptr));
-    history.Append(nullptr, nullptr, {{height, event}});
+    history.Append(1, nullptr, nullptr, {{height, event}});
     BOOST_CHECK(history.Load(height, event.hash, event.previous, nullptr));
+}
+
+BOOST_AUTO_TEST_CASE(journal_activation_requires_matching_deployment)
+{
+    CDBWrapper db{m_args.GetDataDirBase() / "lip007-deployment", 1 << 20};
+    PegJournal history{db, registration};
+    auto reg = ActivationState().registrations.at(registration);
+    reg.origin.height = 2;
+    reg.activation_height = ACTIVATION + 1;
+    reg.activation = Ref(reg.activation_height);
+    const auto snapshot = At(reg.activation_height);
+    history.Append(2, &reg, nullptr, {});
+    BOOST_CHECK(history.Activation(snapshot, 2));
+    // The same proposal and activation hashes can survive reindexing even
+    // though an earlier deployment changes who first claimed the slot.
+    BOOST_CHECK(!history.Activation(snapshot, 1));
+    BOOST_CHECK(!history.Activation(snapshot, 1, reg.activation));
+
+    // A legacy record has no deployment field. With no closure undo,
+    // ancestry alone is insufficient. Confirmation upgrades the record.
+    const uint8_t key{'A'};
+    Bytes data;
+    CVectorWriter{SER_DISK, 0, data, 0, uint8_t{1}, reg};
+    const auto checksum = (HashWriter{} << key << registration << data).GetHash();
+    BOOST_REQUIRE(db.Write(key, std::make_pair(checksum, data)));
+    BOOST_CHECK(!history.Activation(snapshot, 2));
+    BOOST_CHECK(!history.Activation(snapshot, 2, uint256{3}));
+    BOOST_CHECK(history.Activation(snapshot, 2, reg.activation));
+    BOOST_CHECK(history.Activation(snapshot, 2));
+    BOOST_CHECK(!history.Activation(snapshot, 1));
 }
 
 BOOST_AUTO_TEST_CASE(checkpoint_with_retained_peg_events)
@@ -308,7 +340,7 @@ BOOST_AUTO_TEST_CASE(checkpoint_with_retained_peg_events)
     {
         CDBWrapper db{path, 1 << 20};
         PegJournal history{db, registration};
-        history.Append(&activation.registrations.at(registration), nullptr, events);
+        history.Append(1, &activation.registrations.at(registration), nullptr, events);
         history.Checkpoint(*chain.Selected());
     }
 
@@ -357,7 +389,7 @@ BOOST_AUTO_TEST_CASE(checkpoint_with_retained_peg_events)
     const auto fork = At(CREDIT, true);
     const auto* parent = &events.at(CREDIT - 1);
     BOOST_CHECK(!history.Load(CREDIT, fork.hash, parent->hash, parent));
-    history.Append(nullptr, parent, {{CREDIT, *fork.history(registration, CREDIT)}});
+    history.Append(1, nullptr, parent, {{CREDIT, *fork.history(registration, CREDIT)}});
     BOOST_REQUIRE(history.Load(CREDIT, fork.hash, parent->hash, parent));
     BOOST_CHECK_THROW(history.Load(CREDIT, fork.hash, uint256{}, parent), std::runtime_error);
     BOOST_REQUIRE(recovered->Refresh(fork) == ViewStatus::VALID);

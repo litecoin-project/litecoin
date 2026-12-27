@@ -3,6 +3,7 @@
 """Build and check Litecoin regtest templates from an explicit LIP005 pool policy."""
 
 import argparse
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -90,6 +91,12 @@ def side_tip(rpc, scope, tip):
     return info["tips"]["sidechain"]
 
 
+def registration_genesis(proposal):
+    # The variable-length name precedes a fixed suffix of genesis[32],
+    # rules[32], algorithm[2] and aux[1] in Core's registration script.
+    return bytes.fromhex(proposal)[-67:-35].hex()
+
+
 def capacity(rpc, reg, pending, vote, info):
     """For conditional admission apply this pool's vote before counting survivors."""
     height = info["height"] + 1
@@ -156,15 +163,28 @@ def plan(policy, rpc, sides=None):
     height = info["height"] + 1
     rules = ["segwit", "mweb"]
     request = {"rules": rules}
-    actions, tips = {}, {}
+
+    def scope_for(reg):
+        return {"registration": reg, "networkgenesis": policy["networkgenesis"]}
+
+    # An explicit pin applies independently of the saved mining choices.
+    sides = sides or {}
+    tips = {reg: side_tip(side, scope_for(reg), tip) for reg, side in sides.items()}
+    actions = {}
     result = {"policy": policy, "tip": tip, "sidechains": tips, "selected": actions, "request": request}
     if not info["nextactive"]:
         return result
     rules.append("lip005")
-    sides = sides or {}
+
+    @lru_cache(maxsize=None)
+    def registration(reg):
+        return rpc("getlip005registration", reg, tip)
+
     votes, proposals, lifecycle, payouts = [], [], [], []
     opening = policy.get("register")
-    if opening and opening["tip"] == tip and info["slots"][opening["slot"]] is None:
+    if (opening and opening["tip"] == tip and info["slots"][opening["slot"]] is None
+            and not any(registration_genesis(registration(reg)["proposal"]) == GENESIS
+                        for reg in info["slots"] if reg is not None)):
         name = opening["name"].encode("ascii")
         lifecycle.append(script(1, bytes([opening["slot"], len(name)]) + name
                                 + bytes.fromhex(GENESIS + RULES) + b"\x01\x00\x01"))
@@ -172,7 +192,7 @@ def plan(policy, rpc, sides=None):
     for reg, choices in sorted(policy["registrations"].items()):
         if reg not in info["slots"]:
             continue
-        state = rpc("getlip005registration", reg, tip)
+        state = registration(reg)
         selected = actions[reg] = []
         current = state["vote"]
         if "ack" in choices and current and current["lastvote"] >= height:
@@ -185,10 +205,8 @@ def plan(policy, rpc, sides=None):
         if choices.get("retire") == tip and state["state"] == "active" and not current:
             lifecycle.append(script(2, identifier(reg)))
             selected.append("retire")
-        scope = {"registration": reg, "networkgenesis": policy["networkgenesis"]}
-        side = sides.get(reg, rpc)
-        if "requests" in choices or reg in sides:
-            tips[reg] = side_tip(side, scope, tip)
+        if "requests" in choices and reg not in tips:
+            tips[reg] = side_tip(rpc, scope_for(reg), tip)
         authorized = state["authorized"]
         if authorized:
             if choices.get("payout") == authorized:
@@ -209,8 +227,8 @@ def plan(policy, rpc, sides=None):
             vote = None
         if "requests" in choices:
             pair = {"litecoin": tip, "sidechain": tips[reg]}
-            proposal = bundle_script(side, scope, pair, choices["requests"], state["vaultbalance"],
-                                     lambda: capacity(rpc, reg, pending, vote, info))
+            proposal = bundle_script(sides.get(reg, rpc), scope_for(reg), pair, choices["requests"],
+                                     state["vaultbalance"], lambda: capacity(rpc, reg, pending, vote, info))
             if proposal:
                 proposals.append(proposal)
                 selected.append("requests")
@@ -281,6 +299,13 @@ def check(view, job, block_hex, rpc, sides=None):
     coinbase = block[80 + len(prefix):len(block) - len(tail)]
     decoded = rpc("decoderawtransaction", coinbase.hex(), True)
     require(len(decoded["vin"]) == 1 and "coinbase" in decoded["vin"][0], "Invalid coinbase")
+    if "!segwit" in result["rules"]:
+        require(decoded["vin"][0].get("txinwitness") == ["00" * 32], "Changed witness reserved value")
+    if "!segwit" in result["rules"] or "default_witness_commitment" in result:
+        # Core uses the last output with this prefix and at least 38 bytes.
+        scripts = (out["scriptPubKey"]["hex"] for out in reversed(decoded["vout"]))
+        actual = next((s for s in scripts if len(s) >= 76 and s.startswith("6a24aa21a9ed")), None)
+        require(actual and actual == result.get("default_witness_commitment"), "Changed or missing witness commitment")
     proposal = {"mode": "proposal", "data": block.hex()}
     if "lip005" in view["request"]["rules"]:
         # Also reject unexpected peg messages in an otherwise ordinary template.

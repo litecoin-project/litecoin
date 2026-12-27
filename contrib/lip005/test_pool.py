@@ -24,6 +24,7 @@ BUNDLE = WITHDRAWAL["bundle_id"]
 REQUEST = WITHDRAWAL["request_id"]
 TIP = "55" * 32
 OTHER = "ff" * 32
+COMMITMENT = "6a24aa21a9ed" + pool.hash256(bytes(64)).hex()
 
 
 def policy(**choices):
@@ -35,7 +36,10 @@ class PoolTest(unittest.TestCase):
         self.info = {"height": 8089, "bestblock": TIP, "nextactive": True, "slots": [None] * 256,
                      "parameters": {"approvalscore": 52600, "maxpending": 8, "maxcoinbasebytes": 65536}}
         self.info["slots"][7] = REG
-        self.reg = {"state": "active", "vote": None, "vaultbalance": 10**10, "pending": [], "authorized": None}
+        self.reg = {"state": "active", "proposal": LIFE["registration_script"], "vote": None,
+                    "vaultbalance": 10**10, "pending": [], "authorized": None}
+        self.coinbase = {"vin": [{"coinbase": "00", "txinwitness": ["00" * 32]}],
+                         "vout": [{"scriptPubKey": {"hex": COMMITMENT}}]}
         self.bundle = {"score": 52599, "lastvote": 113290, "approvedheight": 60690, "lastpayout": 68754}
         self.side = "44" * 32
         terms = bytes.fromhex(WITHDRAWAL["bundle_script"])[74:-16]
@@ -69,13 +73,14 @@ class PoolTest(unittest.TestCase):
             return {"hex": WITHDRAWAL["payout_tx"]}
         if method == "decoderawtransaction":
             self.assertEqual(args, ("c0", True))
-            return {"vin": [{"coinbase": "00"}]}
+            return self.coinbase
         if method == "getblocktemplate":
             request, = args
             if request.get("mode") == "proposal":
                 self.proposal = request
                 return self.reason
-            template = {"rules": ["!lip005"] if self.info["nextactive"] else [],
+            template = {"rules": ["!segwit", "!lip005"] if self.info["nextactive"] else ["!segwit"],
+                        "default_witness_commitment": COMMITMENT,
                         "transactions": [], "previousblockhash": self.info["bestblock"]}
             if "lip005" in request:
                 job = template["lip005"] = deepcopy(request["lip005"])
@@ -161,6 +166,23 @@ class PoolTest(unittest.TestCase):
             self.reg["vote"]["lastvote"] -= 1
             self.assertIsNone(self.selected(ack=ack[-64:]))
 
+    def test_registration_genesis_conflict_preserves_other_choices(self):
+        opening = {**policy(), "register": {"tip": TIP, "slot": 8, "name": "Another"}}
+        for state in ("proposed", "active", "retiring"):
+            self.reg["state"] = state
+            view = pool.plan(opening, self.rpc)
+            self.assertNotIn("register", view)
+            self.assertNotIn("lip005", view["request"])
+
+        self.reg["pending"] = [BUNDLE]
+        opening["registrations"] = {REG: {"vote": BUNDLE}}
+        view = pool.plan(opening, self.rpc)
+        self.assertEqual(view["request"]["lip005"]["scripts"], [WITHDRAWAL["support_script"]])
+        self.reg["proposal"] = LIFE["registration_script"].replace(pool.GENESIS, OTHER)
+        self.assertTrue(pool.plan(opening, self.rpc)["register"])
+        self.info["slots"][7] = None
+        self.assertTrue(pool.plan(opening, self.rpc)["register"])
+
     def test_request_paging_capacity_and_order(self):
         self.page["items"] = [{"request": f"{i:064x}"} for i in range(64)] + [self.candidate]
         self.reg.update(state="retiring", pending=[BUNDLE])
@@ -219,6 +241,66 @@ class PoolTest(unittest.TestCase):
         self.assertNotEqual(first["plan"]["sidechains"], second["plan"]["sidechains"])
         self.assertEqual(second["plan"]["sidechains"], third["plan"]["sidechains"])
         self.assertNotEqual(second["plan"]["tip"], third["plan"]["tip"])
+
+    def test_explicit_pin_with_empty_policy(self):
+        def mainchain(method, *args):
+            self.assertNotEqual(method, "getlip007info")
+            return self.rpc(method, *args)
+
+        def side(method, scope):
+            self.assertEqual(method, "getlip007info")
+            self.assertEqual(scope, {"registration": REG, "networkgenesis": NETWORK})
+            return self.rpc(method, scope)
+
+        def tick(seconds):
+            if self.side == OTHER:
+                raise KeyboardInterrupt
+            self.side = OTHER
+
+        output = StringIO()
+        argv = ["pool.py", "--sidechain", REG + "=node2", "choices.json", "watch"]
+        with patch("sys.argv", argv), patch.object(pool, "client", side_effect=[mainchain, side]), \
+                patch.object(pool, "load", return_value=policy()), patch.object(pool.time, "sleep", tick), \
+                redirect_stdout(output), self.assertRaises(KeyboardInterrupt):
+            pool.main()
+        first, stop, second = map(json.loads, output.getvalue().splitlines())
+        self.assertIn("stop", stop)
+        self.assertNotIn("lip005", first["template"])
+        self.assertEqual(second["plan"]["sidechains"], {REG: OTHER})
+        self.assertEqual(second["plan"]["tip"], first["plan"]["tip"])
+        with self.assertRaisesRegex(ValueError, "Stale sidechain"):
+            pool.fresh(first["plan"], mainchain, {REG: side})
+        with self.assertRaisesRegex(ValueError, "tips changed"):
+            pool.check(second["plan"], first, "", mainchain, {REG: side})
+
+    def test_coinbase_witness_matches_template(self):
+        self.info["slots"][7] = None
+        view = pool.plan({**policy(), "register": {"tip": TIP, "slot": 7, "name": "Regtest"}}, self.rpc)
+        job = pool.template(view, self.rpc)
+        block = "00" * 4 + TIP + "00" * 44 + "01c0"
+        pool.check(view, job, block, self.rpc)
+        self.assertEqual(self.proposal["lip005"], job["template"]["lip005"])
+        self.proposal = None
+
+        # A replacement nonce and recomputed commitment can pass Core's proposal check.
+        alternate = "6a24aa21a9ed" + pool.hash256(bytes(32) + bytes([1]) + bytes(31)).hex()
+        self.coinbase["vin"][0]["txinwitness"] = ["01" + "00" * 31]
+        self.coinbase["vout"] = [{"scriptPubKey": {"hex": alternate}}]
+        with self.assertRaisesRegex(ValueError, "reserved value"):
+            pool.check(view, job, block, self.rpc)
+        del self.coinbase["vin"][0]["txinwitness"]
+        self.coinbase["vout"] = []
+        with self.assertRaisesRegex(ValueError, "reserved value"):
+            pool.check(view, job, block, self.rpc)
+
+        self.coinbase["vin"][0]["txinwitness"] = ["00" * 32]
+        for scripts in ([], [alternate], [COMMITMENT, alternate], [COMMITMENT + "00"]):
+            self.coinbase["vout"] = [{"scriptPubKey": {"hex": s}} for s in scripts]
+            with self.assertRaisesRegex(ValueError, "witness commitment"):
+                pool.check(view, job, block, self.rpc)
+        self.assertIsNone(self.proposal)
+        self.coinbase["vout"] = [{"scriptPubKey": {"hex": s}} for s in (alternate, COMMITMENT, "6a24aa21a9ed")]
+        pool.check(view, job, block, self.rpc)
 
     def test_check_frozen_transactions_proposal_and_tips(self):
         choices = policy(requests=[REQUEST])

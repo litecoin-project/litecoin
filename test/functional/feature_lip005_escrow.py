@@ -9,10 +9,11 @@ from pathlib import Path
 
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.key import ECKey
-from test_framework.lip005_deposits import check_guided_first, check_guided_topup, check_history_pages, check_hold
+from test_framework.lip005_deposits import check_guided_first, check_guided_selection, check_guided_topup, check_history_pages, check_hold
 from test_framework.lip005_wallet import check_lip007_wallet
-from test_framework.lip007 import test_lip007
+from test_framework.lip007 import solve, test_lip007
 from test_framework.messages import COIN, CTxOut, MWEBBlock, from_hex, tx_from_hex
+from test_framework.p2p import MAGIC_BYTES
 from test_framework.psbt import PSBT
 from test_framework.script import CScript, OP_CHECKSIG, OP_DROP, OP_NOP8, OP_RETURN, OP_TRUE
 from test_framework.test_framework import LitecoinTestFramework
@@ -51,7 +52,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         modes.add_argument("--multi-payouts", action="store_true",
                            help="Authorize and settle two registrations in one customized mining template")
         modes.add_argument("--pruned-retirement", action="store_true",
-                           help="Resolve a closed registration on first startup after pruning its activation history")
+                           help="Recover retired registrations after pruning activation history or closure undo")
         modes.add_argument("--multi-account-payout", action="store_true",
                            help="Settle after a transfer and cancellation with a separate miner and recipient")
         modes.add_argument("--full-payout", action="store_true",
@@ -68,6 +69,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         # Submit the exact block independently on both nodes, avoiding any relay races.
         if self.options.pruned_retirement:
             self.extra_args[0].extend(["-prune=1", "-fastprune=1"])
+            self.extra_args[1].append("-fastprune=1")  # Switch the archive to manual pruning later.
         self.setup_nodes()
 
     def build_block(self, height, *, message=None, extra_message=None, destination=None, miner=None,
@@ -505,6 +507,68 @@ class LIP005EscrowTest(LitecoinTestFramework):
         unknown = {**scope, "registration": "ab" * 32}
         self.restart_node(0, extra_args=[*self.extra_args[0], "-lip007registration=" + unknown["registration"]])
         assert_equal(pruned.getlip007info(unknown)["state"], None)
+
+        self.log.info("Prune past closure while the registration is disabled, with and without a complete journal")
+        closure = archive.getblockcount()
+        archive.setmocktime(START + closure)
+        tips = archive.getlip007info(scope)["tips"]
+        job = archive.getlip007job(scope, tips, 0, "42" * 32)
+        assert_equal(job["body"], "00000000")
+        nonce = solve(bytes.fromhex(job["header"]), 8, job["target"])[-8:]
+        child = archive.submitlip007work(scope, job["jobid"], nonce.hex())
+        assert_equal(child["status"], "accepted")
+        # The exact pruning boundary depends on the block file layout.
+        raw_blocks = {closure: end.serialize()}
+        for height in range(closure + 1, closure + 1001):
+            raw_blocks[height] = self.mine(height).serialize()
+        saved = archive.getlip007info(scope)
+        assert_equal(saved["state"], "retired")
+        assert_equal(saved["tips"]["sidechain"], child["child"])
+        assert_equal(saved["heights"]["sidechain"], 1)
+
+        # The active service pins activation history. Stop both services and
+        # prune far enough to also remove the 288-block peg undo reserve.
+        def prune_and_restart(index, args):
+            self.restart_node(index, extra_args=args)
+            last = self.nodes[index].pruneblockchain(closure + 600)
+            assert last >= closure + 288
+            self.restart_node(index, extra_args=[*args, f"-lip007registration={registration}"])
+            return last
+
+        prune_and_restart(0, self.extra_args[0])
+        archive_args = [*self.extra_args[1], "-prune=1"]
+        last = prune_and_restart(1, archive_args)
+        assert_equal(archive.getlip007info(scope), saved)
+        missing = pruned.getlip007info(scope)
+        assert_equal(missing["state"], None)
+        assert missing["syncing"] and not missing["eligible"]
+        assert_equal(missing["tips"]["sidechain"], None)
+
+        self.log.info("Reimport the first block whose peg undo is missing when walking back from the tip")
+        # Restoring the block alone leaves its peg undo pruned. The journal
+        # must still supply the retired chain's activation on every restart.
+        height = last - 288
+        block_hash = archive.getblockhash(height)
+        raw = raw_blocks[height]
+        assert_raises_rpc_error(-1, "pruned", archive.getblock, block_hash, 0)
+        bootstrap = Path(self.options.tmpdir) / "reimport.dat"
+        bootstrap.write_bytes(MAGIC_BYTES[self.chain] + len(raw).to_bytes(4, "little") + raw)
+        self.restart_node(1, extra_args=[*archive_args, f"-loadblock={bootstrap}"])
+        assert_equal(archive.getblock(block_hash, 0), raw.hex())
+        assert_equal(archive.getbestblockhash(), saved["tips"]["litecoin"])
+        for _ in range(2):
+            self.restart_node(1, extra_args=[*archive_args, f"-lip007registration={registration}"])
+            assert_equal(archive.getblock(block_hash, 0), raw.hex())
+            assert_equal(archive.getbestblockhash(), saved["tips"]["litecoin"])
+            assert_equal(archive.getlip007info(scope), saved)
+
+        # Extend and rewind the recovered journal on the retained suffix.
+        successor = self.mine(closure + 1001)
+        assert_equal(archive.getlip007info(scope)["tips"], {**saved["tips"], "litecoin": successor.hash})
+        archive.invalidateblock(successor.hash)
+        assert_equal(archive.getlip007info(scope), saved)
+        archive.reconsiderblock(successor.hash)
+        assert_equal(archive.getlip007info(scope)["state"], "retired")
 
     def check_unsupported_retirement(self, registration):
         self.log.info("Follow an unsupported profile through retirement, disconnect and replay")
@@ -966,6 +1030,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         if short_run:
             shared = self.check_shared_history(reg, program, second_id, external)
             self.check_exact_topups(reg, program, shared)
+            check_guided_selection(self, scope, witness, program)
         if self.options.wallet_drain:
             self.log.info("Recover the losing wallet after a complete treasury drain")
             assert_equal(other.listwallets(), [])

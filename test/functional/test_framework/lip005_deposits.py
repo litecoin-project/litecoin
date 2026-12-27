@@ -3,14 +3,16 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Review funded v3 PSBTs and compare wallet deposit history across conflicting branches."""
 
+from decimal import Decimal
+
+from test_framework.descriptors import descsum_create
 from test_framework.messages import COIN, tx_from_hex
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
-def review(node, draft, scope, tip, program, amount, previous):
+def review(node, draft, scope, tip, program, amount, previous, fee=1000):
     """Independently reconstruct the unsigned transaction using the raw RPC."""
     reg = scope["registration"]
-    fee = 1000
     assert_equal((draft["bestblock"], draft["registration"], draft["program"]), (tip, reg, program))
     assert_equal((draft["vaultbalancebefore"], draft["vaultbalanceafter"]), (previous, previous + amount))
     assert_equal((draft["amount"], draft["fee"]), (amount, fee))
@@ -105,6 +107,58 @@ def check_guided_topup(miner, scope, witness, program, old_tip):
     raw = miner.finalizepsbt(signed["psbt"])["hex"]
     assert miner.testmempoolaccept([raw])[0]["allowed"]
     assert_equal(miner.getrawmempool(), [])
+
+
+def check_guided_selection(framework, scope, witness, program):
+    """Select confirmed funding for a top-up, keeping the treasury outside the input limit."""
+    framework.log.info("Check P2WSH change dust and exact funding at the 16-input limit")
+    miner, payer = framework.nodes
+    outputs = {}
+    for name, values in (("deposit_dust", [13000, 20000]), ("deposit_limit", [10001] + [10000] * 16)):
+        miner.createwallet(name, descriptors=True, load_on_startup=False)
+        wallet = miner.get_wallet_rpc(name)
+        for value in values:
+            outputs[wallet.getnewaddress(address_type="bech32")] = Decimal(value) / COIN
+    payer.sendmany("", outputs)
+    tip = framework.mine(miner.getblockcount() + 1, miner=payer).hash
+    previous = miner.getlip005registration(scope["registration"], tip)["vaultbalance"]
+    args = (scope, tip, witness, program)
+
+    # 3,000 litoshis is enough change for P2WPKH but falls below the
+    # 3,300-litoshi threshold for the same wallet with P2WSH change.
+    wallet = miner.get_wallet_rpc("deposit_dust")
+    create = wallet.walletcreatefundedlip005psbt
+    draft = create(*args, 9000, 1000)
+    assert_equal(draft["change"], 3000)
+    review(wallet, draft, scope, tip, program, 9000, previous)
+    internal, = (d["desc"].split("#")[0] for d in wallet.listdescriptors(True)["descriptors"]
+                 if d.get("internal") and d["active"] and d["desc"].startswith("wpkh("))
+    change = descsum_create(f"wsh(pk({internal[5:-1]}))")
+    imported, = wallet.importdescriptors([{"desc": change, "timestamp": "now", "active": True, "internal": True}])
+    assert imported["success"], imported
+    draft = create(*args, 9000, 1000)
+    assert_equal(draft["change"], 10000)
+    assert_equal(wallet.getaddressinfo(draft["changeaddress"])["scriptPubKey"][:4], "0020")
+    _, inputs = review(wallet, draft, scope, tip, program, 9000, previous)
+    assert_equal(len(inputs), 1)
+    assert wallet.lockunspent(False, inputs)
+    assert_raises_rpc_error(-6, "non-dust", create, *args, 9000, 1000)
+    threshold = create(*args, 8700, 1000)
+    assert_equal(threshold["change"], 3300)
+    review(wallet, threshold, scope, tip, program, 8700, previous)
+    miner.unloadwallet("deposit_dust")
+
+    # Taking the largest coin first would leave a single litoshi of dust.
+    # The sixteen smaller coins cover both the deposit and the fee exactly.
+    wallet = miner.get_wallet_rpc("deposit_limit")
+    create = wallet.walletcreatefundedlip005psbt
+    draft = create(*args, 158000, 2000)
+    _, inputs = review(wallet, draft, scope, tip, program, 158000, previous, fee=2000)
+    assert_equal((len(inputs), draft["change"]), (16, 0))
+    assert_equal({i["vout"] for i in inputs}, {c["vout"] for c in wallet.listunspent() if c["amount"] * COIN == 10000})
+    assert wallet.walletprocesspsbt(draft["psbt"], True, "ALL")["complete"]
+    assert_raises_rpc_error(-6, "16 confirmed", create, *args, 158002, 2000)
+    miner.unloadwallet("deposit_limit")
 
 
 def check_hold(funder, receiver, reg, txid, *, held, status):

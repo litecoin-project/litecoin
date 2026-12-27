@@ -11,29 +11,41 @@ from test_framework.script_util import script_to_p2wsh_script
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
+def sigop_script(cost):
+    # Witness sigops count even in an unexecuted branch.
+    multi, single = divmod(cost, 20)
+    checks = [OP_CHECKMULTISIG] * multi + [OP_CHECKSIG] * single
+    script = CScript([OP_FALSE, OP_IF, *checks, OP_ENDIF, OP_TRUE])
+    assert_equal(script.GetSigOpCount(True), cost)
+    return script
+
+
+def add_sigop_input(tx, prevout, script):
+    tx.vin.append(CTxIn(prevout))
+    witness = CTxInWitness()
+    witness.scriptWitness.stack = [script]
+    tx.wit.vtxinwit.append(witness)
+
+
 def fund_sigop_spends(source, deposit):
-    """Use deposit change to fund independent standard P2WSH spends for the payout block."""
+    """Fund a parent-child pair and independent P2WSH spends for the payout block."""
     funding = CTransaction()
     funding.vin = [CTxIn(COutPoint(deposit.sha256, 2))]
     change = deposit.vout[2]
     spends = []
-    # Five 15,900-cost transactions plus 99 leave 401 units for the pool.
+    # The 37 + 62 package and five 15,900-cost spends leave 401 units for the pool.
     # Split large spends across inputs to stay under the per-script opcode limit.
-    for costs in [[3180] * 5] * 5 + [[99], [401], [1]]:
+    child_cost, child_fee = 62, 2000
+    child_script = sigop_script(child_cost)
+    for costs in [[37]] + [[3180] * 5] * 5 + [[401], [1]]:
         tx = CTransaction()
         for cost in costs:
-            # Witness sigops count even in an unexecuted branch.
-            multi, single = divmod(cost, 20)
-            checks = [OP_CHECKMULTISIG] * multi + [OP_CHECKSIG] * single
-            script = CScript([OP_FALSE, OP_IF, *checks, OP_ENDIF, OP_TRUE])
-            assert_equal(script.GetSigOpCount(True), cost)
-            tx.vin.append(CTxIn(COutPoint(0, len(funding.vout))))
-            witness = CTxInWitness()
-            witness.scriptWitness.stack = [script]
-            tx.wit.vtxinwit.append(witness)
+            script = sigop_script(cost)
+            add_sigop_input(tx, COutPoint(0, len(funding.vout)), script)
             funding.vout.append(CTxOut(COIN, script_to_p2wsh_script(script)))
         fee = max(1000, 10 * sum(costs))
-        tx.vout = [CTxOut(len(costs) * COIN - fee, change.scriptPubKey)]
+        destination = script_to_p2wsh_script(child_script) if not spends else change.scriptPubKey
+        tx.vout = [CTxOut(len(costs) * COIN - fee, destination)]
         spends.append((tx, sum(costs), fee))
 
     funding.vout.append(CTxOut(change.nValue - len(funding.vout) * COIN - 2000, change.scriptPubKey))
@@ -44,6 +56,15 @@ def fund_sigop_spends(source, deposit):
         for txin in tx.vin:
             txin.prevout.hash = int(txid, 16)
         tx.rehash()
+
+    # Only funding is confirmed. The miner must resolve the child's witness
+    # sigop cost and fee using its unconfirmed parent's output, also on reload.
+    parent = spends[0][0]
+    child = CTransaction()
+    add_sigop_input(child, COutPoint(parent.sha256, 0), child_script)
+    child.vout = [CTxOut(parent.vout[0].nValue - child_fee, change.scriptPubKey)]
+    child.rehash()
+    spends.insert(1, (child, child_cost, child_fee))
     return spends
 
 
@@ -52,12 +73,19 @@ def check_sigop_limit(framework, miner, job, spends):
     # packages to fit strictly below the limit. Our OP_TRUE coinbase costs zero.
     expected = {tx.hash: (cost, fee) for tx, cost, fee in spends[:-2]}
     assert_equal(set(miner.getrawmempool()), set(expected))
+    parent, child = [tx.hash for tx, _, _ in spends[:2]]
+    assert_equal(miner.getmempoolentry(child)["depends"], [parent])
     template = miner.getblocktemplate({"rules": ["segwit", "mweb", "lip005"], "lip005": job})
     check_pool_template(template, job)
     assert_equal(template["sigoplimit"], MAX_BLOCK_SIGOPS_WEIGHT)
     transactions = template["transactions"]
     ordinary = transactions[len(job["payouts"]):-1]
     assert_equal({tx["txid"]: (tx["sigops"], tx["fee"]) for tx in ordinary}, expected)
+    # GBT dependency indices are one-based and include both requested payouts.
+    positions = {tx["txid"]: index for index, tx in enumerate(transactions, start=1)}
+    assert len(job["payouts"]) < positions[parent] < positions[child]
+    for tx in ordinary:
+        assert_equal(tx["depends"], [positions[parent]] if tx["txid"] == child else [])
     cost = sum(tx["sigops"] for tx in transactions)
     assert_equal(cost, MAX_BLOCK_SIGOPS_WEIGHT - 401)
 
@@ -113,7 +141,7 @@ def check_payout_mining(framework, job, payouts, spends):
     proposal = {"mode": "proposal", "data": block.serialize().hex(), "lip005": template["lip005"]}
     assert_equal(miner.getblocktemplate(proposal), None)
 
-    framework.log.info("Check payout proposals at 80,000 and 80,001 sigop cost before and after restart")
+    framework.log.info("Check payout dependencies and 80,000/80,001 sigop costs before and after restart")
     for tx, _, _ in spends[:-2]:
         assert_equal(miner.sendrawtransaction(tx.serialize().hex()), tx.hash)
     check_sigop_limit(framework, miner, job, spends)

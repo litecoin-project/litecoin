@@ -1693,12 +1693,31 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
         for (size_t i = voted + MIN_BLOCKS_TO_KEEP + 1; i < indices.size(); ++i) {
             indices[i].nStatus |= BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO;
         }
+        BOOST_CHECK(!m_db->IsLIP005UndoPruned(indices[rejected], indices[voted]));
         BOOST_REQUIRE(m_db->PruneLIP005Undo(indices[rejected], MIN_BLOCKS_TO_KEEP));
     }
     Reopen(nullptr);
     BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected));
     BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(proposed), record));
     BOOST_CHECK(!m_db->GetLIP005Undo(hash_at(voted), record));
+    {
+        LOCK(cs_main);
+        const auto& tip = indices[rejected];
+        // Reimporting the block at the cutoff restores its data flag only.
+        indices[voted].nStatus |= BLOCK_HAVE_DATA;
+        BOOST_CHECK(m_db->IsLIP005UndoPruned(tip, indices[proposed]));
+        BOOST_CHECK(m_db->IsLIP005UndoPruned(tip, indices[voted]));
+        BOOST_CHECK(!m_db->IsLIP005UndoPruned(tip, indices[voted + 1]));
+
+        // Neither the queried block nor the persisted cutoff may be off branch.
+        const uint256 alternate_hash{42};
+        CBlockIndex fork;
+        fork.phashBlock = &alternate_hash;
+        fork.nHeight = voted;
+        fork.pprev = &indices[proposed];
+        BOOST_CHECK(!m_db->IsLIP005UndoPruned(tip, fork));
+        BOOST_CHECK(!m_db->IsLIP005UndoPruned(fork, indices[proposed]));
+    }
     CScript stored;
     BOOST_REQUIRE(m_db->GetDB()->Read(payload, stored));
     BOOST_CHECK(stored == script);
@@ -1736,7 +1755,9 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
     BOOST_REQUIRE(m_db->GetDB()->Exists(payload));
     {
         LOCK(cs_main);
+        BOOST_CHECK(!m_db->IsLIP005UndoPruned(indices.back(), indices[rejected]));
         BOOST_REQUIRE(m_db->PruneLIP005Undo(indices.back(), MIN_BLOCKS_TO_KEEP));
+        BOOST_CHECK(m_db->IsLIP005UndoPruned(indices.back(), indices[rejected]));
     }
     Reopen(nullptr);
     BOOST_REQUIRE(m_cache->GetBestBlock() == hash_at(rejected + MIN_BLOCKS_TO_KEEP));
