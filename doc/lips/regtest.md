@@ -1,6 +1,6 @@
 # Reference regtest sidechain
 
-This profile covers [LIP005 — Drivechain](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md), two independent proposals from **ALLSAGETECH, LLC**. It fixes the parameters of a fresh local regtest network so implementations can compare bytes, balances and fork decisions. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
+This profile covers [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md), two independent proposals from **ALLSAGETECH, LLC**. It fixes the parameters of a fresh local regtest network so implementations can compare bytes, balances and fork decisions. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
 
 ## Network and genesis
 
@@ -25,11 +25,11 @@ Preserve these identifiers and their meaning for compatible implementations. Any
 | Initial and maximum target | `2^255 − 1`, giving two work units per initial block |
 | Retarget | Every 60 blocks at 60 seconds per block. Height 61 uses times at 60 and 1 with an expected span of 3,540 seconds. |
 | Balances | Whole litoshis, initially zero. No premine, subsidy or special test credits. |
-| First spend or withdrawal of a reward | Reward height + 100, including mixed proof modes |
+| First spend or Vault-out of a reward | Reward height + 100, including mixed proof modes |
 
 ## Live test setup
 
-The [extended functional test](../../test/functional/feature_lip005_escrow.py) starts two nodes, mines the registration window and exercises funded deposits and sidechain work. The following steps also specify longer withdrawal scenarios. The [serialized fixtures](#serialized-fixtures) run independently.
+The [extended functional test](../../test/functional/feature_lip005_escrow.py) starts two nodes, mines the registration window and exercises funded Vault-ins and sidechain work. The following steps also specify longer Vault-out scenarios. The [serialized fixtures](#serialized-fixtures) run independently.
 
 1. Use a fresh data directory per node and per activation setting. Start both Litecoin nodes with `-regtest -lip005height=1 -assumevalid=0` for the full run. Use [fully validated history](implementation.md#full-historical-validation) from genesis on both nodes. Test snapshot rejection separately with the C++ fixture. Include `lip005`, `segwit` and `mweb` in template requests from the first block. Propose the registration in that first block.
 2. Set both Litecoin nodes' mock clocks to `T = 1700000000` at height zero. Before building block `h`, call `setmocktime(T + h)` on both nodes, use that timestamp and synchronize tips before continuing. Advance by one second per Litecoin block through the last test height, including 68,754 in the late-payment run. Restore the test clock on restart. This keeps the long voting run within Litecoin's two-hour future-time limit. Sidechain timestamps follow their own schedule.
@@ -47,33 +47,33 @@ Follow the [MWEB mining test](../../test/functional/mweb_mining.py) with the [st
 
 In a separate [MWEB admission test](../../src/test/mweb_admission_tests.cpp), use the exact treasury script as a peg-out destination. During LIP005 enforcement reject the transaction from the mempool, exclude it from templates and reject a block that creates the output in HogEx. Before enforcement apply only the existing Litecoin rules.
 
-For a positive case start with an empty treasury. Pay 0.5 LTC from MWEB to an ordinary P2WPKH output in block `p = 8,066`. Spend it in a separate signed deposit of 0.49999 LTC with a 1,000-litoshi fee. On alternate branches check [consensus maturity](../../src/consensus/tx_verify.cpp) at `p + 5` (reject) and `p + 6` (accept). The [wallet](../../src/wallet/wallet.cpp) waits for seven confirmations at tip `p + 6` before selecting it for `p + 7`. See the [setup tests](test_regtest.py).
+For a positive case start with an empty treasury. Pay 0.5 LTC from MWEB to an ordinary P2WPKH output in block `p = 8,066`. Spend it in a separate signed Vault-in of 0.49999 LTC with a 1,000-litoshi fee. On alternate branches check [consensus maturity](../../src/consensus/tx_verify.cpp) at `p + 5` (reject) and `p + 6` (accept). The [wallet](../../src/wallet/wallet.cpp) waits for seven confirmations at tip `p + 6` before selecting it for `p + 7`. See the [setup tests](test_regtest.py).
 
 ### Integration checks
 
 Use the [experimental regtest nodes](implementation.md#regtest-activation) for these scenarios. Run them separately from the fixed settlement and cancellation histories.
 
-1. For the [wallet check](implementation.md#treasury-decoding-and-wallet-history), split the 49.99998 LTC change from block 104 into a 12.00001 LTC funding output and 37.99996 LTC of change with a 0.00001 LTC fee. Confirm it before voting on withdrawals. During voting add 10 LTC to the 100 LTC treasury and return 2 LTC of change. Verify one send of 10 LTC and a fee of 1,000 litoshis. Disconnect and rebuild against the current outpoint. With this top-up mature, processing the original 10.01 LTC withdrawal leaves 99.99 LTC.
+1. For the [wallet check](implementation.md#treasury-decoding-and-wallet-history), split the 49.99998 LTC change from block 104 into a 12.00001 LTC funding output and 37.99996 LTC of change with a 0.00001 LTC fee. Confirm it before voting on Vault-out bundles. During voting add 10 LTC to the 100 LTC treasury and return 2 LTC of change. Verify one send of 10 LTC and a fee of 1,000 litoshis. Disconnect and rebuild against the current outpoint. With this top-up mature, processing the original 10.01 LTC Vault-out leaves 99.99 LTC.
 2. Submit the signed request and cancellation using the [sidechain interfaces](implementation.md#requests-and-cancellations) on their respective branches. Compare queued, committed and projected state. Withhold a requested payout or alter a vote after template creation. Require the pool to stop distribution even if ordinary proposal validation succeeds.
 3. Issue native and auxiliary jobs, replace each chain tip independently at the same height and retry the old handles. Require fresh work even if the original tips return. Check retarget jobs at heights 60 and 61.
 4. Start another instance with a different network or registration. Reject a mismatched opening payload before synchronization. Close the original registration, reuse slot 7 and undo that fork. Check directory contents, peers, queued transactions and jobs against the [instance rules](implementation.md#instance-identity-and-peer-selection) after each step.
 
 ### Count and offer boundaries
 
-Run these cases on separate histories. Check the [wire counts](test_wire.py), [deposit counts](test_peg.py) and [offer selection](test_sidechain.py) against the regtest nodes.
+Run these cases on separate histories. Check the [wire counts](test_wire.py), [Vault-in counts](test_peg.py) and [offer selection](test_sidechain.py) against the regtest nodes.
 
 - **Requests per proposal.** At 8,090 place three type 05 outputs in one coinbase with 0, 65 and 64 entries in that order. Use one owner, distinct nonces starting at zero, reference 8,089, a 22-byte P2WPKH destination, net 10,000 and fee share 5 litoshis per entry. Sort each set by raw request ID and recompute totals. Payloads are 55, 7,530 and 7,415 bytes. All fit the byte limits. Charge all three scripts to the scan budget, ignore the first two and admit only the third at score zero.
-- **Withdrawal totals.** Pair the settlement request with a different owner's 10,000-litoshi payout and 5-litoshi share. Decode the actual type 05 script. Require `P + F = 1,001,010,005`. Test zero net, an out-of-range sum and incorrect totals, including a one-litoshi shift between payout and fee. Start with 1,001,010,004 in escrow. Submit a bad total, the valid pair and the single settlement request in that order. Only the last fits. Repeat with a one-litoshi top-up in the same block. The pair now fits exactly and takes the slot.
-- **Deposits per registration.** Build a block directly with a valid payout for A followed by 64 deposits each for active registrations A and B, interleaved and spending each successive treasury. Accept it. Append deposit 65 for A to a copy of that candidate and reject the entire block with both parent states intact. Accept that deposit in the block after the valid candidate.
+- **Vault-out totals.** Pair the settlement request with a different owner's 10,000-litoshi payout and 5-litoshi share. Decode the actual type 05 script. Require `P + F = 1,001,010,005`. Test zero net, an out-of-range sum and incorrect totals, including a one-litoshi shift between payout and fee. Start with 1,001,010,004 in the vault. Submit a bad total, the valid pair and the single settlement request in that order. Only the last fits. Repeat with a one-litoshi top-up in the same block. The pair now fits exactly and takes the slot.
+- **Vault-ins per registration.** Build a block directly with a valid payout for A followed by 64 Vault-ins each for active registrations A and B, interleaved and spending each successive treasury. Accept it. Append Vault-in 65 for A to a copy of that candidate and reject the entire block with both parent states intact. Accept that Vault-in in the block after the valid candidate.
 - **Authorization.** Approve Q1 at 60,690. Commit unrelated Q2 at that reference and Q3 at 60,691. For block 60,691 expect `blocked` even if Q1 pays. After payment offer Q2 and Q3 for 60,692. On the unpaid branch remain blocked through 68,754, including the expiry block. For 68,755 offer only Q3 on its last admissible block. Q2's window has ended.
-- **Eight pending proposals.** Expect `blocked` while all eight survive every vote. Give the oldest a score of 52,599 with one voting block left. Expect `conditional`. Support approves it and prevents admission. Abstention or opposition expires it and frees a slot. Separately, with score 1 and 52,600 voting blocks left, opposition causes early rejection while abstention keeps the slot occupied. Check the [actual block](implementation.md#withdrawal-offer-selection) for each choice and ensure listing alone leaves the parent unchanged.
+- **Eight pending proposals.** Expect `blocked` while all eight survive every vote. Give the oldest a score of 52,599 with one voting block left. Expect `conditional`. Support approves it and prevents admission. Abstention or opposition expires it and frees a slot. Separately, with score 1 and 52,600 voting blocks left, opposition causes early rejection while abstention keeps the slot occupied. Check the [actual block](implementation.md#vault-out-offer-selection) for each choice and ensure listing alone leaves the parent unchanged.
 - **Projected offers.** Query `listlip007requests` with the sidechain tip fixed. A proposal at 8,090 removes the request from the list. Replacing that Litecoin block without the proposal restores it. Separately, commit another request at 60,688. Include it in a rival at 60,689 that loses at 60,690. After the winner pays at 60,691 the losing request stays off the list. On a fork without that rival the request remains available. In both cases the account still shows the committed reservation until a sidechain block advances.
 
 ### Wallet and recovery checks
 
-Use the 10 LTC top-up above. Compare raw assembly using the same funding witnesses with the [PSBT path](implementation.md#psbt-completion-for-deposits). The extracted transaction has a zero-item witness stack for the treasury followed by the funding witnesses. Change the reported prevout amount, remove a funding witness and replace the current treasury in separate failures. No incomplete case may produce a completed deposit. Send output 2 to another wallet in a separate run. Require two sends totaling 12 LTC, one fee of 0.00001 LTC and a net wallet debit of 12.00001 LTC.
+Use the 10 LTC top-up above. Compare raw assembly using the same funding witnesses with the [PSBT path](implementation.md#psbt-completion-for-vault-ins). The extracted transaction has a zero-item witness stack for the treasury followed by the funding witnesses. Change the reported prevout amount, remove a funding witness and replace the current treasury in separate failures. No incomplete case may produce a completed Vault-in. Send output 2 to another wallet in a separate run. Require two sends totaling 12 LTC, one fee of 0.00001 LTC and a net wallet debit of 12.00001 LTC.
 
-From an empty treasury, have two wallets fund first deposits from distinct coins on competing nodes. Let the losing wallet spend prospective change. Confirm the rival and restart. Check that neither the losing deposit nor its child is rebroadcast and that any otherwise unspent funding is available. Disconnect the rival. Test confirmation of the original and explicit approval of a rebuilt deposit in separate runs. A new occupant of the slot must receive neither.
+From an empty treasury, have two wallets fund first Vault-ins from distinct coins on competing nodes. Let the losing wallet spend prospective change. Confirm the rival and restart. Check that neither the losing Vault-in nor its child is rebroadcast and that any otherwise unspent funding is available. Disconnect the rival. Test confirmation of the original and explicit approval of a rebuilt Vault-in in separate runs. A new occupant of the slot must receive neither.
 
 For startup recovery, interrupt a partial chainstate write during a fork with a vote and MWEB changes. Fail the final flush on two fresh startup attempts. Neither may report successful replay or serve templates. Remove the injected failure, restart and compare durable Litecoin, MWEB and peg tips and undo against full validation. The [reference journal](test_peg.py) models the votes and failed writes. Actual database failure injection belongs in the [node suite](implementation.md#end-to-end-acceptance-tests).
 
@@ -90,7 +90,7 @@ For [sidechain recovery](implementation.md#status-during-recovery) check `getlip
 
 ## Transaction profile
 
-Maintain accounts indexed by the 32-byte v0 P2WSH program. This test profile supports a single spending script, `21 + compressed secp256k1 public key[33] + ac`. The program is SHA256 of that script. Before funding, transferring or selecting a reward program, verify the public key, exact script and matching program under this profile. A receiving wallet checks signing capability locally. Never send private keys. An unsupported script hash can receive a deposit but has no spend path in this profile.
+Maintain accounts indexed by the 32-byte v0 P2WSH program. This test profile supports a single spending script, `21 + compressed secp256k1 public key[33] + ac`. The program is SHA256 of that script. Before funding, transferring or selecting a reward program, verify the public key, exact script and matching program under this profile. A receiving wallet checks signing capability locally. Never send private keys. An unsupported script hash can receive a Vault-in but has no spend path in this profile.
 
 Use LIP005 byte conventions. The LIP007 body frames the complete transaction, including its signature.
 
@@ -111,13 +111,13 @@ Verify a strict DER, low-S secp256k1 ECDSA signature of the digest with the indi
 
 Reject all other payloads. Apply maturity and peg events before transactions. Check spendable funds for the entire debit before crediting any output, including a transfer to self. Each transaction consumes the debit from the sender's account. Its recipient or reservation gets the debit less the fee. No other balance may change except the block's single LIP007 fee credit. Enforce Litecoin's money range throughout. Journal account sequences, last request nonces, fees and reservation status as well as balances on disconnect.
 
-Every accepted transaction consumes one account sequence, so withdrawal nonces can have gaps. The request nonce is independent of the sidechain block header's mining nonce. Two owners may both request at sequence zero and receive distinct request IDs. A cancellation consumes a new account sequence while naming the old request ID. Reject a second cancellation, cancellation by another owner, cancellation after coverage and cancellation at or beyond the deadline. Release never resets either counter. Only reversal of the accepting block restores the preceding counter values. Zero sidechain fees are valid, including when the last miner withdraws a mature reward during [retirement](lip-005.md#paying-the-last-balance).
+Every accepted transaction consumes one account sequence, so Vault-out nonces can have gaps. The request nonce is independent of the sidechain block header's mining nonce. Two owners may both request at sequence zero and receive distinct request IDs. A cancellation consumes a new account sequence while naming the old request ID. Reject a second cancellation, cancellation by another owner, cancellation after coverage and cancellation at or beyond the deadline. Release never resets either counter. Only reversal of the accepting block restores the preceding counter values. Zero sidechain fees are valid, including when the last miner requests a Vault-out for a mature reward during [retirement](lip-005.md#paying-the-last-balance).
 
 ### Account and queue checks
 
-In a separate run, commit the mature deposit in an empty sidechain block at reference 8,089. Keep that reference for the next block. Query [`getlip007account`](implementation.md#owner-state-and-queue-policy) using both tips. Start with the funded owner at sequence zero. Submit the signed request, repeat it and then submit the same terms signed with a fee of 1,001 instead of 1,000 litoshis. Expect `queued`, `duplicate` and `conflict`. The last transaction has the same request ID and a different transaction ID. Reverse arrival order on a fresh node. Only the first valid entry for this owner stays queued. A different owner may use sequence zero independently.
+In a separate run, commit the mature Vault-in in an empty sidechain block at reference 8,089. Keep that reference for the next block. Query [`getlip007account`](implementation.md#owner-state-and-queue-policy) using both tips. Start with the funded owner at sequence zero. Submit the signed request, repeat it and then submit the same terms signed with a fee of 1,001 instead of 1,000 litoshis. Expect `queued`, `duplicate` and `conflict`. The last transaction has the same request ID and a different transaction ID. Reverse arrival order on a fresh node. Only the first valid entry for this owner stays queued. A different owner may use sequence zero independently.
 
-After the original request confirms, require sequence 1, last nonce 0 and 1,001,000,000 litoshis reserved. A cancellation consumes sequence 1 without releasing the reservation. Disconnect the cancellation and then the request. Restore counters, reward locks and balances on each branch. Replace only the Litecoin tip and retry an old read to check `stale`. Test pending deposit credit and reward maturity separately from queued activity.
+After the original request confirms, require sequence 1, last nonce 0 and 1,001,000,000 litoshis reserved. A cancellation consumes sequence 1 without releasing the reservation. Disconnect the cancellation and then the request. Restore counters, reward locks and balances on each branch. Replace only the Litecoin tip and retry an old read to check `stale`. Test pending Vault-in credit and reward maturity separately from queued activity.
 
 ## Serialized fixtures
 
@@ -140,13 +140,13 @@ Compare `E = S + D` only at the same Litecoin reference. While the sidechain lag
 |---|---|
 | 1 | Registration proposal at coinbase output 1. |
 | 2–8,065 | Acknowledge at least 4,033 times. The deciding block at 8,065 is the earliest signed reference. A reference at 8,064 fails. Neither height has any spendable funds. |
-| 8,066 | Deposit 100 LTC using a synthetic 100.00001 LTC funding output locked to P2WSH of OP_TRUE. The fee is 1,000 litoshis. The projected view has `E = D = 100 LTC` and `S = 0`. |
+| 8,066 | Create a 100 LTC Vault-in using a synthetic 100.00001 LTC funding output locked to P2WSH of OP_TRUE. The fee is 1,000 litoshis. The projected view has `E = D = 100 LTC` and `S = 0`. |
 | 8,089 | Confirmation 24. Sidechain block 1 credits 100 LTC, reserves 10.01 and pays 1,000 litoshis in fees to the native miner. `S = 100 LTC` includes both the reservation and reward. |
-| 8,089 repeated | Empty auxiliary block 2 extends block 1, credits no fee and cannot credit the deposit again. Both blocks together have work 4. |
+| 8,089 repeated | Empty auxiliary block 2 extends block 1, credits no fee and cannot credit the Vault-in again. Both blocks together have work 4. |
 | 8,090 | A Litecoin miner proposes the request in a bundle at coinbase output 1. |
 | 8,091–60,690 | Continuous support reaches 52,600. Settlement is permitted from 60,691 through 68,754 inclusive. |
 | 60,691 | Litecoin pays 10 LTC plus 0.01 LTC in fees. The projected view has `E = S = 89.99 LTC`. Sidechain block 2 still has 100 LTC outstanding at reference 8,089, including 10.01 reserved. |
-| 60,691 processed | Empty native sidechain block 3 (`settlement_block`) extends block 2 and advances to the payment block. It commits `E = S = 89.99 LTC`, with no remaining reservation or pending deposit. |
+| 60,691 processed | Empty native sidechain block 3 (`settlement_block`) extends block 2 and advances to the payment block. It commits `E = S = 89.99 LTC`, with no remaining reservation or pending Vault-in. |
 
 Disconnect Litecoin block 60,691 both before and after sidechain block 3 is accepted. In the first case discard the projection. In the second undo block 3. In both cases block 2 still commits 100 LTC at 8,089 with 10.01 reserved. Replaying to 60,690 on a copy restores the live authorization. Commit a returning payment once when a replacement sidechain block advances through it.
 
@@ -164,9 +164,9 @@ Start again at sidechain block 1. At the same Litecoin reference 8,089, mine an 
 
 ### Auxiliary fee path
 
-Start again from genesis. Use `aux_fee_block` in place of the native first block at reference 8,089. Both alternatives include the same signed request and earn the same work and fee. Each leaves the sender 8,998,999,000 litoshis spendable, 1,001,000,000 reserved and the miner 1,000 immature. These sum to the 100 LTC deposit. Only the selected branch contributes balances. The reward ID changes with the block ID.
+Start again from genesis. Use `aux_fee_block` in place of the native first block at reference 8,089. Both alternatives include the same signed request and earn the same work and fee. Each leaves the sender 8,998,999,000 litoshis spendable, 1,001,000,000 reserved and the miner 1,000 immature. These sum to the 100 LTC Vault-in. Only the selected branch contributes balances. The reward ID changes with the block ID.
 
-Test a signed transfer and a withdrawal against that reward in separate runs. Block 100 is too early. Block 101 can spend or reserve it. Disconnect the spend to restore the lock, then disconnect the first block to remove the reward. Reject a positive fee without a miner program and header totals of 999 and 1,001 for the 1,000-litoshi request.
+Test a signed transfer and a Vault-out request against that reward in separate runs. Block 100 is too early. Block 101 can spend or reserve it. Disconnect the spend to restore the lock, then disconnect the first block to remove the reward. Reject a positive fee without a miner program and header totals of 999 and 1,001 for the 1,000-litoshi request.
 
 ### Combined mining job
 
@@ -182,7 +182,9 @@ The [framing tests](test_mining.py) exercise the [whole-block budget](lip-007.md
 
 Separately, frame 10,000 and 10,001 one-litoshi self-transfers with successive sequences and zero fees. Both fit the byte limit. The fast test uses opaque signature bytes to isolate framing. For the extended run, set `LIP_EXTENDED_TESTS=1` in the test process environment and repeat the [reference suite](#serialized-fixtures). It signs and verifies every transfer, executes the 10,000-transaction block and checks unchanged balances, sequence 10,000 and no reward. Reject the larger count before execution.
 
-### Final withdrawal and relay
+<a id="final-withdrawal-and-relay"></a>
+
+### Final Vault-out and relay
 
 Use separate retirement runs. Once the last reward matures, charge zero sidechain fee for the request and leave no treasury remainder. With a 1,000-litoshi reward, the [900-litoshi payout](lip-005.md#paying-the-last-balance) plus 100-litoshi Litecoin fee requires direct miner inclusion under default relay policy. The payout is dust for either permitted destination. For ordinary relay use a 100,000-litoshi balance, a 90,000-litoshi payout and a 10,000-litoshi Litecoin fee. Verify both close the same way after approval, settlement and sidechain processing.
 

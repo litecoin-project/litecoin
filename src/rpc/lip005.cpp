@@ -168,7 +168,7 @@ RPCHelpMan getlip005registration()
                 {RPCResult::Type::NUM, "lastvote", "Inclusive voting deadline"},
                 {RPCResult::Type::STR_HEX, "ackscript", "Acknowledgment coinbase script"},
             }, /*skip_type_check=*/true},
-            {RPCResult::Type::NUM, "escrow", "Treasury balance in litoshis"},
+            {RPCResult::Type::NUM, "vaultbalance", "Treasury balance in litoshis"},
             OutpointResult("outpoint"),
             {RPCResult::Type::ARR, "pending", "Pending proposals in admission order", {
                 {RPCResult::Type::STR_HEX, "", "Bundle ID"},
@@ -201,7 +201,7 @@ RPCHelpMan getlip005registration()
                 vote.pushKV("ackscript", HexStr(lip005::EncodeScript(lip005::Acknowledge{reg.vote->id})));
             }
             result.pushKV("vote", std::move(vote));
-            result.pushKV("escrow", reg.escrow);
+            result.pushKV("vaultbalance", reg.escrow);
             result.pushKV("outpoint", EscrowToJSON(reg.outpoint));
             UniValue pending{UniValue::VARR};
             for (const auto& bundle : reg.pending) pending.push_back(HexStr(bundle.id));
@@ -303,8 +303,8 @@ RPCResult BuilderResult(const std::string& description)
     return {RPCResult::Type::OBJ, "", "", {
         BESTBLOCK, HEIGHT,
         {RPCResult::Type::STR_HEX, "hex", description},
-        OutpointResult("escrowinput"),
-        {RPCResult::Type::NUM, "escrowafter", "Resulting balance in litoshis"},
+        OutpointResult("vaultinput"),
+        {RPCResult::Type::NUM, "vaultbalanceafter", "Resulting balance in litoshis"},
         {RPCResult::Type::NUM, "fee", "Litecoin miner fee in litoshis"},
     }};
 }
@@ -372,8 +372,8 @@ void AddTransaction(UniValue& result, ChainstateManager& chainman, const CMutabl
         throw JSONRPCError(RPC_VERIFY_ERROR, "Unavailable or immature LIP005 transaction inputs");
     }
     result.pushKV("hex", EncodeHexTx(transaction, SERIALIZE_TRANSACTION_NO_WITNESS));
-    result.pushKV("escrowinput", EscrowToJSON(reg.outpoint));
-    result.pushKV("escrowafter", escrow_after);
+    result.pushKV("vaultinput", EscrowToJSON(reg.outpoint));
+    result.pushKV("vaultbalanceafter", escrow_after);
     result.pushKV("fee", fee);
 }
 

@@ -457,7 +457,7 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
     for node in (miner, other):
         assert_equal(node.getlip007info(scope)["litecoinlag"], 0)
         account = node.getlip007account(scope, next_tips, owner_program)
-        assert_equal(account["pending"], peg["escrow"])
+        assert_equal(account["pending"], peg["vaultbalance"])
         assert_equal(account["spendable"], 0)
         assert_equal(account["immature"], 0)
 
@@ -475,7 +475,7 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
     assert_equal(other.submitlip007work(scope, aux["jobid"], proof.hex())["status"], "duplicate")
     framework.wait_until(lambda: miner.getlip007info(scope)["tips"] == final_tips)
 
-    side_height, pending = 2, peg["escrow"]
+    side_height, pending = 2, peg["vaultbalance"]
     drain = framework.options.wallet_drain or framework.options.retirement
     if owner_key is not None and drain:
         framework.log.info("Mature both deposits and reserve the entire balance for the payout")
@@ -486,7 +486,7 @@ def test_lip007(framework, registration, owner_program, owner_key=None):
         now = miner.getblockheader(tip)["time"]
         final_tips = {**final_tips, "litecoin": tip}
     elif owner_key is not None:
-        final_tips = exercise_transactions(framework, scope, final_tips, owner_program, owner_key, peg["escrow"])
+        final_tips = exercise_transactions(framework, scope, final_tips, owner_program, owner_key, peg["vaultbalance"])
         side_height, pending = 105, 0
         tip = miner.getbestblockhash()
         height = miner.getblockcount()
@@ -631,7 +631,7 @@ def exercise_retirement_votes(framework, scope, reference, support, owner):
             state = node.getlip005registration(registration, decision.hash)
             assert_equal(state["state"], "active" if approvals == 4032 else "retiring")
             assert_equal(state["vote"], None)
-            assert_equal(state["escrow"], 110 * COIN)
+            assert_equal(state["vaultbalance"], 110 * COIN)
             assert_equal(node.getlip005info()["slots"][7], registration)
         height += 8065
 
@@ -657,7 +657,7 @@ def exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance
     for node in (source, other):
         state = node.getlip005registration(successor, first.hash)
         assert_equal(state["state"], "proposed")
-        assert_equal(state["escrow"], 0)
+        assert_equal(state["vaultbalance"], 0)
         assert_equal(state["pending"], [])
         assert_equal(state["authorized"], None)
         assert_equal(node.getlip007info(scope)["state"], "retired")
@@ -674,7 +674,7 @@ def exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance
     other.invalidateblock(paid.hash)
     original = other.getlip005registration(registration, authorized["litecoin"])
     assert_equal(original["state"], "retiring")
-    assert_equal(original["escrow"], balance)
+    assert_equal(original["vaultbalance"], balance)
     assert_equal(other.getlip007info(scope)["tips"], authorized)
     assert_equal(other.getlip007account(scope, authorized, owner)["reserved"], balance)
     other.reconsiderblock(first.hash)
@@ -690,7 +690,7 @@ def exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance
     for node in (source, other):
         successor_state = node.getlip005registration(successor, active.hash)
         assert_equal(successor_state["state"], "active")
-        assert_equal(successor_state["escrow"], 0)
+        assert_equal(successor_state["vaultbalance"], 0)
         assert_equal(node.getlip007info(scope)["state"], "retired")
         assert_equal(node.getlip007account(scope, final, owner)["reserved"], 0)
 
@@ -721,7 +721,7 @@ def exercise_expiry(framework, scope, owner, key, tips, advance_sidechain, reque
     for node in (source, other):
         state = node.getlip005registration(registration, expired.hash)
         assert_equal(state["authorized"], None)
-        assert_equal(state["escrow"], 110 * COIN)
+        assert_equal(state["vaultbalance"], 110 * COIN)
         assert_raises_rpc_error(-5, "non-live LIP005 bundle", node.createlip005payout, registration, bid, expired.hash)
         view = node.getlip007request(scope, released, request.hex())
         assert_equal(view["phase"], "released")
@@ -1039,7 +1039,7 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     assert_equal(other.createlip005payout(registration, bid, authorized["litecoin"]), payout)
     assert_equal(payout["fee"], share)
     remaining = balance - net - share
-    assert_equal(payout["escrowafter"], remaining)
+    assert_equal(payout["vaultbalanceafter"], remaining)
     # A full drain has no change output. The same approved fee can then
     # exceed the default RPC rate limit. Cap this submission at the exact
     # approved fee, rounded up to the next litoshi per kilobyte.
@@ -1074,7 +1074,7 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
             check_admission(node, scope, tips, "blocked")
         else:
             state = node.getlip005registration(registration, paid.hash)
-            assert_equal(state["escrow"], remaining)
+            assert_equal(state["vaultbalance"], remaining)
             assert_equal(state["authorized"], None)
             check_admission(node, scope, tips, "open")
         view = node.getlip007request(scope, tips, request.hex())
@@ -1110,12 +1110,12 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
         exercise_slot_reuse(framework, scope, owner, paid, authorized, tips, advance_sidechain, balance)
         return
     other.invalidateblock(paid.hash)
-    assert_equal(other.getlip005registration(registration, authorized["litecoin"])["escrow"], balance)
+    assert_equal(other.getlip005registration(registration, authorized["litecoin"])["vaultbalance"], balance)
     assert_equal(other.getlip007info(scope)["tips"], authorized)
     assert_equal(other.getlip007account(scope, authorized, owner)["reserved"], net + share)
     check_admission(other, scope, authorized, "blocked")
     other.reconsiderblock(paid.hash)
-    assert_equal(other.getlip005registration(registration, paid.hash)["escrow"], remaining)
+    assert_equal(other.getlip005registration(registration, paid.hash)["vaultbalance"], remaining)
     assert_equal(other.getlip007info(scope)["tips"], tips)
     assert_equal(other.getlip007account(scope, tips, owner)["reserved"], 0)
     check_admission(other, scope, tips, "open")
@@ -1243,5 +1243,5 @@ def exercise_transactions(framework, scope, tips, owner, key, escrow):
     framework.wait_until(lambda: source.getlip007info(scope)["tips"] == tips, timeout=120)
     for node in (source, miner):
         assert_equal(node.getlip007account(scope, tips, reward)["spendable"], 3 * fee)
-        assert_equal(node.getlip005registration(scope["registration"], tips["litecoin"])["escrow"], escrow)
+        assert_equal(node.getlip005registration(scope["registration"], tips["litecoin"])["vaultbalance"], escrow)
     return tips

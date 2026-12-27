@@ -162,7 +162,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         for index, node in enumerate(self.nodes):
             unsigned = node.createlip005deposit(reg, parent.hash, program, amounts[index],
                                                 [{"txid": funding, "vout": index}], fees[index], None)
-            assert_equal(unsigned["escrowinput"], {"txid": previous, "vout": 0})
+            assert_equal(unsigned["vaultinput"], {"txid": previous, "vout": 0})
             signed = node.signrawtransactionwithwallet(unsigned["hex"], [], "ALL")
             assert signed["complete"]
             assert_equal(len(tx_from_hex(signed["hex"]).vout), 2)
@@ -183,7 +183,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
             for index, node in enumerate(self.nodes):
                 node.syncwithvalidationinterfacequeue()
                 state = node.getlip005registration(reg, branches[winner].hash)
-                assert_equal(state["escrow"], before["escrow"] + amounts[winner])
+                assert_equal(state["vaultbalance"], before["vaultbalance"] + amounts[winner])
                 assert_equal(state["outpoint"], {"txid": txids[winner], "vout": 0})
                 txid = txids[index]
                 detail = node.gettransaction(txid)
@@ -279,7 +279,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
             active = node.getlip005registration(reg, block.hash)
             assert_equal(active["state"], "active")
             assert_equal(active["activation"], block.hash)
-            assert_equal(active["escrow"], 0)
+            assert_equal(active["vaultbalance"], 0)
 
         scope = check_lip007_wallet(self, reg)
         short_run = not (self.options.full_payout or self.options.wallet_drain or self.options.retirement
@@ -310,7 +310,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
                                                  [{"txid": funding_id, "vout": vout}], 1000)
             signed = miner.signrawtransactionwithwallet(unsigned["hex"], [], "ALL")
             assert signed["complete"]
-            assert_equal(unsigned["escrowinput"], None)
+            assert_equal(unsigned["vaultinput"], None)
             psbt = miner.converttopsbt(unsigned["hex"])
             processed = miner.walletprocesspsbt(psbt, True, "ALL")
             assert processed["complete"], processed
@@ -387,7 +387,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         for node in self.nodes:
             assert_equal(node.getrawmempool(), [])
             state = node.getlip005registration(reg, paid.hash)
-            assert_equal(state["escrow"], 100 * COIN)
+            assert_equal(state["vaultbalance"], 100 * COIN)
             assert_equal(state["outpoint"], {"txid": txid, "vout": 0})
             assert_equal(node.gettxout(txid, 0)["value"], 100)
         if short_run:
@@ -490,7 +490,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         miner.verifylip007destination(scope, paid.hash, witness, program, "deposit")
         topup = miner.createlip005deposit(reg, paid.hash, program, 10 * COIN,
                                          [{"txid": funding_id, "vout": 1}], 1000, change)
-        assert_equal(topup["escrowafter"], 110 * COIN)
+        assert_equal(topup["vaultbalanceafter"], 110 * COIN)
         raw = miner.signrawtransactionwithwallet(topup["hex"], [], "ALL")
         assert raw["complete"], raw
         psbt = miner.converttopsbt(topup["hex"])
@@ -505,7 +505,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         second_id = miner.sendrawtransaction(raw["hex"])
         increased = self.mine(8067)
         for node in self.nodes:
-            assert_equal(node.getlip005registration(reg, increased.hash)["escrow"], 110 * COIN)
+            assert_equal(node.getlip005registration(reg, increased.hash)["vaultbalance"], 110 * COIN)
         payment = miner.gettransaction(second_id)
         expected = [-10]
         if short_run:
@@ -527,7 +527,7 @@ class LIP005EscrowTest(LitecoinTestFramework):
         if self.options.wallet_drain:
             self.log.info("Recover the losing wallet after a complete treasury drain")
             assert_equal(other.listwallets(), [])
-            assert_equal(other.getlip005registration(reg, other.getbestblockhash())["escrow"], 0)
+            assert_equal(other.getlip005registration(reg, other.getbestblockhash())["vaultbalance"], 0)
             other.loadwallet(self.offline_wallet, True)
             self.check_losing_wallet()
             self.restart_node(1)

@@ -135,8 +135,8 @@ BOOST_AUTO_TEST_CASE(deposit_and_top_up)
     }
     Install();
     const auto initial = Deposit({first}, 990, 10);
-    BOOST_CHECK(initial["escrowinput"].isNull());
-    BOOST_CHECK_EQUAL(initial["escrowafter"].getInt<int>(), 990);
+    BOOST_CHECK(initial["vaultinput"].isNull());
+    BOOST_CHECK_EQUAL(initial["vaultbalanceafter"].getInt<int>(), 990);
     BOOST_CHECK_EQUAL(initial["fee"].getInt<int>(), 10);
     CMutableTransaction expected;
     expected.nVersion = 2;
@@ -151,15 +151,15 @@ BOOST_AUTO_TEST_CASE(deposit_and_top_up)
     const auto top_up = Deposit({first, second}, 1900, 100, p2wsh);
     BOOST_CHECK_EQUAL(top_up["bestblock"].get_str(), tip);
     BOOST_CHECK_EQUAL(top_up["height"].getInt<int>(), 100);
-    BOOST_CHECK_EQUAL(top_up["escrowinput"]["txid"].get_str(), treasury.hash.GetHex());
-    BOOST_CHECK_EQUAL(top_up["escrowafter"].getInt<int>(), 6900);
+    BOOST_CHECK_EQUAL(top_up["vaultinput"]["txid"].get_str(), treasury.hash.GetHex());
+    BOOST_CHECK_EQUAL(top_up["vaultbalanceafter"].getInt<int>(), 6900);
     BOOST_CHECK_EQUAL(top_up["fee"].getInt<int>(), 100);
     expected.vin.insert(expected.vin.begin(), CTxIn{treasury});
     expected.vin.emplace_back(second);
     expected.vout[0].nValue = 6900;
     expected.vout.emplace_back(1000, p2wsh);
     BOOST_CHECK_EQUAL(top_up["hex"].get_str(), EncodeHexTx(CTransaction{expected}));
-    BOOST_CHECK_EQUAL(Call("getlip005registration", {HexStr(id), tip})["escrow"].getInt<int>(), 5000);
+    BOOST_CHECK_EQUAL(Call("getlip005registration", {HexStr(id), tip})["vaultbalance"].getInt<int>(), 5000);
 
     BOOST_CHECK_EXCEPTION(Deposit({immature}, 990, 10), UniValue, FundingError);
     BOOST_CHECK_EXCEPTION(Deposit({pegout}, 990, 10), UniValue, FundingError);
@@ -354,8 +354,8 @@ BOOST_AUTO_TEST_CASE(bundle_coverage_and_payout)
     BOOST_CHECK_EQUAL(Call("getlip005request", {HexStr(id), HexStr(request), tip}).write(), covered.write());
 
     const auto payout = Call("createlip005payout", args);
-    BOOST_CHECK_EQUAL(payout["escrowinput"]["txid"].get_str(), treasury.hash.GetHex());
-    BOOST_CHECK_EQUAL(payout["escrowafter"].getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(payout["vaultinput"]["txid"].get_str(), treasury.hash.GetHex());
+    BOOST_CHECK_EQUAL(payout["vaultbalanceafter"].getInt<int>(), 0);
     BOOST_CHECK_EQUAL(payout["fee"].getInt<int>(), 100);
     CMutableTransaction expected;
     expected.nVersion = 2;

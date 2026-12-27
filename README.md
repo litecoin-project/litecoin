@@ -3,7 +3,7 @@ Litecoin Core integration/staging tree
 
 [![Build Status](https://travis-ci.org/litecoin-project/litecoin.svg?branch=master)](https://travis-ci.org/litecoin-project/litecoin)
 
-[LIP005 — Drivechain](doc/lips/lip-005.md) and
+[LIP005 — Drivechain with Hashrate Vaults](doc/lips/lip-005.md) and
 [LIP007 — Sidechain Proof-of-Work](doc/lips/lip-007.md) are independent proposals
 from **ALLSAGETECH, LLC** for Litecoin sidechains. The company uses these
 numbers to identify its proposals.

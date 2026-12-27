@@ -142,7 +142,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
             "proposal": proposal.hex(), "origin": origin, "activation": None,
             "vote": {"action": "activate", "origin": origin, "approvals": 0,
                      "lastvote": 8065, "ackscript": ack.hex()},
-            "escrow": 0, "outpoint": None, "pending": [], "authorized": None,
+            "vaultbalance": 0, "outpoint": None, "pending": [], "authorized": None,
         }
         assert_equal(node.getlip005info()["slots"], [None] * 255 + [reg_id])
         assert_equal(node.getlip005registration(reg_id, block), expected)

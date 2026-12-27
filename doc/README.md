@@ -61,7 +61,7 @@ The Bitcoin repo's [root README](/README.md) contains relevant information on th
 - [Unauthenticated REST Interface](REST-interface.md)
 - [Shared Libraries](shared-libraries.md)
 - [BIPS](bips.md)
-- [Independent Litecoin sidechain proposals from ALLSAGETECH, LLC (LIP005 and LIP007)](lips/README.md)
+- [LIP005 — Drivechain with Hashrate Vaults and LIP007 — Sidechain Proof-of-Work](lips/README.md) are independent proposals from ALLSAGETECH, LLC.
 - [Dnsseed Policy](dnsseed-policy.md)
 - [Benchmarking](benchmarking.md)
 - [Internal Design Docs](design/)
