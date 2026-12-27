@@ -146,6 +146,23 @@ def check_guided_selection(framework, scope, witness, program):
     threshold = create(*args, 8700, 1000)
     assert_equal(threshold["change"], 3300)
     review(wallet, threshold, scope, tip, program, 8700, previous)
+
+    framework.log.info("Automatically select a confirmed native P2WSH input for a guided top-up")
+    # The remaining unlocked P2WPKH coin cannot cover the top-up. Fund the
+    # wallet's P2WSH address with exactly the requested amount and fee.
+    funding = payer.sendtoaddress(draft["changeaddress"], Decimal(31000) / COIN)
+    tip = framework.mine(miner.getblockcount() + 1, miner=payer).hash
+    args = (scope, tip, witness, program)
+    coin, = (c for c in wallet.listunspent() if c["txid"] == funding)
+    assert_equal(miner.gettxout(funding, coin["vout"])["scriptPubKey"]["type"], "witness_v0_scripthash")
+    funded = create(*args, 30000, 1000)
+    _, inputs = review(wallet, funded, scope, tip, program, 30000, previous)
+    assert_equal(inputs, [{"txid": funding, "vout": coin["vout"]}])
+    assert_equal(funded["change"], 0)
+    signed = wallet.walletprocesspsbt(funded["psbt"], True, "ALL")
+    assert signed["complete"]
+    final = wallet.finalizepsbt(signed["psbt"])
+    assert wallet.testmempoolaccept([final["hex"]])[0]["allowed"]
     miner.unloadwallet("deposit_dust")
 
     # Taking the largest coin first would leave a single litoshi of dust.
