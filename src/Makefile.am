@@ -379,6 +379,15 @@ obj/build.h: FORCE
 	  "$(abs_top_srcdir)"
 libbitcoin_util_a-clientversion.$(OBJEXT): obj/build.h
 
+# MWEB validation is shared by the node and the experimental kernel.
+LIBMW_NODE_SOURCES = \
+  libmw/src/db/CoinDB.cpp \
+  libmw/src/db/LeafDB.cpp \
+  libmw/src/db/MMRInfoDB.cpp \
+  libmw/src/mmr/PMMR.cpp \
+  libmw/src/node/BlockValidator.cpp \
+  libmw/src/node/CoinsViewDB.cpp \
+  mweb/mweb_node.cpp
 
 # server: shared between litecoind and litecoin-qt
 # Contains code accessing mempool and chain state that is meant to be separated
@@ -415,16 +424,10 @@ libbitcoin_node_a_SOURCES = \
   kernel/coinstats.cpp \
   kernel/context.cpp \
   kernel/mempool_persist.cpp \
-  libmw/src/db/CoinDB.cpp \
-  libmw/src/db/LeafDB.cpp \
-  libmw/src/db/MMRInfoDB.cpp \
-  libmw/src/mmr/PMMR.cpp \
-  libmw/src/node/BlockValidator.cpp \
+  $(LIBMW_NODE_SOURCES) \
   libmw/src/node/BlockBuilder.cpp \
-  libmw/src/node/CoinsViewDB.cpp \
   mapport.cpp \
   mweb/mweb_miner.cpp \
-  mweb/mweb_node.cpp \
   net.cpp \
   net_processing.cpp \
   netgroup.cpp \
@@ -684,10 +687,7 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
   util/strencodings.h \
   version.h
 
-libbitcoin_consensus_a_SOURCES = \
-  $(LIBBITCOIN_CONSENSUS_BASE_SOURCES) \
-  consensus/lip005.cpp \
-  consensus/lip005_state.cpp \
+LIBMW_CONSENSUS_SOURCES = \
   libmw/src/crypto/Bulletproofs.cpp \
   libmw/src/crypto/ConversionUtil.cpp \
   libmw/src/crypto/KeyDerivation.cpp \
@@ -706,6 +706,25 @@ libbitcoin_consensus_a_SOURCES = \
   libmw/src/models/tx/TransactionValidation.cpp \
   libmw/src/models/tx/TxBody.cpp
 
+libbitcoin_consensus_a_SOURCES = \
+  $(LIBBITCOIN_CONSENSUS_BASE_SOURCES) \
+  consensus/lip005.cpp \
+  consensus/lip005_state.cpp \
+  $(LIBMW_CONSENSUS_SOURCES)
+
+LIBMW_COMMON_SOURCES = \
+  libmw/src/mmr/ILeafSet.cpp \
+  libmw/src/mmr/IMMR.cpp \
+  libmw/src/mmr/Index.cpp \
+  libmw/src/mmr/LeafSet.cpp \
+  libmw/src/mmr/LeafSetCache.cpp \
+  libmw/src/mmr/MemMMR.cpp \
+  libmw/src/mmr/MMRUtil.cpp \
+  libmw/src/mmr/PMMRCache.cpp \
+  libmw/src/mmr/PruneList.cpp \
+  libmw/src/node/CoinsViewCache.cpp \
+  mweb/mweb_policy.cpp
+
 # common: shared between litecoind, and litecoin-qt and non-server tools
 libbitcoin_common_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
 libbitcoin_common_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
@@ -723,20 +742,10 @@ libbitcoin_common_a_SOURCES = \
   init/common.cpp \
   key.cpp \
   key_io.cpp \
-  libmw/src/mmr/ILeafSet.cpp \
-  libmw/src/mmr/IMMR.cpp \
-  libmw/src/mmr/Index.cpp \
-  libmw/src/mmr/LeafSet.cpp \
-  libmw/src/mmr/LeafSetCache.cpp \
-  libmw/src/mmr/MemMMR.cpp \
-  libmw/src/mmr/MMRUtil.cpp \
-  libmw/src/mmr/PMMRCache.cpp \
-  libmw/src/mmr/PruneList.cpp \
+  $(LIBMW_COMMON_SOURCES) \
   libmw/src/mmr/Segment.cpp \
-  libmw/src/node/CoinsViewCache.cpp \
   libmw/src/wallet/Keychain.cpp \
   merkleblock.cpp \
-  mweb/mweb_policy.cpp \
   net_types.cpp \
   netaddress.cpp \
   netbase.cpp \
@@ -958,8 +967,8 @@ if BUILD_BITCOIN_KERNEL_LIB
 lib_LTLIBRARIES += $(LIBBITCOINKERNEL)
 
 libbitcoinkernel_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS) $(PTHREAD_FLAGS)
-libbitcoinkernel_la_LIBADD = $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) $(LIBSECP256K1)
-libbitcoinkernel_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_BITCOIN_INTERNAL $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS) -I$(srcdir)/$(UNIVALUE_INCLUDE_DIR_INT)
+libbitcoinkernel_la_LIBADD = $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) $(LIBSECP256K1) $(CRYPTO_LIBS)
+libbitcoinkernel_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj $(BITCOIN_INCLUDES) -DBUILD_BITCOIN_INTERNAL
 
 # libbitcoinkernel requires default symbol visibility, explicitly specify that
 # here so that things still work even when user configures with
@@ -1009,6 +1018,10 @@ libbitcoinkernel_la_SOURCES = \
   kernel/context.cpp \
   kernel/mempool_persist.cpp \
   key.cpp \
+  libmw/src/file/File.cpp \
+  $(LIBMW_COMMON_SOURCES) \
+  $(LIBMW_CONSENSUS_SOURCES) \
+  $(LIBMW_NODE_SOURCES) \
   logging.cpp \
   node/blockstorage.cpp \
   node/chainstate.cpp \

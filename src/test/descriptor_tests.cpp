@@ -3,13 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <key_io.h>
+#include <mw/crypto/KeyDerivation.h>
 #include <pubkey.h>
 #include <script/descriptor.h>
 #include <script/sign.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
-#include <libmw/include/mw/wallet/Keychain.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -1075,11 +1075,11 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
     CKeyID root_key_id = root_key.Neuter().pubkey.GetID();
     std::string root_fingerprint = HexStr(Span(root_key_id.begin(), 4));
 
-    auto keychain = std::make_shared<mw::Keychain>(
-        nullptr,
-        SecretKey(scan_key.key.begin()),
-        SecretKey(spend_key.key.begin())
-    );
+    // Exercise descriptors in wallet-disabled builds without linking the wallet keychain.
+    const SecretKey scan_secret{scan_key.key.begin()};
+    const SecretKey spend_secret{spend_key.key.begin()};
+    const PublicKey spend_pubkey = PublicKey::From(spend_secret);
+    const auto address_at = [&](uint32_t index) { return mw::DeriveSubaddress(spend_pubkey, scan_secret, index); };
 
     FlatSigningProvider keys;
     std::string error;
@@ -1135,7 +1135,7 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         std::vector<GenericAddress> implicit_outputs;
         BOOST_REQUIRE(implicit_desc->Expand(11, implicit_keys, implicit_outputs, implicit_keys));
         BOOST_REQUIRE_EQUAL(implicit_outputs.size(), 1U);
-        BOOST_CHECK(implicit_outputs[0] == keychain->DeriveAddress(11));
+        BOOST_CHECK(implicit_outputs[0] == address_at(11));
     }
 
     {
@@ -1177,7 +1177,7 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         BOOST_REQUIRE_EQUAL(output_addresses.size(), 1);
         StealthAddress mweb_address = output_addresses[0].GetMWEBAddress();
         CKeyID key_id = mweb_address.B().GetID();
-        BOOST_CHECK(mweb_address == keychain->DeriveAddress(pos));
+        BOOST_CHECK(mweb_address == address_at(pos));
 
         // Check Pubkey
         BOOST_CHECK(keys.GetPubKey(key_id, pubkey));
@@ -1192,7 +1192,7 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         BOOST_CHECK(!keys.GetKey(key_id, key));
         desc->ExpandPrivate(pos, keys, keys);
         BOOST_CHECK(keys.GetKey(key_id, key));
-        BOOST_CHECK(SecretKey(key.begin()) == keychain->GetSubaddressSpendKey(pos));
+        BOOST_CHECK(SecretKey(key.begin()) == mw::DeriveSubaddressSpendKey(spend_secret, scan_secret, pos));
     }
 
     keys = FlatSigningProvider();
@@ -1203,7 +1203,7 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         BOOST_REQUIRE_EQUAL(output_addresses.size(), 1);
         StealthAddress mweb_address = output_addresses[0].GetMWEBAddress();
         CKeyID key_id = mweb_address.B().GetID();
-        BOOST_CHECK(mweb_address == keychain->DeriveAddress(pos));
+        BOOST_CHECK(mweb_address == address_at(pos));
 
         // Check Pubkey
         BOOST_CHECK(keys.GetPubKey(key_id, pubkey));
@@ -1273,14 +1273,14 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         BOOST_CHECK_EQUAL(desc->IsRange(), false);
     
         BOOST_REQUIRE(desc->Expand(0, keys, output_addresses, keys, &cache));
-        BOOST_CHECK(output_addresses[0] == keychain->DeriveAddress(pos));
+        BOOST_CHECK(output_addresses[0] == address_at(pos));
         BOOST_REQUIRE(desc->ExpandFromCache(0, cache, output_addresses, keys));
-        BOOST_CHECK(output_addresses[0] == keychain->DeriveAddress(pos));
+        BOOST_CHECK(output_addresses[0] == address_at(pos));
     }
 
     {
         const uint32_t subaddr_index = 7;
-        SecretKey subaddr_spend_secret = keychain->GetSubaddressSpendKey(subaddr_index);
+        SecretKey subaddr_spend_secret = mw::DeriveSubaddressSpendKey(spend_secret, scan_secret, subaddr_index);
         CKey subaddr_spend_key;
         subaddr_spend_key.Set(subaddr_spend_secret.vec().begin(), subaddr_spend_secret.vec().end(), true);
         const std::string subaddr_spend_pub = HexStr(subaddr_spend_key.GetPubKey());
@@ -1291,7 +1291,7 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
         BOOST_CHECK_EQUAL(desc->IsRange(), false);
 
         BOOST_REQUIRE(desc->Expand(0, keys, output_addresses, keys, &cache));
-        BOOST_CHECK(output_addresses[0] == keychain->DeriveAddress(subaddr_index));
+        BOOST_CHECK(output_addresses[0] == address_at(subaddr_index));
     }
 
     {
