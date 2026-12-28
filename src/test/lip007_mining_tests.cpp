@@ -28,6 +28,90 @@ struct JobFixture : ForkFixture {
 
 BOOST_FIXTURE_TEST_SUITE(lip007_mining_tests, JobFixture)
 
+BOOST_AUTO_TEST_CASE(production_profile_registration_and_jobs)
+{
+    // Synthetic network and short epochs for exercising profile selection.
+    const uint256 other_network{42};
+    const auto initial = uint256S("3fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+    const auto limit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+    const auto adjusted = uint256S("1fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+
+    const auto check = [&](uint16_t algorithm, bool allow_aux) {
+        const ProfileParams params{algorithm, allow_aux, 1000, initial, limit, 12, 2};
+        const auto spec = ProfileSpec::Production(other_network, params);
+        BOOST_REQUIRE(spec);
+        const auto id = lip005::RegistrationId(other_network, 7, Ref(1), 1);
+        lip005::State activation;
+        auto& reg = activation.registrations[id];
+        reg.origin = {Ref(1), 1, 1};
+        reg.activation = Ref(ACTIVATION);
+        reg.activation_height = ACTIVATION;
+        reg.status = lip005::Status::ACTIVE;
+        reg.proposal = {7, "Synthetic", spec->genesis, spec->rules, algorithm, allow_aux};
+
+        auto instance = Chain::Create(*spec, id, activation);
+        BOOST_REQUIRE(instance);
+        BOOST_CHECK(!Chain::Create(ProfileSpec::Regtest(other_network), id, activation));
+        const auto proposal = reg.proposal;
+        reg.proposal.genesis = chain.Genesis();
+        BOOST_CHECK(!Chain::Create(*spec, id, activation));
+        reg.proposal = proposal;
+        reg.proposal.rules.SetNull();
+        BOOST_CHECK(!Chain::Create(*spec, id, activation));
+        reg.proposal = proposal;
+        reg.proposal.aux = !allow_aux;
+        BOOST_CHECK(!Chain::Create(*spec, id, activation));
+        reg.proposal = proposal;
+        reg.proposal.algorithm = algorithm == 1 ? 2 : 1;
+        BOOST_CHECK(!Chain::Create(*spec, id, activation));
+        reg.proposal = proposal;
+        ++reg.origin.index;
+        BOOST_CHECK(!Chain::Create(*spec, id, activation));
+
+        BOOST_REQUIRE(instance->Refresh(tip) == ViewStatus::VALID);
+        BOOST_CHECK(instance->Network() == other_network && instance->Genesis() == spec->genesis);
+        BOOST_CHECK_EQUAL(instance->Selected()->tip.time, 1000U);
+        BOOST_CHECK_EQUAL(instance->GetProfile().algorithm, algorithm);
+        BOOST_CHECK(instance->GetProfile().limit == limit);
+        Mining jobs;
+        BOOST_CHECK_EQUAL(jobs.Issue(*instance, tip, 1, miner, 1000).has_value(), allow_aux);
+        const auto payment = Sign(id, 1, 0, 1000, Send(miner, 10));
+        BOOST_REQUIRE(jobs.SubmitTransaction(*instance, tip, payment).status == QueueStatus::QUEUED);
+
+        // A child must follow genesis strictly. The two-block epoch spans
+        // six seconds instead of twelve, so the next target halves.
+        const auto mine = [&](uint32_t height, uint64_t now, uint64_t timestamp, const uint256& target, CAmount fees) {
+            const auto job = jobs.Issue(*instance, tip, 0, miner, now);
+            BOOST_REQUIRE(job);
+            BOOST_CHECK(job->header.registration == id);
+            BOOST_CHECK_EQUAL(job->header.height, height);
+            BOOST_CHECK_EQUAL(job->header.time, timestamp);
+            BOOST_CHECK(job->header.target == target);
+            BOOST_CHECK_EQUAL(job->header.fees, fees);
+            Bytes solution(8);
+            for (uint64_t nonce = 0; nonce < 1000; ++nonce) {
+                WriteLE64(solution.data(), nonce);
+                const auto status = jobs.SubmitWork(*instance, tip, job->id, solution, now).status;
+                if (status == SubmitStatus::ACCEPTED) break;
+                BOOST_REQUIRE(status == SubmitStatus::INVALID);
+            }
+            BOOST_REQUIRE_EQUAL(instance->Selected()->tip.height, height);
+        };
+        mine(1, 1000, 1001, initial, 1000);
+        mine(2, 1007, 1007, initial, 0);
+        mine(3, 1019, 1019, adjusted, 0);
+        const auto& balances = instance->Selected()->accounts;
+        BOOST_CHECK_EQUAL(balances.accounts.at(owner).spendable, INITIAL - 1010);
+        BOOST_CHECK_EQUAL(balances.accounts.at(miner).spendable, 10);
+        BOOST_REQUIRE_EQUAL(balances.immature.size(), 1U);
+        BOOST_CHECK_EQUAL(balances.immature.begin()->second.amount, 1000);
+        BOOST_CHECK(balances.immature.begin()->second.miner == miner);
+    };
+    check(1, false);
+    check(1, true);
+    check(2, false);
+}
+
 BOOST_AUTO_TEST_CASE(queue_ownership_conflicts_and_revalidation)
 {
     Enqueue();

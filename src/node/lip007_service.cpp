@@ -3,6 +3,7 @@
 
 #include <node/lip007_service.h>
 
+#include <chainparams.h>
 #include <dbwrapper.h>
 #include <lip005_view.h>
 #include <logging.h>
@@ -14,6 +15,19 @@
 #include <validation.h>
 
 namespace lip007 {
+
+std::optional<ProfileSpec> ConfiguredProfile(const CChainParams& params)
+{
+    const auto& consensus = params.GetConsensus();
+    if (!consensus.LIP005TrackingHeight()) return std::nullopt;
+    if (const auto& configured = params.LIP007Params()) {
+        return ProfileSpec::Production(consensus.hashGenesisBlock, *configured);
+    }
+    if (params.NetworkIDString() == CBaseChainParams::REGTEST) {
+        return ProfileSpec::Regtest(consensus.hashGenesisBlock);
+    }
+    return std::nullopt;
+}
 
 /** The journal is an ordered log of verified blocks, including losing forks.
  * Verify committed checkpoints by replaying original bytes and retained peg events.
@@ -30,7 +44,7 @@ class Service::Store
     bool m_checkpoint_pending{false};
     std::optional<std::pair<uint256, uint256>> m_checkpoint;
 public:
-    Store(const fs::path& directory, const uint256& network, const uint256& registration)
+    Store(const fs::path& directory, const ProfileSpec& profile, const uint256& registration)
         : m_dir{directory}
     {
         const bool fresh = TryCreateDirectories(m_dir);
@@ -38,7 +52,7 @@ public:
         try {
             if (!fresh && !fs::exists(m_dir / "chain" / "CURRENT")) throw std::runtime_error("Missing LIP007 metadata");
             m_db = std::make_unique<CDBWrapper>(m_dir / "chain", 4 << 20);
-            const std::vector<uint256> expected{network, registration, RegtestGenesisID(), RegtestRulesDigest()};
+            const std::vector<uint256> expected{profile.network, registration, profile.genesis, profile.rules};
             if (fresh) {
                 CDBBatch batch{*m_db};
                 batch.Write(uint8_t{'I'}, expected);
@@ -136,8 +150,8 @@ public:
     }
 };
 
-Service::Service(const fs::path& base, const uint256& genesis, const uint256& id)
-    : m_base{base}, network{genesis}, registration{id}
+Service::Service(const fs::path& base, const ProfileSpec& spec, const uint256& id)
+    : m_base{base}, profile{spec}, registration{id}
 {
 }
 
@@ -153,6 +167,7 @@ void Service::Suspend()
 bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& snapshot)
 {
     AssertLockHeld(cs_main);
+    const auto& network = profile.network;
     auto& coins = manager.ActiveChainstate().CoinsTip();
     auto tip = coins.GetLIP005Snapshot();
     if (!tip || tip->block != snapshot.hash || tip->network != network) return false;
@@ -208,7 +223,7 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
                 if (!manager.ActiveChainstate().CoinsDB().IsLIP005UndoPruned(*manager.ActiveTip(), *index)) return false;
                 if (!m_store) {
                     if (!fs::exists(directory / "chain" / "CURRENT")) return false;
-                    m_store = std::make_unique<Store>(directory, network, registration);
+                    m_store = std::make_unique<Store>(directory, profile, registration);
                 }
                 cached = m_store->Journal(registration).Activation(snapshot, *deployment);
                 if (!cached) return false;
@@ -226,12 +241,11 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
         const auto& proposal = reg->proposal;
         if (registration != lip005::RegistrationId(network, proposal.slot, reg->origin.block, reg->origin.index)) return false;
         m_activation = Activation{reg->activation_height, reg->activation};
-        if (proposal.algorithm != 1 || !proposal.aux || proposal.genesis != RegtestGenesisID() ||
-            proposal.rules != RegtestRulesDigest()) {
+        if (!profile.Matches(proposal)) {
             m_unsupported_profile = true;
             return false;
         }
-        if (!m_store) m_store = std::make_unique<Store>(directory, network, registration);
+        if (!m_store) m_store = std::make_unique<Store>(directory, profile, registration);
     }
     auto journal = m_store->Journal(registration);
     if (!m_chain) {
@@ -240,7 +254,7 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
             if (!snapshot.active(cached->origin.height, cached->origin.block)) return false;
             lip005::State activation;
             activation.registrations.emplace(registration, *cached);
-            m_chain = Chain::Regtest(network, registration, activation);
+            m_chain = Chain::Create(profile, registration, activation);
             if (!m_chain) return false;
         }
     }
@@ -268,7 +282,7 @@ bool Service::ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& sn
         const auto reg = state.registrations.find(registration);
         if (!m_chain && reg != state.registrations.end() && reg->second.activation_height == h) {
             if (reg->second.activation != index->GetBlockHash()) return false;
-            m_chain = Chain::Regtest(network, registration, state);
+            m_chain = Chain::Create(profile, registration, state);
             activation = reg->second;
             break;
         }

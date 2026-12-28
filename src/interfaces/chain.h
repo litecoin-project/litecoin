@@ -193,7 +193,7 @@ public:
                                                          const uint256& wallet_tip, uint256* checked_tip = nullptr) = 0;
 
     enum class LIP007Profile { VALID, STALE, UNAVAILABLE, UNSUPPORTED };
-    //! Check the v3 registration and optionally capture the treasury in the same validated view.
+    //! Match the registration to the configured profile and optionally capture the treasury in the same validated view.
     virtual LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
                                              bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr) = 0;
 

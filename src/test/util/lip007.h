@@ -110,7 +110,7 @@ struct ForkFixture : BasicTestingSetup {
 
     Chain Instance() const
     {
-        return Chain::Regtest(network, registration, ActivationState()).value();
+        return Chain::Create(ProfileSpec::Regtest(network), registration, ActivationState()).value();
     }
 
     LitecoinSnapshot At(uint32_t tip, bool fork = false) const

@@ -65,7 +65,7 @@ RPCHelpMan verifylip007destination()
 {
     constexpr auto REQUIRED = RPCArg::Optional::NO;
     return RPCHelpMan{"verifylip007destination",
-        "Check a v3 regtest recipient before funding, transferring or selecting a miner reward.\n"
+        "Check a recipient against the configured LIP007 profile before funding, transferring or selecting a miner reward.\n"
         "Use the returned program only at the checked Litecoin tip. No transaction is created.\n",
         {
             {"scope", RPCArg::Type::OBJ, REQUIRED, "Registration in wire byte order", {
@@ -120,7 +120,7 @@ RPCHelpMan signlip007transaction()
     constexpr auto REQUIRED = RPCArg::Optional::NO;
     constexpr auto OPTIONAL = RPCArg::Optional::OMITTED;
     return RPCHelpMan{"signlip007transaction",
-        "Sign a v3 regtest transaction with a local wallet key. All amounts are integer litoshis.\n"
+        "Sign a v3 account transaction with a local wallet key. All amounts are integer litoshis.\n"
         "Both tips must be current. Submit the returned hex separately with submitlip007transaction.\n"
         "Cancellation leaves the funds reserved through the admission window." + HELP_REQUIRING_PASSPHRASE,
         {

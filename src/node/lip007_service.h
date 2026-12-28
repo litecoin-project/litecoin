@@ -8,12 +8,16 @@
 #include <node/lip007_mining.h>
 #include <sync.h>
 
+class CChainParams;
 class ChainstateManager;
 extern RecursiveMutex cs_main;
 
 namespace lip007 {
 
-/** One configured regtest registration. All state, including the callbacks
+/** Select the network's compiled profile independently of running a sidechain. */
+std::optional<ProfileSpec> ConfiguredProfile(const CChainParams& params);
+
+/** One configured registration. All state, including the callbacks
  * returned by Refresh(), is accessed only while holding cs_main. */
 class Service
 {
@@ -42,10 +46,10 @@ class Service
     bool ReadHistory(ChainstateManager& manager, const LitecoinSnapshot& snapshot) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     void Suspend();
 public:
-    const uint256 network;
+    const ProfileSpec profile;
     const uint256 registration;
 
-    Service(const fs::path& base, const uint256& network, const uint256& registration);
+    Service(const fs::path& base, const ProfileSpec& profile, const uint256& registration);
     ~Service();
     LitecoinSnapshot Refresh(ChainstateManager& manager, uint64_t now, bool initializing = false)
         EXCLUSIVE_LOCKS_REQUIRED(cs_main);

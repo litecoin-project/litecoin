@@ -700,11 +700,10 @@ public:
     {
         if (!m_node.chainman) return LIP007Profile::UNAVAILABLE;
         LOCK(::cs_main);
-        const auto& consensus = chainman().GetConsensus();
         if (!chainman().ActiveTip() || !chainman().ActiveChainstate().LIP005Ready()) return LIP007Profile::UNAVAILABLE;
         if (tip != chainman().ActiveTip()->GetBlockHash()) return LIP007Profile::STALE;
-        if (chainman().GetParams().NetworkIDString() != CBaseChainParams::REGTEST ||
-            network != consensus.hashGenesisBlock || !LIP005ActiveAfter(chainman().ActiveTip()->pprev, chainman())) {
+        const auto profile = lip007::ConfiguredProfile(chainman().GetParams());
+        if (!profile || network != profile->network || !LIP005ActiveAfter(chainman().ActiveTip()->pprev, chainman())) {
             return LIP007Profile::UNSUPPORTED;
         }
         const auto& regs = chainman().ActiveChainstate().CoinsTip().GetLIP005State().registrations;
@@ -716,8 +715,7 @@ public:
             return LIP007Profile::UNSUPPORTED;
         }
         if (id != lip005::RegistrationId(network, proposal.slot, reg.origin.block, reg.origin.index) ||
-            proposal.algorithm != 1 || !proposal.aux || proposal.genesis != lip007::RegtestGenesisID() ||
-            proposal.rules != lip007::RegtestRulesDigest()) return LIP007Profile::UNSUPPORTED;
+            !profile->Matches(proposal)) return LIP007Profile::UNSUPPORTED;
         if (vault) *vault = {reg.outpoint, reg.escrow};
         return LIP007Profile::VALID;
     }
@@ -733,7 +731,7 @@ public:
         case LIP007Profile::VALID: break;
         }
         const auto& service = m_node.sidechain;
-        if (!service || service->network != network || service->registration != id) return LIP007Signing::UNSUPPORTED;
+        if (!service || service->profile.network != network || service->registration != id) return LIP007Signing::UNSUPPORTED;
         const auto snapshot = service->Refresh(chainman(), GetTime());
         const auto* chain = service->GetChain();
         if (!chain || service->Syncing()) return LIP007Signing::UNAVAILABLE;

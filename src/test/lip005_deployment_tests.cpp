@@ -7,6 +7,7 @@
 #include <clientversion.h>
 #include <lip005_view.h>
 #include <node/lip007_journal.h>
+#include <node/lip007_service.h>
 #include <streams.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
@@ -30,6 +31,8 @@ BOOST_FIXTURE_TEST_CASE(default_off_and_regtest_only, BasicTestingSetup)
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET, CBaseChainParams::REGTEST}) {
         const auto params = CreateChainParams(args, network);
         BOOST_CHECK(!params->GetConsensus().lip005_height.has_value());
+        BOOST_CHECK(!params->LIP007Params());
+        BOOST_CHECK(!lip007::ConfiguredProfile(*params));
         const auto& consensus = params->GetConsensus();
         VersionBitsCache cache;
         BOOST_CHECK(!consensus.LIP005TrackingHeight());
@@ -46,6 +49,53 @@ BOOST_FIXTURE_TEST_CASE(default_off_and_regtest_only, BasicTestingSetup)
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET}) {
         BOOST_CHECK_THROW(CreateChainParams(args, network), std::runtime_error);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(lip007_network_profile_selection, BasicTestingSetup)
+{
+    // A profile is a separate opt-in from the Litecoin deployment. Exercise
+    // both switches on copies of the parameters, without changing any network.
+    struct TrialParams : CChainParams {
+        explicit TrialParams(const CChainParams& base) : CChainParams{base} {}
+        void Configure(const lip007::ProfileParams& p) { m_lip007_profile = p; }
+        void Schedule()
+        {
+            auto& dep = consensus.vDeployments[Consensus::DEPLOYMENT_LIP005];
+            dep.bit = 6;
+            dep.nStartTime = 1;
+            dep.nTimeout = 1 + 31536000;
+        }
+    };
+    ArgsManager args;
+    const auto base = CreateChainParams(args, CBaseChainParams::MAIN);
+    const lip007::ProfileParams work{2, false, 123, uint256{4}, uint256{8}, 30, 10};
+    TrialParams profile_only{*base};
+    profile_only.Configure(work);
+    BOOST_CHECK(!lip007::ConfiguredProfile(profile_only));
+    TrialParams scheduled{*base};
+    scheduled.Schedule();
+    BOOST_CHECK(!lip007::ConfiguredProfile(scheduled));
+    scheduled.Configure(work);
+    const auto selected = lip007::ConfiguredProfile(scheduled);
+    BOOST_REQUIRE(selected);
+    BOOST_CHECK(selected->network == base->GetConsensus().hashGenesisBlock);
+    BOOST_CHECK(selected->params.algorithm == 2 && !selected->params.aux);
+    BOOST_CHECK(!lip007::ConfiguredProfile(*base));
+
+    args.ForceSetArg("-lip005height", "1");
+    const auto regtest = CreateChainParams(args, CBaseChainParams::REGTEST);
+    const auto frozen = lip007::ConfiguredProfile(*regtest);
+    BOOST_REQUIRE(frozen);
+    BOOST_CHECK_EQUAL(HexStr(frozen->genesis), "d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e");
+    TrialParams trial{*regtest};
+    trial.Configure(work);
+    const auto custom = lip007::ConfiguredProfile(trial);
+    BOOST_REQUIRE(custom);
+    BOOST_CHECK(custom->genesis != frozen->genesis && custom->genesis != selected->genesis);
+    auto bad = work;
+    bad.aux = true;
+    trial.Configure(bad);
+    BOOST_CHECK(!lip007::ConfiguredProfile(trial)); // No fallback for an invalid explicit profile.
 }
 
 BOOST_FIXTURE_TEST_CASE(activation_height, BasicTestingSetup)

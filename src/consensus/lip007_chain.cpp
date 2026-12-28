@@ -26,24 +26,24 @@ bool Active(const ChainTip& tip, const LitecoinSnapshot& snapshot)
 
 } // namespace
 
-Chain::Chain(const uint256& network, const Profile& profile, AccountState genesis)
-    : m_profile{profile}, m_network{network}, m_genesis{genesis.id}
+Chain::Chain(const ProfileSpec& spec, AccountState genesis)
+    : m_profile{spec.Bind(genesis.registration)}, m_network{spec.network}, m_genesis{genesis.id}
 {
     ChainTip tip;
     tip.id = m_genesis;
+    tip.time = spec.params.genesis_time;
     tip.reference_height = genesis.reference_height;
     tip.reference = genesis.reference;
     m_order.insert(tip);
     m_branches.emplace(m_genesis, Branch{tip, std::move(genesis), {}, {}});
 }
 
-std::optional<Chain> Chain::Regtest(const uint256& network, const uint256& registration,
-                                    const lip005::State& activation)
+std::optional<Chain> Chain::Create(const ProfileSpec& spec, const uint256& registration,
+                                   const lip005::State& activation)
 {
-    Profile profile;
-    auto genesis = RegtestGenesis(network, registration, activation, profile);
+    auto genesis = GenesisState(spec, registration, activation);
     if (!genesis) return std::nullopt;
-    return Chain{network, profile, std::move(*genesis)};
+    return Chain{spec, std::move(*genesis)};
 }
 
 const Branch* Chain::Lookup(const uint256& id) const

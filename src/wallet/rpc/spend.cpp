@@ -1899,7 +1899,7 @@ RPCHelpMan walletcreatefundedlip005psbt()
 {
     constexpr auto REQUIRED = RPCArg::Optional::NO;
     return RPCHelpMan{"walletcreatefundedlip005psbt",
-        "Check the active v3 regtest registration and recipient, then prepare an unsigned deposit for review.\n"
+        "Check the active LIP007 registration, configured profile and recipient, then prepare an unsigned deposit for review.\n"
         "Selects up to 16 confirmed, solvable native P2WPKH or P2WSH inputs and fresh bech32 change if needed.\n"
         "Amounts are integer litoshis. No inputs are locked and nothing is signed or broadcast. Review the PSBT\n"
         "and fee before signing with walletprocesspsbt using ALL. Rebuild if the treasury changes.",

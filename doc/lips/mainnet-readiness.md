@@ -17,6 +17,20 @@ Both experiments use 8,064-block periods aligned from genesis, 6,048 valid signa
 
 Use one reviewed set of network parameters for all nodes. LIP007 has no independent Litecoin activation bit. Once LIP005 is active, a proposed registration must separately receive at least 4,033 acknowledgments over its 8,064-block window. A registration proposal alone leaves the sidechain inactive.
 
+## LIP007 network profile
+
+A release needs both a configured LIP005 deployment and a valid [network profile](../../src/consensus/lip007_profile.h). The network's `CChainParams` supplies `m_lip007_profile` at build time. No public network sets it here. Only regtest defaults to the [frozen v3 profile](regtest.md) when the field is absent. An invalid explicit profile fails selection. There is no runtime profile override.
+
+The [profile builder](../../src/consensus/lip007_accounts.cpp) produces the following candidate manifest as one ASCII line with single spaces and no trailing newline. Replace the placeholders with lowercase, 32-byte wire-order hex for the Litecoin genesis hash and both targets, and unsigned decimal for the other fields. Algorithm 1 selects Scrypt and 2 selects SHA256d. Set `aux` to 0 or 1. Only Scrypt permits 1. Time and spacing are in seconds and the epoch length is in blocks.
+
+```text
+LIP-production-v1 network=<networkgenesis> lip005=1 lip007=1 accounts=v3 algorithm=<algorithm> aux=<aux> time=<genesis_time> target=<initial_target> limit=<limit> spacing=<spacing> epoch=<epoch> maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full
+```
+
+Compute `rules = H("LIP5/rules" + manifest)` and `genesis = H("LIP7/genesis" + rules)` using the [LIP005 encoding](lip-005.md#identifiers). The account encoding keeps the v3 tags `LIP7/regtest/sign` and `LIP7/regtest/tx`. Transactions include the full registration ID.
+
+Litecoin treats the two commitments as opaque. The sidechain service and wallet match the registration's algorithm, AuxPoW flag, genesis and rules before using it. Mining uses the registered profile's time and target rules. [Journal metadata and peer handshakes](implementation.md#instance-identity-and-peer-selection) bind the same commitments to the network and registration ID.
+
 ## Reproduce the local checks
 
 Use a configured Linux in-tree build with wallet, SQLite and tests enabled. The rehearsal script and functional tests require Python 3 with `blake3` and `hashlib.scrypt`. Run these commands at the source root. [The preflight](../../contrib/lip005_preflight.py) uses temporary genesis-only data, disabled wallets and disabled peer networking. It does not open a live node's data directory.
@@ -183,6 +197,6 @@ Before a rollout, rehearse recovery from backups and follow the [full-history re
 ## Remaining release decisions and evidence
 
 - **LIP005 deployment.** Review bit availability, choose one schedule and publish its exact parameters. Verify miner and wallet readiness, independent interoperability and a full historical replay on the intended release build. The offline preflight checks genesis only.
-- **LIP007 production profile.** Publish the exact manifest, genesis identifier, rules digest, sustainable initial target and AuxPoW policy. The [v3 profile](../../src/consensus/lip007_accounts.cpp) is test-specific. Update [service selection](../../src/node/lip007_service.cpp), [peer identity](../../src/node/lip007_sync.cpp), wallet checks and mining support together. Preserve separate networks and registrations.
+- **LIP007 production profile.** Review the [candidate manifest](#lip007-network-profile) and choose the network parameters, including a sustainable target and AuxPoW policy. Publish the exact bytes, genesis identifier, rules digest and independent test vectors. Rehearse registration and recovery with the agreed profile before release.
 - **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP007](lip-007.md). The [transport](../../src/node/lip007_transport.cpp) presently accepts loopback endpoints only. Demonstrate multi-host operation, competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load.
 - **Release qualification.** Run the [full extended functional matrix](implementation.md#running-a-v3-sidechain) on the final tree, repeat native Windows and Qt testing, verify packaging and complete the [release process](../release-process.md). Obtain independent review before considering public activation.

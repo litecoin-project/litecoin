@@ -355,7 +355,7 @@ BOOST_AUTO_TEST_CASE(checkpoint_with_retained_peg_events)
     BOOST_CHECK(!history.Activation(At(ACTIVATION - 1), 1));
     lip005::State initial;
     initial.registrations.emplace(registration, *saved);
-    auto recovered = Chain::Regtest(network, registration, initial);
+    auto recovered = Chain::Create(ProfileSpec::Regtest(network), registration, initial);
     BOOST_REQUIRE(recovered);
     for (uint32_t h = ACTIVATION + 1; h <= snapshot.height; ++h) {
         const auto* previous = events.empty() ? nullptr : &events.rbegin()->second;

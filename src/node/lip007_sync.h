@@ -48,6 +48,8 @@ private:
 
     uint256 m_network;
     uint256 m_registration;
+    uint256 m_genesis;
+    uint256 m_rules;
     bool m_ready{false};
     bool m_publish{true};
     bool m_greet{false};
@@ -92,7 +94,7 @@ private:
 
 public:
     // A retained target seeds the download. RemoteTip() still requires this peer's own TIP.
-    Peer(const uint256& network, const uint256& registration, std::optional<uint256> resume_target = std::nullopt);
+    Peer(const ProfileSpec& profile, const uint256& registration, std::optional<uint256> resume_target = std::nullopt);
     Bytes Hello() const;
     bool Ready() const { return m_ready && !m_failed; }
     // Keep the last announcement even if validation (including RPC submissions)

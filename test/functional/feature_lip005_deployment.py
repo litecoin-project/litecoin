@@ -478,7 +478,7 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         self.log.info("Require explicit loopback endpoints and a scoped sidechain instance")
         registration = "-lip007registration=" + "ab" * 32
         disabled.assert_start_raises_init_error(
-            [registration], "Error: -lip007registration requires regtest with -lip005height or a private LIP005 versionbits schedule")
+            [registration], "Error: -lip007registration requires a configured LIP005 deployment and LIP007 network profile")
         for args in (["-lip005height=1", registration[:-2]],
                      ["-lip005height=1", registration[:-2] + "AB"],
                      ["-lip005height=1", registration, registration]):

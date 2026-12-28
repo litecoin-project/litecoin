@@ -38,8 +38,9 @@ std::vector<uint256> Locator(const Chain& chain, const Branch* anchor)
 
 } // namespace
 
-Peer::Peer(const uint256& network, const uint256& registration, std::optional<uint256> resume_target)
-    : m_network{network}, m_registration{registration}, m_latest{resume_target}
+Peer::Peer(const ProfileSpec& profile, const uint256& registration, std::optional<uint256> resume_target)
+    : m_network{profile.network}, m_registration{registration}, m_genesis{profile.genesis},
+      m_rules{profile.rules}, m_latest{resume_target}
 {
 }
 
@@ -47,7 +48,7 @@ Bytes Peer::Hello() const
 {
     Bytes bytes{'L', 'I', 'P', '7'};
     CVectorWriter{SER_NETWORK, 0, bytes, bytes.size(), uint16_t{1}, m_network, m_registration,
-                  RegtestGenesisID(), RegtestRulesDigest()};
+                  m_genesis, m_rules};
     return bytes;
 }
 
@@ -412,7 +413,8 @@ void Peer::RequestParent(std::set<uint256>& parents, uint64_t now)
 bool Peer::Advance(Chain& chain, Mining& mining, const LitecoinSnapshot& snapshot, uint64_t now,
                    const std::set<uint256>& handoffs)
 {
-    if (chain.Network() != m_network || chain.GetProfile().registration != m_registration) return false;
+    if (chain.Network() != m_network || chain.GetProfile().registration != m_registration ||
+        chain.Genesis() != m_genesis) return false;
     const auto& genesis = chain.Lookup(chain.Genesis())->tip;
     if (!snapshot.active || !snapshot.active(genesis.reference_height, genesis.reference)) return false;
     const auto expired = [now](uint64_t start) { return now > start && now - start > REQUEST_TIMEOUT; };

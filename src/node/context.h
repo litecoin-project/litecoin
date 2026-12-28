@@ -55,7 +55,7 @@ struct NodeContext {
     std::unique_ptr<PeerManager> peerman;
     std::unique_ptr<ChainstateManager> chainman;
     std::shared_ptr<const lip005::Snapshot> peg_cursor; //!< Last history page, guarded by cs_main.
-    std::shared_ptr<lip007::Service> sidechain; //!< Optional, scoped regtest instance.
+    std::shared_ptr<lip007::Service> sidechain; //!< Optional, scoped sidechain instance.
     std::shared_ptr<lip007::Transport> sidechain_transport;
     std::unique_ptr<BanMan> banman;
     ArgsManager* args{nullptr}; // Currently a raw pointer because the memory is not managed by this struct

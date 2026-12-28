@@ -6,6 +6,7 @@
 
 #include <consensus/lip005_state.h>
 #include <consensus/lip007.h>
+#include <consensus/lip007_profile.h>
 
 #include <functional>
 #include <map>
@@ -36,7 +37,7 @@ struct Transaction {
     std::variant<Transfer, lip005::Request, lip005::Cancel> action;
 };
 
-/** v3 regtest profile. Caller must hold an ECCVerifyHandle. */
+/** v3 transaction format. Caller must hold an ECCVerifyHandle. */
 std::optional<uint256> OwnerProgram(const CPubKey& pubkey);
 std::optional<Transaction> DecodeTransaction(Span<const unsigned char> tx, const uint256& registration);
 
@@ -126,12 +127,9 @@ struct AccountState : Balances {
     uint32_t height{0};
 };
 
-uint256 RegtestRulesDigest();
-uint256 RegtestGenesisID();
-
-/** Bind the v3 account rules and work parameters to a validated activation. */
-std::optional<AccountState> RegtestGenesis(const uint256& network, const uint256& registration,
-                                           const lip005::State& activation, Profile& profile);
+/** Open a registration only when the complete proposal matches the local profile. */
+std::optional<AccountState> GenesisState(const ProfileSpec& spec, const uint256& registration,
+                                         const lip005::State& activation);
 
 enum class AccountStatus {
     VALID,

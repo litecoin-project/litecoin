@@ -149,6 +149,7 @@ BITCOIN_CORE_H = \
   consensus/lip007.h \
   consensus/lip007_accounts.h \
   consensus/lip007_chain.h \
+  consensus/lip007_profile.h \
   lip005_view.h \
   consensus/tx_check.h \
   consensus/tx_verify.h \

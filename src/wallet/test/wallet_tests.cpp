@@ -476,7 +476,8 @@ BOOST_FIXTURE_TEST_CASE(lip007_wallet_profile, LIP005WalletSetup)
     const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
     auto& coins = m_node.chainman->ActiveChainstate().CoinsTip();
     lip005::RegistrationState reg;
-    reg.proposal = {1, "Wallet", lip007::RegtestGenesisID(), lip007::RegtestRulesDigest(), 1, true};
+    const auto spec = lip007::ProfileSpec::Regtest(network);
+    reg.proposal = {1, "Wallet", spec.genesis, spec.rules, 1, true};
     reg.origin = {uint256{7}, 1, 1};
     reg.activation = uint256{11};
     reg.activation_height = 2;
@@ -503,7 +504,7 @@ BOOST_FIXTURE_TEST_CASE(lip007_wallet_profile, LIP005WalletSetup)
     reg.proposal.rules = uint256{31};
     install();
     BOOST_CHECK(check(false) == Profile::UNSUPPORTED);
-    reg.proposal.rules = lip007::RegtestRulesDigest();
+    reg.proposal.rules = spec.rules;
     reg.proposal.aux = false;
     install();
     BOOST_CHECK(check(true) == Profile::UNSUPPORTED);

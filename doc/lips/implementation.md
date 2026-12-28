@@ -4,7 +4,7 @@ This fork implements two independent proposals from **ALLSAGETECH, LLC** on regt
 
 This plan describes the experimental interfaces and acceptance criteria, including tests and storage optimizations still under development. Local policy, database layout and pool interfaces can change independently of the proposed rules.
 
-The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal and the separate height-based experiments. Public activation remains disabled.
+The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal, the separate height-based experiments and [network profile selection](mainnet-readiness.md#lip007-network-profile). Public activation remains disabled.
 
 ## Regtest activation
 
@@ -152,13 +152,13 @@ These are proposed wallet, mempool and template policies. Block validation alway
 
 ### Wallet checks
 
-1. Call `verifylip007destination(scope, tip, witnessscript, program, purpose)` in the wallet. Supply the Litecoin tip hash and the hex witness script. The wallet verifies the active registration, network, v3 profile, compressed public key, script and program hash. Use `deposit` or `transfer` for an external recipient. Use `selfdeposit`, `receive` or `reward` to require local signing capability. Match the returned `bestblock`, `program` and `purpose` before proceeding. Repeat after a tip change. Raw builders accept opaque programs and cannot verify the script from a hash alone.
+1. Call `verifylip007destination(scope, tip, witnessscript, program, purpose)` in the wallet. Supply the Litecoin tip hash and the hex witness script. The wallet verifies the active registration, network, configured LIP007 profile, compressed public key, script and program hash. Use `deposit` or `transfer` for an external recipient. Use `selfdeposit`, `receive` or `reward` to require local signing capability. Match the returned `bestblock`, `program` and `purpose` before proceeding. Repeat after a tip change. Raw builders accept opaque programs and cannot verify the script from a hash alone.
 2. Match every input against the confirmed UTXO view. Verify the exact treasury increase, recipient, change and fee. Exclude the treasury from wallet coin selection and from the user's contribution. Sign only ordinary funding inputs with `SIGHASH_ALL` and include their witnesses. An existing treasury input stays unsigned with empty scriptSig and witness. A payout needs no wallet signature.
 3. Run `testmempoolaccept` on the final bytes, then `sendrawtransaction` if accepted. A dry run reserves nothing. On a stale treasury, refetch the tip and check whether the intended Vault-in already confirmed. Rebuild and re-sign only if still needed. Stop if the registration has closed Vault-ins. Never silently fund a successor registration.
 
 ### Guided Vault-ins and wallet history
 
-Call `walletcreatefundedlip005psbt(scope, tip, witnessscript, program, amount, fee, include_watchonly=false)` with the same recipient as in the wallet checks above. Supply the exact amount and miner fee in litoshis. The wallet checks the active v3 profile, selects up to 16 confirmed native v0 funding inputs and adds a fresh bech32 change output when needed. The wallet checks dust against the actual change script. If the largest available inputs would leave dust, a bounded search tries to fund the amount and fee exactly. The treasury input on a top-up is separate from the 16-input limit. Enable watch-only funding explicitly for external signing. The wallet leaves the selected inputs unlocked.
+Call `walletcreatefundedlip005psbt(scope, tip, witnessscript, program, amount, fee, include_watchonly=false)` with the same recipient as in the wallet checks above. Supply the exact amount and miner fee in litoshis. The wallet checks the active registration against the configured LIP007 profile, selects up to 16 confirmed native v0 funding inputs and adds a fresh bech32 change output when needed. The wallet checks dust against the actual change script. If the largest available inputs would leave dust, a bounded search tries to fund the amount and fee exactly. The treasury input on a top-up is separate from the 16-input limit. Enable watch-only funding explicitly for external signing. The wallet leaves the selected inputs unlocked.
 
 Review `bestblock`, `registration`, `program`, `amount`, `fee`, `vaultbalancebefore`, `vaultbalanceafter`, `change` and any `changeaddress`. Decode `psbt` to review all previous outputs. The RPC stops before signing or broadcast. After approval, use [PSBT completion](#psbt-completion-for-deposits). To choose funding and change manually, use `createlip005deposit`.
 

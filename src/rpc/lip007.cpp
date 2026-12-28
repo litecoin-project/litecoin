@@ -166,7 +166,7 @@ UniValue Handle(Action action, const JSONRPCRequest& request)
     LOCK(cs_main);
     const auto& service = node.sidechain;
     if (!service || !scope.isObject() || scope.size() != 2 ||
-        !scope["networkgenesis"].isStr() || scope["networkgenesis"].get_str() != HexStr(service->network) ||
+        !scope["networkgenesis"].isStr() || scope["networkgenesis"].get_str() != HexStr(service->profile.network) ||
         !scope["registration"].isStr() || scope["registration"].get_str() != HexStr(service->registration)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Unconfigured LIP007 scope");
     }

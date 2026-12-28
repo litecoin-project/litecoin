@@ -7,6 +7,7 @@
 #define BITCOIN_CHAINPARAMS_H
 
 #include <chainparamsbase.h>
+#include <consensus/lip007_profile.h>
 #include <consensus/params.h>
 #include <netaddress.h>
 #include <primitives/block.h>
@@ -14,6 +15,7 @@
 #include <util/hash_type.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -81,6 +83,8 @@ public:
     };
 
     const Consensus::Params& GetConsensus() const { return consensus; }
+    /** A reviewed sidechain profile is independent of Litecoin deployment. */
+    const std::optional<lip007::ProfileParams>& LIP007Params() const { return m_lip007_profile; }
     const CMessageHeader::MessageStartChars& MessageStart() const { return pchMessageStart; }
     uint16_t GetDefaultPort() const { return nDefaultPort; }
     uint16_t GetDefaultPort(Network net) const
@@ -128,6 +132,7 @@ protected:
     CChainParams() {}
 
     Consensus::Params consensus;
+    std::optional<lip007::ProfileParams> m_lip007_profile; //!< Unset on every public network.
     CMessageHeader::MessageStartChars pchMessageStart;
     uint16_t nDefaultPort;
     uint64_t nPruneAfterHeight;

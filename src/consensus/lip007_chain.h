@@ -34,7 +34,7 @@ struct Branch {
 enum class SubmitStatus { ACCEPTED, DUPLICATE, DEFERRED, INVALID, UNAVAILABLE, STALE };
 enum class ViewStatus { VALID, STALE, UNAVAILABLE };
 
-/** One v3 registration. The owner serializes access and calls Refresh on
+/** One validated registration. The owner serializes access and calls Refresh on
  * each new Litecoin view, including loss of availability and same-height
  * replacements. Old valid branches remain available for reorganization. */
 class Chain
@@ -59,13 +59,13 @@ class Chain
     std::deque<DeferredBlock> m_deferred;
     size_t m_deferred_size{0};
 
-    Chain(const uint256& network, const Profile& profile, AccountState genesis);
+    Chain(const ProfileSpec& spec, AccountState genesis);
     void Publish(std::optional<uint256> id, std::optional<Balances> projection);
     void Remember(Span<const unsigned char> bytes);
 
 public:
-    static std::optional<Chain> Regtest(const uint256& network, const uint256& registration,
-                                        const lip005::State& activation);
+    static std::optional<Chain> Create(const ProfileSpec& spec, const uint256& registration,
+                                       const lip005::State& activation);
     const Profile& GetProfile() const { return m_profile; }
     const uint256& Network() const { return m_network; }
     const uint256& Genesis() const { return m_genesis; }

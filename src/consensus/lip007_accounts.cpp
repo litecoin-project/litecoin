@@ -9,6 +9,7 @@
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <streams.h>
+#include <util/strencodings.h>
 
 #include <algorithm>
 #include <ios>
@@ -19,24 +20,56 @@
 
 namespace lip007 {
 
-uint256 RegtestRulesDigest()
+ProfileSpec::ProfileSpec(const uint256& net, const ProfileParams& config, std::string bytes)
+    : network{net}, params{config}, manifest{std::move(bytes)},
+      rules{lip005::RulesDigest(MakeUCharSpan(manifest))},
+      genesis{Hash(std::string_view{"LIP7/genesis"}, rules)}
 {
-    constexpr std::string_view manifest{
+}
+
+ProfileSpec ProfileSpec::Regtest(const uint256& network)
+{
+    const auto limit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+    // Preserve the published v3 bytes, including their original target notation.
+    return ProfileSpec{network, {1, true, 0, limit, limit, 60, 60},
         "LIP-regtest-v3 lip005=1 lip007=1 scrypt aux=1 time=0 target=2^255-1 limit=2^255-1 "
         "spacing=60 epoch=60 maturity=100 request=owner-sequence minref=deciding-block "
         "nonce=branch closure=empty history=full"};
-    static const uint256 digest = lip005::RulesDigest(MakeUCharSpan(manifest));
-    return digest;
 }
 
-uint256 RegtestGenesisID()
+std::optional<ProfileSpec> ProfileSpec::Production(const uint256& network, const ProfileParams& p)
 {
-    static const uint256 id = Hash(std::string_view{"LIP7/genesis"}, RegtestRulesDigest());
-    return id;
+    // Use the same target and epoch bounds as block validation.
+    if (network.IsNull() || (p.algorithm != 1 && p.algorithm != 2) || (p.aux && p.algorithm != 1) ||
+        p.genesis_time == std::numeric_limits<uint64_t>::max() ||
+        !NextTarget(Profile{{}, p.algorithm, p.aux, p.initial_target, p.limit, p.spacing, p.epoch}, ChainTip{})) {
+        return std::nullopt;
+    }
+
+    // One ASCII line, no newline. All 32-byte values use hex in wire order.
+    // The v3 transaction encoding and its domain tags are part of accounts=v3.
+    return ProfileSpec{network, p,
+        "LIP-production-v1 network=" + HexStr(network) +
+        " lip005=1 lip007=1 accounts=v3 algorithm=" + std::to_string(p.algorithm) +
+        " aux=" + std::to_string(p.aux) + " time=" + std::to_string(p.genesis_time) +
+        " target=" + HexStr(p.initial_target) + " limit=" + HexStr(p.limit) +
+        " spacing=" + std::to_string(p.spacing) + " epoch=" + std::to_string(p.epoch) +
+        " maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full"};
 }
 
-std::optional<AccountState> RegtestGenesis(const uint256& network, const uint256& registration,
-                                           const lip005::State& activation, Profile& profile)
+bool ProfileSpec::Matches(const lip005::Register& proposal) const
+{
+    return proposal.algorithm == params.algorithm && proposal.aux == params.aux &&
+           proposal.genesis == genesis && proposal.rules == rules;
+}
+
+Profile ProfileSpec::Bind(const uint256& registration) const
+{
+    return {registration, params.algorithm, params.aux, params.initial_target, params.limit, params.spacing, params.epoch};
+}
+
+std::optional<AccountState> GenesisState(const ProfileSpec& spec, const uint256& registration,
+                                         const lip005::State& activation)
 {
     const auto it = activation.registrations.find(registration);
     if (it == activation.registrations.end()) return std::nullopt;
@@ -44,12 +77,9 @@ std::optional<AccountState> RegtestGenesis(const uint256& network, const uint256
     const auto& proposal = reg.proposal;
     if (reg.status != lip005::Status::ACTIVE || reg.activation_height != reg.origin.height + lip005::LIFECYCLE_WINDOW ||
         reg.escrow != 0 || !reg.outpoint.IsNull() || reg.authorized || !reg.pending.empty() ||
-        registration != lip005::RegistrationId(network, proposal.slot, reg.origin.block, reg.origin.index) ||
-        proposal.algorithm != 1 || !proposal.aux || proposal.rules != RegtestRulesDigest() ||
-        proposal.genesis != RegtestGenesisID()) return std::nullopt;
+        registration != lip005::RegistrationId(spec.network, proposal.slot, reg.origin.block, reg.origin.index) ||
+        !spec.Matches(proposal)) return std::nullopt;
 
-    const auto limit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-    profile = Profile{registration, 1, true, limit, limit, 60, 60};
     AccountState state;
     state.id = proposal.genesis;
     state.registration = registration;

@@ -94,7 +94,7 @@ struct Session {
     // Both sides may be withholding intermediate TIPs after a disconnect.
     // Resume from validated history once the replacement hello matches.
     Session(std::unique_ptr<Sock> sock, uint16_t port, uint64_t id, const Service& service, std::optional<uint256> target)
-        : socket{std::move(sock)}, outbound{port}, serial{id}, peer{service.network, service.registration, target}, send{peer.Hello()} {}
+        : socket{std::move(sock)}, outbound{port}, serial{id}, peer{service.profile, service.registration, target}, send{peer.Hello()} {}
 
     bool Transfer()
     {
