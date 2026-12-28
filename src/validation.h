@@ -1103,6 +1103,11 @@ public:
 };
 
 /** Deployment* info via ChainstateManager */
+inline bool LIP005ActiveAfter(const CBlockIndex* parent, const ChainstateManager& chainman)
+{
+    return LIP005ActiveAfter(parent, chainman.GetConsensus(), chainman.m_versionbitscache);
+}
+
 template<typename DEP>
 bool DeploymentActiveAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, DEP dep)
 {

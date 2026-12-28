@@ -126,7 +126,8 @@ ChainstateLoadResult LoadChainstate(ChainstateManager& chainman, const CacheSize
             if (options.prune) {
                 return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. Restart with -reindex to rebuild the database and redownload missing blocks.")};
             }
-            return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. You will need to rebuild the database using -reindex-chainstate.")};
+            return {ChainstateLoadStatus::FAILURE, _("Unable to replay blocks. Use -reindex-chainstate to rebuild from the existing block index. "
+                                                     "If earlier rules rejected blocks that are now valid, use -reindex to rebuild the block index too.")};
         }
 
         // The on-disk coinsdb is now in a good state, create the cache

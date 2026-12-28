@@ -376,7 +376,7 @@ public:
             auto& coins = State().CoinsTip();
             auto* genesis = State().m_chain.Tip();
             coins.SetBestBlock(genesis->GetBlockHash());
-            if (peg) coins.SetLIP005State({}, genesis->GetBlockHash(), 1, 0, genesis->GetBlockHash(), {});
+            if (peg) coins.SetLIP005State({}, m_node.chainman->GetConsensus(), 0, genesis->GetBlockHash(), {});
             // ALWAYS_ACTIVE needs a previous HogAddr. Seed only an empty genesis
             // MWEB state; every subsequent transition uses real mined blocks.
             const auto empty = mw::CoinsViewCache(coins.GetMWEBView()).BuildNextBlock(0, {});
@@ -514,7 +514,7 @@ public:
         reg.outpoint = treasury;
         coins.AddCoin(treasury, Coin{CTxOut{reg.escrow, lip005::TreasuryScript(registration)}, 1, false}, false);
         coins.AddCoin(funding, Coin{CTxOut{10 * COIN + CANONICAL_FEE, P2WSH_OP_TRUE}, 1, false}, false);
-        coins.SetLIP005State(std::move(peg), network, 1, m_anchor.index->nHeight, anchor, m_anchor.index->pprev->GetBlockHash());
+        coins.SetLIP005State(std::move(peg), m_node.chainman->GetConsensus(), m_anchor.index->nHeight, anchor, m_anchor.index->pprev->GetBlockHash());
     }
 
     lip005::Bundle Proposal() const
@@ -1375,8 +1375,7 @@ BOOST_FIXTURE_TEST_CASE(lip005_mempool_disjoint_first_deposits, LIP005Chainstate
         reg.outpoint.SetNull();
         BOOST_REQUIRE(coins.SpendCoin(treasury));
         coins.AddCoin(other, Coin{CTxOut{10 * COIN + CANONICAL_FEE, P2WSH_OP_TRUE}, 1, false}, false);
-        const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
-        coins.SetLIP005State(std::move(peg), network, 1, m_anchor.index->nHeight, m_anchor.index->GetBlockHash(),
+        coins.SetLIP005State(std::move(peg), m_node.chainman->GetConsensus(), m_anchor.index->nHeight, m_anchor.index->GetBlockHash(),
                             m_anchor.index->pprev->GetBlockHash());
     }
     const auto first = FirstDeposit(registration, funding);
@@ -1644,7 +1643,10 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
     const auto ack = lip005::EncodeScript(lip005::Acknowledge{
         lip005::LifecycleId(lip005::Action::ACTIVATE, registration, hash_at(1), 0)});
 
-    m_cache->SetLIP005State({}, network, 1, 0, network, {});
+    Consensus::Params history_params{};
+    history_params.hashGenesisBlock = network;
+    history_params.lip005_height = 1;
+    m_cache->SetLIP005State({}, history_params, 0, network, {});
     const auto advance = [&](uint32_t height) {
         auto state = m_cache->GetLIP005State();
         std::vector<CTxOut> outputs;
@@ -1663,7 +1665,7 @@ BOOST_AUTO_TEST_CASE(lip005_prune_pinned_payload)
         }
         const auto block = hash_at(height);
         lip005::ApplyCoinbase(state, network, block, height, outputs);
-        m_cache->SetLIP005State(std::move(state), network, 1, height, block, hash_at(height - 1));
+        m_cache->SetLIP005State(std::move(state), history_params, height, block, hash_at(height - 1));
         m_cache->SetBestBlock(block);
     };
     for (uint32_t height = 1; height <= rejected; ++height) {

@@ -324,11 +324,11 @@ bool CCoinsViewCache::GetLIP005Undo(const uint256& block, lip005::UndoRecord& re
 const lip005::State& CCoinsViewCache::GetLIP005State() const
 {
     auto tip = GetLIP005Snapshot();
-    if (!tip || tip->version != 1) throw std::runtime_error("LIP005 state unavailable");
+    if (!tip || !tip->Supported()) throw std::runtime_error("LIP005 state unavailable");
     return tip->state;
 }
 
-void CCoinsViewCache::SetLIP005State(lip005::State state, const uint256& network, int activation, int height,
+void CCoinsViewCache::SetLIP005State(lip005::State state, const Consensus::Params& params, int height,
                                     const uint256& block, const uint256& parent)
 {
     if (height > 0) {
@@ -341,7 +341,7 @@ void CCoinsViewCache::SetLIP005State(lip005::State state, const uint256& network
     }
     m_lip005->dirty = true;
     m_lip005->tip = std::make_shared<const lip005::Snapshot>(
-        lip005::Snapshot{1, network, activation, height, block, std::move(state)});
+        lip005::Snapshot::ForTip(params, height, block, std::move(state)));
 }
 
 void CCoinsViewCache::PruneLIP005Undo(const uint256& block)
@@ -349,14 +349,14 @@ void CCoinsViewCache::PruneLIP005Undo(const uint256& block)
     // An erasure travels in the same batch as the advancing tip. Do not
     // discard old-branch undo until replay can start at the new durable tip.
     const auto tip = GetLIP005Snapshot();
-    if (tip && tip->version == 1) m_lip005->SetUndo(block, std::nullopt);
+    if (tip && tip->Supported()) m_lip005->SetUndo(block, std::nullopt);
 }
 
 bool CCoinsViewCache::UndoLIP005(const uint256& block, const uint256& parent, int height)
 {
     const auto tip = GetLIP005Snapshot();
     lip005::UndoRecord record;
-    if (!tip || tip->version != 1 || tip->block != block || tip->height != height || height <= 0 ||
+    if (!tip || !tip->Supported() || tip->block != block || tip->height != height || height <= 0 ||
         !GetLIP005Undo(block, record) || record.height != height || record.parent != parent ||
         record.checksum != record.Checksum(block)) return false;
     auto previous = std::make_shared<lip005::Snapshot>(*tip);

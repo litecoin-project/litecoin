@@ -449,6 +449,33 @@ class LIP005EscrowTest(LitecoinTestFramework):
             assert_equal(state["vaultbalance"], amount)
             assert_equal(state["outpoint"], {"txid": txid, "vout": 0})
 
+        self.log.info("Reclassify the same confirmed payment when the deployment changes")
+        receiver.syncwithvalidationinterfacequeue()
+        original, = receiver.listlip005deposits(reg)["deposits"]
+        assert_equal((original["txid"], original["status"], original["amount"]), (txid, "confirmed", amount))
+
+        def rebuild(activation):
+            args = [arg for arg in self.extra_args[0] if not arg.startswith("-lip005height=")]
+            self.restart_node(0, extra_args=[*args, "-reindex-chainstate", f"-lip005height={activation}"])
+            self.wait_until(lambda: receiver.getbestblockhash() == paid.hash, timeout=90)
+            if self.default_wallet_name not in receiver.listwallets():
+                receiver.loadwallet(self.default_wallet_name)
+            receiver.syncwithvalidationinterfacequeue()
+            assert_equal(receiver.gettransaction(txid)["blockhash"], paid.hash)
+
+        # The locator and transaction stay the same. Neither loading the wallet
+        # nor a subsequent full rescan should label a pre-activation payment.
+        rebuild(9000)
+        assert_equal(receiver.getlip005info()["slots"], [None] * 256)
+        assert_equal(receiver.listlip005deposits(reg)["deposits"], [])
+        receiver.rescanblockchain(0)
+        assert_equal(receiver.gettransaction(txid)["confirmations"], 1)
+        assert_equal(receiver.listlip005deposits(reg)["deposits"], [])
+
+        rebuild(1)
+        assert_equal(receiver.getlip005registration(reg, paid.hash)["vaultbalance"], amount)
+        assert_equal(receiver.listlip005deposits(reg)["deposits"], [original])
+
     def vote_to_retire(self, registration):
         node = self.nodes[0]
         start = node.getblockcount() + 1

@@ -85,7 +85,7 @@ UniValue TipResult(ChainstateManager& chainman, const UniValue* expected = nullp
 const lip005::State& PegState(ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     static const lip005::State empty;
-    if (!chainman.GetParams().GetConsensus().IsLIP005Active(chainman.ActiveHeight())) return empty;
+    if (!chainman.ActiveTip() || !LIP005ActiveAfter(chainman.ActiveTip()->pprev, chainman)) return empty;
     return chainman.ActiveChainstate().CoinsTip().GetLIP005State();
 }
 
@@ -131,7 +131,7 @@ RPCHelpMan getlip005info()
         RPCResult{RPCResult::Type::OBJ, "", "", {
             BESTBLOCK, HEIGHT,
             {RPCResult::Type::STR, "network", "Litecoin network name"},
-            {RPCResult::Type::NUM, "activationheight", "First enforcing height, or null when disabled", {}, /*skip_type_check=*/true},
+            {RPCResult::Type::NUM, "activationheight", "Configured regtest height, even before activation. For BIP8 and BIP9, the first enforcing height when nextactive is true. Otherwise null.", {}, /*skip_type_check=*/true},
             {RPCResult::Type::OBJ, "parameters", "LIP005 and LIP007 v3 parameters, even when disabled", {
                 {RPCResult::Type::NUM, "lifecyclewindow", "Blocks following a registration or retirement proposal"},
                 {RPCResult::Type::NUM, "lifecyclethreshold", "Minimum acknowledgments at the end of that window"},
@@ -158,8 +158,14 @@ RPCHelpMan getlip005info()
             UniValue result = TipResult(chainman);
             result.pushKV("network", chainman.GetParams().NetworkIDString());
             const auto& consensus = chainman.GetConsensus();
-            result.pushKV("activationheight", consensus.lip005_height ? UniValue{*consensus.lip005_height} : NullUniValue);
-            result.pushKV("nextactive", consensus.IsLIP005Active(chainman.ActiveHeight() + 1));
+            auto activation = consensus.lip005_height;
+            const auto* tip = chainman.ActiveTip();
+            const bool next_active = LIP005ActiveAfter(tip, chainman);
+            if (!activation && next_active) {
+                activation = chainman.m_versionbitscache.StateSinceHeight(tip, consensus, Consensus::DEPLOYMENT_LIP005);
+            }
+            result.pushKV("activationheight", activation ? UniValue{*activation} : NullUniValue);
+            result.pushKV("nextactive", next_active);
             UniValue parameters{UniValue::VOBJ};
             parameters.pushKV("lifecyclewindow", lip005::LIFECYCLE_WINDOW);
             parameters.pushKV("lifecyclethreshold", lip005::LIFECYCLE_THRESHOLD);
@@ -203,7 +209,7 @@ lip005::State HistoryStart(node::NodeContext& context, const CBlockIndex* parent
 {
     auto& chainman = EnsureChainman(context);
     const auto& params = chainman.GetConsensus();
-    if (!params.IsLIP005Active(parent->nHeight)) return {};
+    if (!LIP005ActiveAfter(parent->pprev, chainman)) return {};
 
     std::shared_ptr<const lip005::Snapshot> snapshot;
     const CBlockIndex* index;
@@ -309,11 +315,12 @@ void AppendPegEvents(UniValue& events, const lip007::PegBlock& peg, const std::v
 
 // Use the same replay path as chainstate recovery and the LIP007 account
 // projection. Never infer accepted proposals by just scanning OP_RETURNs.
-UniValue ConnectHistory(const uint256& id, const CBlockIndex& index, const Consensus::Params& params, lip005::State& state)
+UniValue ConnectHistory(const uint256& id, const CBlockIndex& index, const ChainstateManager& chainman, lip005::State& state)
 {
+    const auto& params = chainman.GetConsensus();
     auto entry = HistoryBlock(index, true);
     UniValue events{UniValue::VARR};
-    if (params.IsLIP005Active(index.nHeight)) {
+    if (LIP005ActiveAfter(index.pprev, chainman)) {
         CBlock block;
         if (!node::ReadBlockFromDisk(block, &index, params)) HistoryUnavailable();
         const uint32_t height = index.nHeight;
@@ -347,7 +354,7 @@ UniValue ReadHistory(node::NodeContext& context, const uint256& id, const uint25
 {
     auto& chainman = EnsureChainman(context);
     const auto& params = chainman.GetConsensus();
-    if (!params.lip005_height) throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP005 deployment disabled");
+    if (!params.LIP005TrackingHeight()) throw JSONRPCError(RPC_INVALID_PARAMETER, "LIP005 deployment disabled");
     if (timeout) {
         WAIT_LOCK(g_best_block_mutex, lock);
         g_best_block_cv.wait_for(lock, std::chrono::milliseconds{timeout}, [&] {
@@ -387,11 +394,11 @@ UniValue ReadHistory(node::NodeContext& context, const uint256& id, const uint25
         auto state = HistoryStart(context, cursor);
         for (const auto* index : connects) {
             context.rpc_interruption_point();
-            blocks.push_back(ConnectHistory(id, *index, params, state));
+            blocks.push_back(ConnectHistory(id, *index, chainman, state));
             cursor = index;
         }
-        checkpoint = std::make_shared<lip005::Snapshot>(lip005::Snapshot{
-            1, params.hashGenesisBlock, *params.lip005_height, cursor->nHeight, cursor->GetBlockHash(), std::move(state)});
+        checkpoint = std::make_shared<lip005::Snapshot>(lip005::Snapshot::ForTip(
+            params, cursor->nHeight, cursor->GetBlockHash(), std::move(state)));
     }
     {
         LOCK(cs_main);

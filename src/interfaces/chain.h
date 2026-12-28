@@ -207,6 +207,9 @@ public:
     //! Recover the first spent output of a confirmed deposit, when available.
     virtual std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) = 0;
 
+    //! Whether the deployment applied at confirmation. Unknown if the block has detached.
+    virtual std::optional<bool> lip005ActiveAt(const uint256& block) = 0;
+
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.
     virtual double guessVerificationProgress(const uint256& block_hash) = 0;

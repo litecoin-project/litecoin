@@ -64,7 +64,7 @@ struct LIP005RPCSetup : TestChain100Setup {
         const auto* block = manager.ActiveTip();
         lip005::State state;
         state.registrations.emplace(id, reg);
-        coins.SetLIP005State(std::move(state), manager.GetConsensus().hashGenesisBlock, 1, block->nHeight,
+        coins.SetLIP005State(std::move(state), manager.GetConsensus(), block->nHeight,
                              block->GetBlockHash(), block->pprev->GetBlockHash());
         if (reg.escrow) {
             coins.AddCoin(treasury, Coin{CTxOut{reg.escrow, lip005::TreasuryScript(id)}, 3, false}, /*possible_overwrite=*/true);

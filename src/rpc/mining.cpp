@@ -709,7 +709,7 @@ static RPCHelpMan getblocktemplate()
             BlockValidationState state;
             TestBlockValidity(state, chainman.GetParams(), active_chainstate, block, pindexPrev, GetAdjustedTime, false, true);
             if (state.IsValid() && oparam.exists("lip005")) {
-                if (!chainman.GetConsensus().IsLIP005Active(pindexPrev->nHeight + 1)) {
+                if (!LIP005ActiveAfter(pindexPrev, chainman)) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "Inactive lip005 deployment");
                 }
                 const auto proposed = ParseLIP005Job(oparam["lip005"], /*proposal=*/true);
@@ -804,7 +804,7 @@ static RPCHelpMan getblocktemplate()
     }
 
     // Recheck the next height after long polling, including on disconnect.
-    const bool lip005_active = consensusParams.IsLIP005Active(active_chain.Height() + 1);
+    const bool lip005_active = LIP005ActiveAfter(active_chain.Tip(), chainman);
     if (lip005_active && !setClientRules.count("lip005")) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate requires the lip005 rule when LIP005 is active");
     }
@@ -910,7 +910,8 @@ static RPCHelpMan getblocktemplate()
     aRules.push_back("csv");
     if (!fPreSegWit) aRules.push_back("!segwit");
     if (consensusParams.signet_blocks) aRules.push_back("!signet");
-    if (lip005_active) aRules.push_back("!lip005");
+    // The versionbits loop adds the signalling deployment once active.
+    if (lip005_active && consensusParams.lip005_height) aRules.push_back("!lip005");
 
     UniValue vbavailable(UniValue::VOBJ);
     for (int j = 0; j < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++j) {

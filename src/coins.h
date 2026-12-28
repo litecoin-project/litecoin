@@ -23,6 +23,8 @@
 #include <unordered_map>
 #include <variant>
 
+namespace Consensus { struct Params; }
+
 namespace lip005 {
 struct Batch;
 struct Snapshot;
@@ -327,7 +329,7 @@ public:
     std::shared_ptr<const lip005::Snapshot> GetLIP005Snapshot() const override;
     bool GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const override;
     const lip005::State& GetLIP005State() const;
-    void SetLIP005State(lip005::State state, const uint256& network, int activation, int height,
+    void SetLIP005State(lip005::State state, const Consensus::Params& params, int height,
                         const uint256& block, const uint256& parent);
     void PruneLIP005Undo(const uint256& block);
     [[nodiscard]] bool UndoLIP005(const uint256& block, const uint256& parent, int height);

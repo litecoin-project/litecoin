@@ -632,7 +632,7 @@ public:
 
         LOCK(::cs_main);
         const int height = chainman().ActiveHeight() + 1;
-        if (!chainman().GetParams().GetConsensus().IsLIP005Active(height) ||
+        if (!LIP005ActiveAfter(chainman().ActiveTip(), chainman()) ||
             !chainman().ActiveChainstate().LIP005Ready()) return {};
         const auto& coins = chainman().ActiveChainstate().CoinsTip();
         const auto& peg = coins.GetLIP005State();
@@ -665,7 +665,7 @@ public:
         // During a reorg the final treasury may already include this wallet's
         // own deposit while its confirmation callback is still queued.
         if (wallet_tip != tip->GetBlockHash()) return Status::WAIT_FOR_WALLET;
-        if (!chainman().GetConsensus().IsLIP005Active(chainman().ActiveHeight() + 1) ||
+        if (!LIP005ActiveAfter(tip, chainman()) ||
             !chainman().ActiveChainstate().LIP005Ready()) return Status::HOLD;
         const auto& coins = chainman().ActiveChainstate().CoinsTip();
         const auto& regs = coins.GetLIP005State().registrations;
@@ -704,7 +704,7 @@ public:
         if (!chainman().ActiveTip() || !chainman().ActiveChainstate().LIP005Ready()) return LIP007Profile::UNAVAILABLE;
         if (tip != chainman().ActiveTip()->GetBlockHash()) return LIP007Profile::STALE;
         if (chainman().GetParams().NetworkIDString() != CBaseChainParams::REGTEST ||
-            network != consensus.hashGenesisBlock || !consensus.IsLIP005Active(chainman().ActiveHeight())) {
+            network != consensus.hashGenesisBlock || !LIP005ActiveAfter(chainman().ActiveTip()->pprev, chainman())) {
             return LIP007Profile::UNSUPPORTED;
         }
         const auto& regs = chainman().ActiveChainstate().CoinsTip().GetLIP005State().registrations;
@@ -752,6 +752,14 @@ public:
         reference = snapshot.height;
         return LIP007Signing::VALID;
     }
+    std::optional<bool> lip005ActiveAt(const uint256& block) override
+    {
+        LOCK(::cs_main);
+        const auto* entry = chainman().m_blockman.LookupBlockIndex(block);
+        if (!entry || !chainman().ActiveChain().Contains(entry)) return std::nullopt;
+        return LIP005ActiveAfter(entry->pprev, chainman());
+    }
+
     std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) override
     {
         if (!m_node.chainman || index < 1 || tx.vin.empty() || tx.vout.empty() ||
@@ -760,7 +768,7 @@ public:
         const auto& consensus = chainman().GetParams().GetConsensus();
         const auto* entry = chainman().m_blockman.LookupBlockIndex(block);
         if (!entry || !chainman().ActiveChainstate().LIP005Ready() ||
-            !chainman().ActiveChain().Contains(entry) || !consensus.IsLIP005Active(entry->nHeight) ||
+            !chainman().ActiveChain().Contains(entry) || !LIP005ActiveAfter(entry->pprev, chainman()) ||
             chainman().m_blockman.IsBlockPruned(entry)) return std::nullopt;
         CBlock data;
         CBlockUndo undo;

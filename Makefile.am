@@ -49,6 +49,8 @@ DIST_CONTRIB = \
 	       $(top_srcdir)/contrib/lip005/pool.py \
 	       $(top_srcdir)/contrib/lip005/test_pool.py \
 	       $(top_srcdir)/contrib/lip005/README.md \
+	       $(top_srcdir)/contrib/lip005_preflight.py \
+	       $(top_srcdir)/contrib/lip005_rehearsal.py \
 	       $(top_srcdir)/contrib/linearize/linearize-data.py \
 	       $(top_srcdir)/contrib/linearize/linearize-hashes.py \
 	       $(top_srcdir)/contrib/signet/miner
@@ -76,6 +78,9 @@ COVERAGE_INFO = $(COV_TOOL_WRAPPER) baseline.info \
 
 dist-hook:
 	-$(GIT) archive --format=tar HEAD -- src/clientversion.cpp | $(AMTAR) -C $(top_distdir) -xf -
+	test -s "$(top_distdir)/contrib/lip005_preflight.py"
+	test -s "$(top_distdir)/contrib/lip005_rehearsal.py"
+	test -s "$(top_distdir)/doc/lips/mainnet-readiness.md"
 
 if TARGET_WINDOWS
 $(BITCOIN_WIN_INSTALLER): all-recursive
@@ -261,6 +266,7 @@ EXTRA_DIST += \
     doc/lips/implementation.md \
     doc/lips/lip-005.md \
     doc/lips/lip-007.md \
+    doc/lips/mainnet-readiness.md \
     doc/lips/regtest.md \
     doc/lips/test_accounts.py \
     doc/lips/test_jobs.py \

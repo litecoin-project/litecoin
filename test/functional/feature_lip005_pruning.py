@@ -146,7 +146,7 @@ class LIP005PruningTest(LitecoinTestFramework):
         for changed in (["-lip005height=151"], []):
             resumed.assert_start_raises_init_error(
                 extra_args=changed,
-                expected_msg="Unable to replay blocks.*-reindex-chainstate",
+                expected_msg="Unable to replay blocks.*-reindex-chainstate.*earlier rules rejected blocks.*-reindex to rebuild the block index",
                 match=ErrorMatch.PARTIAL_REGEX,
             )
         start()

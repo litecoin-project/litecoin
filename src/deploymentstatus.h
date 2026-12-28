@@ -49,4 +49,12 @@ inline bool DeploymentEnabled(const Consensus::Params& params, Consensus::Deploy
     return params.vDeployments[dep].nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE;
 }
 
+/** Always use the candidate parent. Equal-height forks can have different signals. */
+inline bool LIP005ActiveAfter(const CBlockIndex* parent, const Consensus::Params& params, VersionBitsCache& cache)
+{
+    if (params.lip005_height) return params.IsLIP005Active(parent ? parent->nHeight + 1 : 0);
+    return DeploymentEnabled(params, Consensus::DEPLOYMENT_LIP005) &&
+           DeploymentActiveAfter(parent, params, Consensus::DEPLOYMENT_LIP005, cache);
+}
+
 #endif // BITCOIN_DEPLOYMENTSTATUS_H

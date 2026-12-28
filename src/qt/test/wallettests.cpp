@@ -912,7 +912,7 @@ void TestLIP005PSBT(TestChain100Setup& test, WalletModel& wallet, WalletModel& w
         auto& view = manager.ActiveChainstate().CoinsTip();
         if (!outpoint.IsNull()) view.AddCoin(outpoint, Coin{CTxOut{reg.escrow, treasury}, 3, false}, true);
         const auto* tip = manager.ActiveTip();
-        view.SetLIP005State(std::move(state), network, 1, tip->nHeight, tip->GetBlockHash(), tip->pprev->GetBlockHash());
+        view.SetLIP005State(std::move(state), manager.GetConsensus(), tip->nHeight, tip->GetBlockHash(), tip->pprev->GetBlockHash());
     };
     {
         LOCK(cs_main);

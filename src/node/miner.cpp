@@ -125,7 +125,7 @@ static std::optional<CMutableTransaction> ResolvePayout(const LIP005Payout& payo
 
 void BlockAssembler::AddLIP005Job(const LIP005Job& job)
 {
-    if (!chainparams.GetConsensus().IsLIP005Active(nHeight) || job.tip != m_chainstate.m_chain.Tip()->GetBlockHash()) {
+    if (!LIP005ActiveAfter(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman) || job.tip != m_chainstate.m_chain.Tip()->GetBlockHash()) {
         throw std::invalid_argument("Inactive or stale lip005 job");
     }
 
@@ -161,7 +161,7 @@ bool CheckLIP005Job(const LIP005Job& job, const CBlock& block, Chainstate& chain
 {
     const int height = chainstate.m_chain.Height() + 1;
     const auto& consensus = chainstate.m_chainman.GetConsensus();
-    if (!chainstate.LIP005Ready() || !consensus.IsLIP005Active(height) || job.tip != block.hashPrevBlock ||
+    if (!chainstate.LIP005Ready() || !LIP005ActiveAfter(chainstate.m_chain.Tip(), chainstate.m_chainman) || job.tip != block.hashPrevBlock ||
         job.tip != chainstate.m_chain.Tip()->GetBlockHash() || block.vtx.size() <= job.payouts.size()) return false;
 
     const auto& parent = chainstate.CoinsTip().GetLIP005State();

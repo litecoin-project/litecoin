@@ -2171,11 +2171,27 @@ bool CWallet::UpdateLIP005Deposit(CWalletTx& wtx)
     const auto checked = wtx.m_lip005_checked;
     std::optional<CTxOut> first;
     if (const auto* conf = wtx.state<TxStateConfirmed>()) {
-        if (!Params().GetConsensus().IsLIP005Active(conf->confirmed_block_height)) return false;
-        first = chain().confirmedLIP005Input(conf->confirmed_block_hash, conf->position_in_block, tx);
-        wtx.m_lip005_deposit = true;
-        wtx.m_lip005_checked = conf->confirmed_block_hash;
+        const auto& params = Params().GetConsensus();
+        bool active = params.IsLIP005Active(conf->confirmed_block_height);
+        if (!params.lip005_height && params.LIP005TrackingHeight()) {
+            const auto enforced = chain().lip005ActiveAt(conf->confirmed_block_hash);
+            if (!enforced.has_value()) return false; // Let the disconnect notification handle it.
+            active = *enforced;
+        }
         m_pending_lip005.erase(wtx.GetHash());
+        if (active) {
+            // Reuse persisted attribution when the same confirmation still qualifies, even on a pruned node.
+            if (!known || !previous || checked != conf->confirmed_block_hash) {
+                first = chain().confirmedLIP005Input(conf->confirmed_block_hash, conf->position_in_block, tx);
+            }
+            wtx.m_lip005_deposit = true;
+            wtx.m_lip005_checked = conf->confirmed_block_hash;
+        } else {
+            // The transaction is still confirmed. Preserve any independent rebroadcast hold.
+            wtx.m_lip005_deposit = false;
+            wtx.m_lip005_previous.reset();
+            wtx.m_lip005_checked.SetNull();
+        }
     } else {
         // Do not reset a known deposit's history during rescan or mempool
         // admission. Its treasury may have cycled back to empty while offline.
@@ -4292,6 +4308,19 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         walletInstance->m_attaching_chain = false;
         walletInstance->chainStateFlushed(chain.getTipLocator());
         walletInstance->GetDatabase().IncrementUpdateCounter();
+    }
+    // Rebuilding with a different deployment can leave the wallet locator at
+    // exactly the same tip. Reclassify confirmations even when no rescan ran.
+    {
+        WalletBatch batch(walletInstance->GetDatabase());
+        for (auto& [txid, wtx] : walletInstance->mapWallet) {
+            if (!wtx.isConfirmed() || !walletInstance->UpdateLIP005Deposit(wtx)) continue;
+            wtx.MarkDirty();
+            if (!batch.WriteTx(wtx)) {
+                error = _("Failed to save updated LIP005 wallet history");
+                return false;
+            }
+        }
     }
     walletInstance->m_attaching_chain = false;
 

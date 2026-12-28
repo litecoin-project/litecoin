@@ -430,6 +430,18 @@ class LIP005DeploymentTest(BitcoinTestFramework):
         self.check_template(immediate, active=True)
         self.check_template(delayed, active=False)
 
+        self.log.info("Check deployment help distinguishes BIP8 lock-in from BIP9 failure")
+        deployment_help = disabled.help("getdeploymentinfo").splitlines()
+        for field, phrase in (
+            ("height", 'BIP8 and BIP9 only when status_next is "active"'),
+            ("timeout_height", "forces lock-in"),
+            ("timeout", "failure only if the threshold is missed"),
+        ):
+            assert any(f'"{field}"' in line and phrase in line for line in deployment_help), (field, phrase)
+        lip005_help = disabled.help("getlip005info")
+        for phrase in ("Configured regtest height, even before activation", "when nextactive is true. Otherwise null"):
+            assert phrase in lip005_help, phrase
+
         self.log.info("Run the enforcing regtest examples from getblocktemplate help")
         help_text = immediate.help("getblocktemplate")
         for phrase in ("Required in proposal mode", "Required in template mode only", "lip005-mismatch",

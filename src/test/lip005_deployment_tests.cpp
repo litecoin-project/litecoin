@@ -4,6 +4,9 @@
 
 #include <chainparams.h>
 #include <chainparamsbase.h>
+#include <clientversion.h>
+#include <lip005_view.h>
+#include <streams.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
 #include <test/util/setup_common.h>
@@ -12,6 +15,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -24,8 +28,18 @@ BOOST_FIXTURE_TEST_CASE(default_off_and_regtest_only, BasicTestingSetup)
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET, CBaseChainParams::REGTEST}) {
         const auto params = CreateChainParams(args, network);
         BOOST_CHECK(!params->GetConsensus().lip005_height.has_value());
+        const auto& consensus = params->GetConsensus();
+        VersionBitsCache cache;
+        BOOST_CHECK(!consensus.LIP005TrackingHeight());
+        BOOST_CHECK(!DeploymentEnabled(consensus, Consensus::DEPLOYMENT_LIP005));
+        BOOST_CHECK(!LIP005ActiveAfter(nullptr, consensus, cache));
+        BOOST_CHECK_EQUAL(cache.Mask(consensus, Consensus::DEPLOYMENT_LIP005), 0U);
+        BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_LIP005].bit, Consensus::BIP9Deployment::UNASSIGNED);
         BOOST_CHECK(!params->GetConsensus().IsLIP005Active(std::numeric_limits<int>::max()));
     }
+    ArgsManager override_args;
+    override_args.ForceSetArg("-vbparams", "lip005:1:31536001");
+    BOOST_CHECK_THROW(CreateChainParams(override_args, CBaseChainParams::REGTEST), std::runtime_error);
     args.ForceSetArg("-lip005height", "1");
     for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET}) {
         BOOST_CHECK_THROW(CreateChainParams(args, network), std::runtime_error);
@@ -83,6 +97,182 @@ BOOST_AUTO_TEST_CASE(require_full_history)
         setup.mineBlocks(1);
         BOOST_CHECK_EQUAL(WITH_LOCK(cs_main, return manager.ActiveHeight()), 111);
     }
+}
+
+namespace {
+// These parameters live only in a copy of the mainnet consensus object.
+constexpr auto PEG = Consensus::DEPLOYMENT_LIP005;
+constexpr int PERIOD = 8064;
+constexpr int SIGNALS = 6048;
+constexpr int32_t MASK = 1 << 6;
+constexpr int64_t START = 1'600'000'000;
+constexpr int64_t END = START + 31'536'000;
+
+Consensus::Params TestSchedule(bool by_height)
+{
+    ArgsManager args;
+    auto params = CreateChainParams(args, CBaseChainParams::MAIN)->GetConsensus();
+    BOOST_REQUIRE_EQUAL(params.nMinerConfirmationWindow, PERIOD);
+    BOOST_REQUIRE_EQUAL(params.nRuleChangeActivationThreshold, SIGNALS);
+    auto& dep = params.vDeployments[PEG];
+    dep.bit = 6;
+    if (by_height) {
+        dep.nStartTime = dep.nTimeout = 0;
+        dep.nStartHeight = 2 * PERIOD;
+        dep.nTimeoutHeight = 4 * PERIOD;
+    } else {
+        dep.nStartTime = START;
+        dep.nTimeout = END;
+    }
+    return params;
+}
+
+struct History {
+    // Stable addresses even when we extend two different branches from one parent.
+    std::deque<CBlockIndex> blocks;
+
+    CBlockIndex* Period(CBlockIndex* parent, uint32_t median, int signals)
+    {
+        for (int i = 0; i < PERIOD; ++i) {
+            auto& block = blocks.emplace_back();
+            block.pprev = parent;
+            block.nHeight = parent ? parent->nHeight + 1 : 0;
+            block.nTime = median - PERIOD + 6 + i;
+            block.nVersion = VERSIONBITS_TOP_BITS | (i < signals ? MASK : 0);
+            // A set bit without the required prefix must not count as signal 6,048.
+            if (i == SIGNALS - 1 && signals == SIGNALS - 1) block.nVersion = MASK;
+            block.BuildSkip();
+            parent = &block;
+        }
+        BOOST_REQUIRE_EQUAL(parent->GetMedianTimePast(), median);
+        return parent;
+    }
+};
+
+void CheckState(const Consensus::Params& params, VersionBitsCache& cache, const CBlockIndex* parent,
+                ThresholdState expected)
+{
+    BOOST_CHECK(cache.State(parent, params, PEG) == expected);
+    BOOST_CHECK_EQUAL(LIP005ActiveAfter(parent, params, cache), expected == ThresholdState::ACTIVE);
+    const bool signal = expected == ThresholdState::STARTED || expected == ThresholdState::LOCKED_IN;
+    BOOST_CHECK_EQUAL(cache.ComputeBlockVersion(parent, params) & MASK, signal ? MASK : 0);
+}
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(mainnet_sized_threshold_and_competing_branches, BasicTestingSetup)
+{
+    for (const bool by_height : {false, true}) {
+        BOOST_TEST_CONTEXT("height based = " << by_height) {
+            const auto params = TestSchedule(by_height);
+            VersionBitsCache cache;
+            History chain;
+            // The last timestamp is already past T. Only its median matters.
+            auto* almost = chain.Period(nullptr, START - 1, PERIOD);
+            CheckState(params, cache, almost, ThresholdState::DEFINED);
+            auto* before = chain.Period(nullptr, START - PERIOD, PERIOD);
+            CheckState(params, cache, before, ThresholdState::DEFINED);
+            auto* start = chain.Period(before, START, PERIOD);
+            CheckState(params, cache, start->pprev, ThresholdState::DEFINED);
+            CheckState(params, cache, start, ThresholdState::STARTED);
+
+            auto* missed = chain.Period(start, START + 2 * PERIOD, SIGNALS - 1);
+            auto* locked = chain.Period(start, START + 2 * PERIOD, SIGNALS);
+            BOOST_CHECK_EQUAL(cache.Statistics(missed, params, PEG).count, SIGNALS - 1);
+            BOOST_CHECK_EQUAL(cache.Statistics(locked, params, PEG).count, SIGNALS);
+            CheckState(params, cache, missed, ThresholdState::STARTED);
+            CheckState(params, cache, locked->pprev, ThresholdState::STARTED);
+            CheckState(params, cache, locked, ThresholdState::LOCKED_IN);
+
+            auto* active = chain.Period(locked, START + 3 * PERIOD, 0);
+            auto* delayed = chain.Period(missed, START + 3 * PERIOD, SIGNALS);
+            CheckState(params, cache, active->pprev, ThresholdState::LOCKED_IN);
+            CheckState(params, cache, active, ThresholdState::ACTIVE);
+            BOOST_CHECK_EQUAL(cache.StateSinceHeight(active, params, PEG), 4 * PERIOD);
+            CheckState(params, cache, delayed, ThresholdState::LOCKED_IN);
+            CheckState(params, cache, active, ThresholdState::ACTIVE);
+            auto* later = chain.Period(delayed, START + 4 * PERIOD, 0);
+            CheckState(params, cache, later, ThresholdState::ACTIVE);
+            BOOST_CHECK_EQUAL(cache.StateSinceHeight(later, params, PEG), 5 * PERIOD);
+            cache.Clear();
+            CheckState(params, cache, delayed, ThresholdState::LOCKED_IN);
+            CheckState(params, cache, active, ThresholdState::ACTIVE);
+        }
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(median_time_timeout_and_threshold_precedence, BasicTestingSetup)
+{
+    const auto params = TestSchedule(false);
+    VersionBitsCache cache;
+    History chain;
+    auto* start = chain.Period(nullptr, START, 0);
+    auto* before = chain.Period(start, END - PERIOD, SIGNALS - 1);
+    CheckState(params, cache, before, ThresholdState::STARTED);
+    auto* expired = chain.Period(before, END, SIGNALS - 1);
+    CheckState(params, cache, expired->pprev, ThresholdState::STARTED);
+    CheckState(params, cache, expired, ThresholdState::FAILED);
+    CheckState(params, cache, chain.Period(expired, END + PERIOD, PERIOD), ThresholdState::FAILED);
+    auto* locked = chain.Period(before, END, SIGNALS);
+    CheckState(params, cache, locked, ThresholdState::LOCKED_IN);
+    CheckState(params, cache, chain.Period(locked, END + PERIOD, 0), ThresholdState::ACTIVE);
+}
+
+BOOST_FIXTURE_TEST_CASE(height_timeout_forces_lockin_only_with_finite_timeout, BasicTestingSetup)
+{
+    auto params = TestSchedule(true);
+    VersionBitsCache cache;
+    History chain;
+    CBlockIndex* parent{nullptr};
+    for (int i = 1; i <= 4; ++i) {
+        parent = chain.Period(parent, START + i * PERIOD, 0);
+        CheckState(params, cache, parent, i == 1 ? ThresholdState::DEFINED :
+                   i < 4 ? ThresholdState::STARTED : ThresholdState::LOCKED_IN);
+    }
+    auto* next = chain.Period(parent, START + 5 * PERIOD, 0);
+    CheckState(params, cache, next, ThresholdState::ACTIVE);
+    params.vDeployments[PEG].nTimeoutHeight = Consensus::BIP9Deployment::NO_TIMEOUT;
+    cache.Clear();
+    CheckState(params, cache, parent, ThresholdState::STARTED);
+    CheckState(params, cache, next, ThresholdState::STARTED);
+    auto* enough = chain.Period(next, START + 6 * PERIOD, SIGNALS);
+    CheckState(params, cache, enough, ThresholdState::LOCKED_IN);
+    CheckState(params, cache, chain.Period(enough, START + 7 * PERIOD, 0), ThresholdState::ACTIVE);
+}
+
+BOOST_FIXTURE_TEST_CASE(saved_history_identifies_the_schedule, BasicTestingSetup)
+{
+    const uint256 block{42};
+    for (const bool by_height : {false, true}) {
+        const auto params = TestSchedule(by_height);
+        const auto tip = lip005::Snapshot::ForTip(params, 10, block, {});
+        CDataStream stream{SER_DISK, CLIENT_VERSION};
+        stream << tip;
+        lip005::Snapshot restored;
+        stream >> restored;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(restored.Matches(params, 10, block));
+        BOOST_CHECK(!restored.Matches(TestSchedule(!by_height), 10, block));
+        auto changed = params;
+        changed.vDeployments[PEG].bit++;
+        BOOST_CHECK(!restored.Matches(changed, 10, block));
+        changed = params;
+        changed.nRuleChangeActivationThreshold--;
+        BOOST_CHECK(!restored.Matches(changed, 10, block));
+        changed = params;
+        if (by_height) changed.vDeployments[PEG].nTimeoutHeight += PERIOD;
+        else changed.vDeployments[PEG].nTimeout++;
+        BOOST_CHECK(!restored.Matches(changed, 10, block));
+    }
+    ArgsManager args;
+    args.ForceSetArg("-lip005height", "1");
+    const auto regtest = CreateChainParams(args, CBaseChainParams::REGTEST);
+    const auto& params = regtest->GetConsensus();
+    const auto tip = lip005::Snapshot::ForTip(params, 10, block, {});
+    CDataStream encoded{SER_DISK, CLIENT_VERSION}, original{SER_DISK, CLIENT_VERSION};
+    encoded << tip;
+    original << uint32_t{1} << params.hashGenesisBlock << int32_t{1} << int32_t{10} << block << tip.state;
+    BOOST_CHECK_EQUAL_COLLECTIONS(encoded.begin(), encoded.end(), original.begin(), original.end());
+    BOOST_CHECK(tip.Matches(params, 10, block));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

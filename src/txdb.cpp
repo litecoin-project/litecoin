@@ -367,7 +367,7 @@ bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
         if (!ReadLIP005PrunePosition(*m_db, tip, pruned)) return false;
         if (pruned.first >= through) return true;
         const auto snapshot = GetLIP005Snapshot();
-        if (!snapshot || snapshot->version != 1 || snapshot->block != tip.GetBlockHash()) return false;
+        if (!snapshot || !snapshot->Supported() || snapshot->block != tip.GetBlockHash()) return false;
         while (pruned.first < through) {
             lip005::Batch changes;
             changes.tip = snapshot;
@@ -393,7 +393,7 @@ bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
 }
 
 bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) {
-    if (peg && peg->tip && (peg->tip->version != 1 || peg->tip->block != hashBlock)) {
+    if (peg && peg->tip && (!peg->tip->Supported() || peg->tip->block != hashBlock)) {
         m_flush_failed = true;
         return error("LIP005 tip does not match the UTXO batch");
     }

@@ -1,0 +1,100 @@
+# Preparing LIP005 and LIP007 for mainnet review
+
+**Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP007 registration. The fixed `-lip005height` option and v3 sidechain remain regtest-only. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
+
+## Choose one LIP005 schedule before release
+
+Both experiments use 8,064-block periods aligned from genesis, 6,048 valid signals and a full locked-in period. The node evaluates the candidate parent's actual ancestry. A reorganization can therefore change readiness at the same height. The [current proposal](lip-005.md#soft-fork-proposal) specifies the time-based path.
+
+| Decision | Time-based versionbits (BIP9) | Height-based alternative (BIP8) |
+| --- | --- | --- |
+| Start | The preceding median time past reaches T at a period boundary | The next period begins at or above the proposed start height |
+| Threshold reached | Lock in for the next period, then enforce | Same |
+| Threshold missed | At T + 31,536,000 seconds the deployment fails if still below threshold. A qualifying period takes precedence at timeout. | With no timeout, signaling continues. A finite height timeout in this code forces lock-in even with zero signals. |
+| Status in this branch | Matches the written proposal. Bit 6 is a test value pending allocation review. | Evaluated separately. Using this path requires a specification decision, including whether forced lock-in is intended. |
+
+Use one reviewed set of network parameters for all nodes. LIP007 has no independent Litecoin activation bit. Once LIP005 is active, a proposed registration must separately receive at least 4,033 acknowledgments over its 8,064-block window. A registration proposal alone leaves the sidechain inactive.
+
+## Reproduce the local checks
+
+Use a configured Linux in-tree build with wallet, SQLite and tests enabled. The rehearsal script and functional tests require Python 3 with `blake3` and `hashlib.scrypt`. Run these commands at the source root. [The preflight](../../contrib/lip005_preflight.py) uses temporary genesis-only data, disabled wallets and disabled peer networking. It does not open a live node's data directory.
+
+```sh
+make -C src -j8 litecoind litecoin-cli test/test_litecoin
+python3 -B contrib/lip005_preflight.py --bindir src
+src/test/test_litecoin --run_test='lip005*,lip007*,versionbits_tests,mweb_chainstate_tests'
+src/test/test_litecoin --run_test='mweb_admission_tests,rpc_tests,scriptpubkeyman_tests,script_standard_tests,wallet_tests/lip005*,lip007*'
+python3 -B doc/lips/check_vectors.py
+python3 -B -m unittest discover -s doc/lips -p 'test_*.py'
+python3 -B test/functional/feature_lip005_deployment.py --descriptors
+python3 -B test/functional/feature_lip005_escrow.py --descriptors --mweb-funding
+python3 -B test/functional/feature_lip005_pruning.py --descriptors --delayed-activation
+python3 -B test/functional/feature_assumevalid.py
+```
+
+[The C++ tests](../../src/test/lip005_deployment_tests.cpp) use copies of mainnet parameters and synthetic block indexes. They cover 6,047 versus 6,048 signals on competing histories, the version prefix, the median-time boundary, the one-year timeout, delayed activation, the two height timeout policies and cached versus freshly computed state.
+
+The wallet regression in [the escrow test](../../test/functional/feature_lip005_escrow.py) confirms a Vault-in, then rebuilds the same history with activation delayed beyond the payment. The transaction must remain confirmed and disappear from `listlip005deposits` both before and after a wallet rescan. Restoring the original activation height must restore exactly one entry with its original amount and fee.
+
+### Full-period daemon rehearsals
+
+The [rehearsal script](../../contrib/lip005_rehearsal.py) can print temporary patches. Apply each to a **separate disposable directory** containing a copy of the prepared source and its local in-tree build. Keep the original build unchanged. Patched daemons accept only regtest. No rehearsal patch belongs in a release. The following example assumes new build directories outside the checkout, each already populated with a copy of the prepared build.
+
+```sh
+set -eu
+root=$PWD
+for mode in disabled bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B contrib/lip005_rehearsal.py --mode "$mode" --print-patch > "$dir/regtest.patch"
+  (
+    cd "$dir"
+    # Python emits LF on Linux. Match the disposable source file under WSL.
+    if grep -q "$(printf '\r')$" src/chainparams.cpp; then
+      sed -i 's/$/\r/' regtest.patch
+    fi
+    patch --binary -p1 < regtest.patch
+    make -C src -j4 litecoind litecoin-cli
+  )
+done
+
+python3 -B "$root/contrib/lip005_rehearsal.py" --mode disabled \
+  --bindir ../lab-disabled/src --output ../lab-disabled/rehearsal
+for mode in bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B "$root/contrib/lip005_rehearsal.py" --mode "$mode" \
+    --bindir "$dir/src" --output "$dir/rehearsal" --recovery-control ../lab-disabled/src
+done
+```
+
+All three patched daemons must reject `-lip005height=1` at startup with the rehearsal-specific error. The script checks this before starting each daemon without the override. The disabled control must omit LIP005 from deployment and template signaling and leave all 256 slots empty after mining a proposal at height 1. To repeat a run with an already patched build, use a new `--output` directory. Each successful run writes `result.json` there.
+
+The two trial schedules start at block 8,064 under the test clock. They signal for exactly 6,048 blocks and abstain for the remainder of the period. Lock-in begins at 16,128. The template at tip 24,191 must require `lip005` for the next block. A proposal at 24,191 has no effect. The same proposal at 24,192 must appear in slot 7 alongside the first MWEB block, its peg-in and HogEx. The script disconnects and restores this block, restarts and verifies the full history. These heights and the placeholder proposal belong only to the test.
+
+### Recovery and upgrade
+
+The local fixed-height snapshot keeps its v1 encoding. Versionbits histories use a v2 **local database record** that binds the network, period, threshold, bit and both time and height settings. This leaves the v3 wire fixtures unchanged. The tracking height is only an earliest possible bound. Enforcement and the RPC activation height follow the selected branch.
+
+Stop the node before copying its data. Changing the deployment requires a rebuild from genesis. Choose the option based on what the previous run recorded.
+
+| History | Recovery |
+| --- | --- |
+| Complete archive with no earlier rejections of blocks valid under the selected rules | Use `-reindex-chainstate` with optional indexes disabled. This reuses the block index and its invalid flags. |
+| An earlier schedule rejected a block that the restored rules accept | Use **`-reindex`** even with a complete archive. This rebuilds the block index and chainstate from the raw block files. |
+| Pruned archive | Use `-reindex` and download missing blocks again. |
+
+For a history valid under both schedules, compare the tip hash and UTXO digest after switching. The disabled control should have 256 empty slots. The alternate active schedule should reproduce the original proposal in this experiment. Keep the MWEB period the same in all three builds. Ordinary 144-block regtest computes a different MWEB activation height on these blocks.
+
+#### Reproducing a previous rejection
+
+The `--recovery-control` runs above copy only the stopped rehearsal's raw block files to a temporary directory. Each run uses the matched disabled build to mine a treasury-shaped coinbase output at height 24,193. The enforcing build rejects this block and stops at 24,192. Switching back to the disabled build with `-reindex-chainstate` leaves the block marked invalid in `getchaintips`. A full `-reindex` must recover the exact original block hash and UTXO digest. Check the `recovery` entry in each `result.json`. The original rehearsal directory stays at height 24,192.
+
+Before a rollout, rehearse recovery from backups and follow the [full-history requirements](implementation.md#full-historical-validation) and [journal guidance](implementation.md). Downgrading local software cannot reverse an activated network rule.
+
+## Remaining release decisions and evidence
+
+- **LIP005 deployment.** Review bit availability, choose one schedule and publish its exact parameters. Verify miner and wallet readiness, independent interoperability and a full historical replay on the intended release build. The offline preflight checks genesis only.
+- **LIP007 production profile.** Publish the exact manifest, genesis identifier, rules digest, sustainable initial target and AuxPoW policy. The [v3 profile](../../src/consensus/lip007_accounts.cpp) is test-specific. Update [service selection](../../src/node/lip007_service.cpp), [peer identity](../../src/node/lip007_sync.cpp), wallet checks and mining support together. Preserve separate networks and registrations.
+- **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP007](lip-007.md). The [transport](../../src/node/lip007_transport.cpp) presently accepts loopback endpoints only. Demonstrate multi-host operation, competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load.
+- **Release qualification.** Run the [full extended functional matrix](implementation.md#running-a-v3-sidechain) on the final tree, repeat native Windows and Qt testing, verify packaging and complete the [release process](../release-process.md). Obtain independent review before considering public activation.

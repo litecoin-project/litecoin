@@ -4,11 +4,23 @@ This fork implements two independent proposals from **ALLSAGETECH, LLC** on regt
 
 This plan describes the experimental interfaces and acceptance criteria, including tests and storage optimizations still under development. Local policy, database layout and pool interfaces can change independently of the proposed rules.
 
+The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal and the separate height-based experiments. Public activation remains disabled.
+
 ## Regtest activation
 
-Enable the peg on a fresh regtest node with `-lip005height=H`. Without it, leave LIP005 disabled and keep existing regtest clients and template tests unchanged. Require a positive, representable block height and reject the option on other networks. Use `-lip005height=1` for the [full profile](regtest.md#live-test-setup) or a later height for activation, rollback and snapshot rejection tests. Every configured height selects [full historical validation](#full-historical-validation) from startup. Changing the configured height or switching an existing chainstate between enabled and disabled requires a rebuild from genesis. Use `-reindex-chainstate` with a complete block archive. A pruned node requires `-reindex` and must download any missing history again.
+In an ordinary build, enable the peg on a fresh regtest node with `-lip005height=H`. Without it, leave LIP005 disabled and keep existing regtest clients and template tests unchanged. Require a positive, representable block height and reject the option on other networks. Use `-lip005height=1` for the [full profile](regtest.md#live-test-setup) or a later height for activation, rollback and snapshot rejection tests. Every configured height selects [full historical validation](#full-historical-validation) from startup. Changing the configured height or switching between enabled and disabled requires a rebuild from genesis.
+
+Choose the rebuild option according to the [block history](mainnet-readiness.md#recovery-and-upgrade). With a complete archive, `-reindex-chainstate` reuses the existing block index, including its record of rejected blocks. **Use `-reindex` if earlier rules rejected blocks that the restored rules accept.** This rebuilds the index and chainstate from the block files. Pruned nodes also require `-reindex` and must download missing history again.
 
 Use clean, separate data directories for each node and activation setting. Nodes on the same test chain must agree on `H`. At tip height `H − 1`, `getlip005info().nextactive` becomes true and the [template contract](#pool-and-block-template-contract) requires `lip005` for the first enforcing block. Before then, and whenever disabled, preserve ordinary template requests and reject peg instructions. Start mining long polls at the restored chain tip after a restart. Recompute the next-block rules whenever a waiting request wakes up, including after a disconnect.
+
+### Reading deployment status
+
+The private [versionbits rehearsals](mainnet-readiness.md) reject `-lip005height`. In `getdeploymentinfo`, look under `deployments.lip005.bip8` or `deployments.lip005.bip9`. The `status` field describes the requested block and `status_next` describes its child. On the last `locked_in` block, `status_next` becomes `active`, `deployments.lip005.active` becomes true and `deployments.lip005.height` first appears with the child's height.
+
+At the end of a signaling period, reaching the threshold locks the deployment in. If the threshold is missed, a finite BIP8 `timeout_height` forces lock-in when the next period starts at or above that height. A BIP9 `timeout` instead causes failure when the preceding block's median time past reaches or exceeds it. A timeout of `9223372036854775807` means signaling can continue indefinitely. Enforcement begins after a full locked-in period.
+
+`getlip005info` always uses the current tip. A fixed regtest height is visible immediately, even before enforcement. With versionbits, `activationheight` is `null` until `nextactive` becomes true. A rollback can make it `null` again. When LIP005 is disabled, `activationheight` is `null` and `nextactive` is false.
 
 ### Running a v3 sidechain
 
@@ -103,7 +115,7 @@ Clients using the previous response fields must update three keys. `getlip005reg
 
 | Method and positional parameters | Additional result fields |
 |---|---|
-| `getlip005info()` | `network`, `activationheight` (first enforcing height or null if disabled), `nextactive` (whether the next block enforces LIP005), `parameters` and `slots`, a 256-element array of registration IDs or nulls. |
+| `getlip005info()` | `network`, `activationheight` (configured regtest height, first enforcing [versionbits height](#reading-deployment-status) when active for the next block, or null), `nextactive` (whether the next block enforces LIP005), `parameters` and `slots`, a 256-element array of registration IDs or nulls. |
 | `getlip005events(id, after, limit=100, timeout=0)` | Follow one registration across connects and disconnects. Returns `registration`, `blocks`, `cursor` and `more`. See [peg history](#peg-history). |
 | `getlip005registration(id, tip)` | `slot`, `state` (proposed, active or retiring), `proposal` (coinbase script), `origin` (block hash and vout), `activation` (deciding block hash), `vote`, `vaultbalance` (amount), `outpoint`, `pending` (bundle IDs in admission order) and `authorized` (bundle ID). |
 | `getlip005bundle(id, bundle, tip)` | For a pending or authorized proposal, return `proposal`, `origin`, `heightproposed`, `score`, `lastvote`, `approvedheight`, `lastpayout`, `payout` and `fee`. The last two are totals. The full proposal supplies every request in order. |

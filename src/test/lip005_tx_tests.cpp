@@ -460,7 +460,7 @@ BOOST_AUTO_TEST_CASE(raw_and_psbt_topup)
         LOCK(cs_main);
         auto& view = manager.ActiveChainstate().CoinsTip();
         const auto* tip = manager.ActiveTip();
-        view.SetLIP005State(state, manager.GetConsensus().hashGenesisBlock, 1, tip->nHeight,
+        view.SetLIP005State(state, manager.GetConsensus(), tip->nHeight,
                             tip->GetBlockHash(), tip->pprev->GetBlockHash());
         view.AddCoin(reg.outpoint, Coin(old, 3, false), true);
         view.AddCoin(funding, Coin(contribution, 3, false), true);
