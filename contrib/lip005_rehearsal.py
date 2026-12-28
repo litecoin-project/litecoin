@@ -12,6 +12,8 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test/functional"))
+from lip005 import pool
+from lip005.profile_config import NETWORKS, load_profile
 from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.descriptors import descsum_create
@@ -93,6 +95,23 @@ def advance(rpc, goal):
     require(rpc.getblockcount() == goal, goal)
 
 
+def pool_job(rpc, upcoming):
+    """Compare real default and opted-in templates on the same parent."""
+    def call(method, *args):
+        return getattr(rpc, method)(*args)
+
+    policy = dict(networkgenesis=NETWORKS["regtest"], registrations={})
+    neutral = pool.template(pool.plan(policy, call), call)
+    signaling = upcoming in ("started", "locked_in")
+    opted = pool.template(pool.plan(dict(policy, signal=True), call), call)
+    require(neutral["plan"]["tip"] == opted["plan"]["tip"], "Pool jobs on different parents")
+    require("signal" not in neutral["plan"] and opted["plan"].get("signal") == (6 if signaling else None),
+            "Unexpected pool signaling policy")
+    if signaling:
+        require(not neutral["template"]["version"] & (1 << 6), "Default pool signaled")
+    return opted, call
+
+
 def check(rpc, report, height, current, upcoming):
     mode = report["mode"]
     tip = rpc.getbestblockhash()
@@ -133,16 +152,21 @@ def check(rpc, report, height, current, upcoming):
         require("mweb" in tmpl and peg["slots"][7], "Missing MWEB or LIP005 registration")
     else:
         require(peg["slots"] == [None]*256, "Early registration")
-    row = {"height": height, "hash": tip, "status": current, "next": upcoming,
+    job, call = pool_job(rpc, upcoming)
+    row = {"pool_signal_bit": job["plan"].get("signal"), "height": height, "hash": tip, "status": current, "next": upcoming,
            "activationheight": peg["activationheight"], "proposal": peg["slots"][7],
            "signals": info.get("statistics", {}).get("count")}
     print(mode, row, flush=True)
     report["steps"].append(row)
-    return tmpl
+    return job, call
 
 
-def mine_proposal(rpc, script=PROPOSAL):
-    template = rpc.getblocktemplate({"rules": RULES})
+def mine_proposal(rpc, script=PROPOSAL, *, pool_work=None):
+    if pool_work is None:
+        template = rpc.getblocktemplate({"rules": RULES})
+    else:
+        job, call = pool_work
+        template = job["template"]
     coinbase = create_coinbase(height=template["height"], extra_output_script=script)
     coinbase.vout[0].nValue = template["coinbasevalue"]
     coinbase.rehash()
@@ -150,6 +174,8 @@ def mine_proposal(rpc, script=PROPOSAL):
     if "mweb" in template:
         block.mweb_block = from_hex(MWEBBlock(), template["mweb"])
     add_witness_commitment(block)
+    if pool_work is not None:
+        pool.check(job["plan"], job, block.serialize().hex(), call)
     block.solve()
     status = rpc.submitblock(block.serialize().hex())
     require(status is None and rpc.getbestblockhash() == block.hash, status)
@@ -162,7 +188,10 @@ def run_schedule(build, data, report, *, proposal=PROPOSAL):
         rpc.createwallet("test", False, False, "", False, True, True)
         rpc.generatetoaddress(1, rpc.getnewaddress())
         advance(rpc, PERIOD - 1)
-        check(rpc, report, PERIOD - 1, "defined", "started")
+        work = check(rpc, report, PERIOD - 1, "defined", "started")
+        report["first_pool_signal"] = mine_proposal(rpc, None, pool_work=work)
+        stats = rpc.getdeploymentinfo()["deployments"]["lip005"][report["mode"]]["statistics"]
+        require(stats["count"] == 1, "First pool signal was not counted")
         advance(rpc, PERIOD + THRESHOLD - 1)
         check(rpc, report, PERIOD + THRESHOLD - 1, "started", "started")
         require(report["steps"][-1]["signals"] == THRESHOLD, "Expected 6,048 signals")
@@ -275,14 +304,26 @@ def run(build, data, mode, recovery_control=None):
     print("PASS", mode, "height override rejected,", checks, flush=True)
 
 
-def trial_profile(parser, path):
+def add_profile_options(parser):
+    parser.add_argument("--profile", type=Path, help="Production-format profile for a disposable regtest build")
+    parser.add_argument("--profile-network", choices=tuple(NETWORKS), default="regtest",
+                        help="Validate this source binding before deriving the regtest profile (default regtest)")
+
+
+def trial_profile(parser, path, network="regtest"):
     if path is None:
+        if network != "regtest":
+            parser.error("--profile-network requires --profile")
         return None
-    from lip005.profile_config import NETWORKS, load_profile
     try:
-        return load_profile(path, NETWORKS["regtest"])
+        return load_profile(path, NETWORKS[network])
     except (OSError, ValueError) as error:
         parser.error(str(error))
+
+
+def rehearsal_profile(profile):
+    # The disposable binary derives the network binding from regtest chainparams.
+    return profile._replace(networkgenesis=NETWORKS["regtest"])
 
 
 def print_test_patch(mode, profile=None):
@@ -342,14 +383,15 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="New directory for this isolated run")
     parser.add_argument("--recovery-control", type=Path,
                         help="Also test schedule recovery using the matched disabled rehearsal binary directory")
-    parser.add_argument("--profile", type=Path, help="Regtest profile for a disposable activation patch")
+    add_profile_options(parser)
     args = parser.parse_args()
+    profile = trial_profile(parser, args.profile, args.profile_network)
     if args.profile and (not args.print_patch or args.mode == "disabled"):
         parser.error("--profile requires --print-patch with bip8 or bip9")
     if args.recovery_control and (args.mode == "disabled" or args.print_patch):
         parser.error("--recovery-control requires a BIP8 or BIP9 rehearsal run")
     if args.print_patch:
-        print_test_patch(args.mode, trial_profile(parser, args.profile))
+        print_test_patch(args.mode, profile)
     elif not args.bindir or not args.output:
         parser.error("Use --print-patch or supply both --bindir and --output")
     else:

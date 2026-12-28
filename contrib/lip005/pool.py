@@ -24,8 +24,10 @@ PAGE_SIZE = 64
 
 
 def validate(policy):
-    require(isinstance(policy, dict) and set(policy) <= {"networkgenesis", "registrations", "register", "profile"}
+    require(isinstance(policy, dict)
+            and set(policy) <= {"networkgenesis", "registrations", "register", "profile", "signal"}
             and isinstance(policy.get("registrations"), dict), "Invalid pool policy")
+    require(isinstance(policy.get("signal", False), bool), "signal must be a boolean")
     identifier(policy.get("networkgenesis"))
     if "profile" in policy:
         identifier(policy["profile"])
@@ -136,6 +138,32 @@ def bundle_script(side, scope, tips, requests, balance, has_capacity):
     return script(5, reg + bytes([len(requests)]) + entries + pack("<QQ", total, fees))
 
 
+def signal_bit(rpc, info, rules):
+    """Resolve the next block's versionbit from the same Litecoin parent."""
+    parent = info["bestblock"]
+    status = rpc("getdeploymentinfo", parent)
+    require(status["hash"] == parent and status["height"] == info["height"], "Stale deployment state")
+    deployment = status["deployments"].get("lip005")
+    if deployment is None:
+        return None  # Disabled or fixed-height regtest.
+    mode = deployment["type"]
+    require(mode in ("bip8", "bip9") and deployment["active"] is False, "Inconsistent LIP005 deployment")
+    details = deployment[mode]
+    if details["status_next"] in ("defined", "failed"):
+        return None
+    require(details["status_next"] in ("started", "locked_in"), "Unexpected LIP005 deployment state")
+    if details["status"] == "defined" and details["status_next"] == "started":
+        # getdeploymentinfo only reports the bit for the current block. At
+        # this first boundary, pin it from the next template before saving work.
+        template = rpc("getblocktemplate", {"rules": rules + ["lip005"]})
+        require(template["previousblockhash"] == parent, "Stale signaling template")
+        bit = template["vbavailable"].get("!lip005")
+    else:
+        bit = details.get("bit")
+    require(type(bit) is int and 0 <= bit < 29, "Invalid LIP005 signaling bit")
+    return bit
+
+
 def plan(policy, rpc, sides=None, *, profile=None):
     """Rebuild from parent state. Never consume a choice because a block was observed."""
     validate(policy)
@@ -160,6 +188,11 @@ def plan(policy, rpc, sides=None, *, profile=None):
     actions = {}
     result = {"policy": policy, "tip": tip, "sidechains": tips, "selected": actions, "request": request}
     if not info["nextactive"]:
+        if policy.get("signal"):
+            bit = signal_bit(rpc, info, rules)
+            if bit is not None:
+                result["signal"] = bit
+                rules.append("lip005")
         return result
     rules.append("lip005")
 
@@ -246,9 +279,22 @@ def fresh(view, rpc, sides=None):
     require(rpc("getlip005info")["bestblock"] == view["tip"], "Stale Litecoin job")
 
 
+def enforcing(view):
+    return "signal" not in view and "lip005" in view["request"]["rules"]
+
+
+def check_signal(version, bit):
+    # Only versions with prefix 001 count. Leave other deployment bits alone.
+    require(type(version) is int and version >> 29 == 1 and version & (1 << bit), "Missing LIP005 signal")
+
+
 def compare(view, block_template, rpc):
     require(block_template["previousblockhash"] == view["tip"], "Wrong template parent")
-    active = "lip005" in view["request"]["rules"]
+    if "signal" in view:
+        bit = block_template.get("vbavailable", {}).get("!lip005")
+        require(type(bit) is int and bit == view["signal"], "Wrong template signaling bit")
+        check_signal(block_template.get("version"), bit)
+    active = enforcing(view)
     require(block_template["rules"].count("!lip005") == int(active), "Wrong template deployment rules")
     instructions = view["request"].get("lip005")
     if not instructions:
@@ -281,6 +327,8 @@ def check(view, job, block_hex, rpc, sides=None):
     compare(view, result, rpc)
     block = bytes.fromhex(block_hex)
     require(block[4:36] == identifier(view["tip"])[::-1], "Wrong final block parent")
+    if "signal" in view:
+        check_signal(int.from_bytes(block[:4], "little"), view["signal"])
     count = 1 + len(result["transactions"])
     if count < 253:
         prefix = bytes([count])
@@ -305,7 +353,7 @@ def check(view, job, block_hex, rpc, sides=None):
         actual = next((s for s in scripts if len(s) >= 76 and s.startswith("6a24aa21a9ed")), None)
         require(actual and actual == result.get("default_witness_commitment"), "Changed or missing witness commitment")
     proposal = {"mode": "proposal", "data": block.hex()}
-    if "lip005" in view["request"]["rules"]:
+    if enforcing(view):
         # Also reject unexpected peg messages in an otherwise ordinary template.
         proposal["lip005"] = result.get("lip005", {"tip": view["tip"], "scripts": [], "payouts": []})
     reason = rpc("getblocktemplate", proposal)

@@ -102,6 +102,7 @@ class PoolTest(unittest.TestCase):
                           "cancelled": False, "reserved": 1001000000}
         self.page = {"admission": "open", "items": [self.candidate]}
         self.reason = None
+        self.versionbit = None
 
     def rpc(self, method, *args):
         if method == "getblockhash":
@@ -109,6 +110,9 @@ class PoolTest(unittest.TestCase):
             return bytes.fromhex(NETWORK)[::-1].hex()
         if method == "getlip005info":
             return self.info
+        if method == "getdeploymentinfo":
+            self.assertEqual(args, (self.info["bestblock"],))
+            return self.deployment
         if method == "getlip005registration":
             self.assertIn(args[0], self.info["slots"])
             self.assertEqual(args[1], self.info["bestblock"])
@@ -137,6 +141,11 @@ class PoolTest(unittest.TestCase):
             template = {"rules": ["!segwit", "!lip005"] if self.info["nextactive"] else ["!segwit"],
                         "default_witness_commitment": COMMITMENT,
                         "transactions": [], "previousblockhash": self.info["bestblock"]}
+            if self.versionbit is not None:
+                template["vbavailable"] = {"!lip005": self.versionbit}
+                template["version"] = 0x20000010
+                if "lip005" in request["rules"]:
+                    template["version"] |= 1 << self.versionbit
             if "lip005" in request:
                 job = template["lip005"] = deepcopy(request["lip005"])
                 for payout in job["payouts"]:
@@ -147,6 +156,97 @@ class PoolTest(unittest.TestCase):
 
     def selected(self, **choices):
         return pool.plan(policy(**choices), self.rpc)["request"].get("lip005")
+
+    def deployment_state(self, mode, current, upcoming, bit):
+        self.info["nextactive"] = upcoming == "active"
+        details = {"status": current, "status_next": upcoming}
+        if current in ("started", "locked_in"):
+            details["bit"] = bit
+        self.versionbit = bit if upcoming in ("started", "locked_in") else None
+        dep = {"type": mode, "active": self.info["nextactive"], mode: details}
+        self.deployment = {"hash": TIP, "height": self.info["height"], "deployments": {"lip005": dep}}
+
+    def test_signaling_requires_explicit_boolean(self):
+        self.info["nextactive"] = False
+        self.versionbit = 6
+        for choice in (policy(), dict(policy(), signal=False)):
+            view = pool.plan(choice, self.rpc)
+            self.assertEqual(view["request"], {"rules": ["segwit", "mweb"]})
+            self.assertNotIn("signal", view)
+            self.assertEqual(pool.template(view, self.rpc)["template"]["version"], 0x20000010)
+        for value in (0, 1, None, "true", {}, []):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "boolean"):
+                pool.plan(dict(policy(), signal=value), self.rpc)
+
+    def test_signaling_uses_next_state_and_assigned_bit(self):
+        profile = parse_profile(dict(PARAMS, networkgenesis=NETWORK))
+        choices = dict(policy(), signal=True, profile=profile.rules, register={"tip": TIP, "slot": 8, "name": "Test"})
+        for mode, bit in (("bip8", 0), ("bip9", 28)):
+            for current, upcoming in (("defined", "started"), ("started", "started"),
+                                      ("started", "locked_in"), ("locked_in", "locked_in")):
+                with self.subTest(mode=mode, current=current, upcoming=upcoming):
+                    self.deployment_state(mode, current, upcoming, bit)
+                    view = pool.plan(choices, self.rpc, profile=profile)
+                    self.assertEqual(view["signal"], bit)
+                    self.assertEqual(view["request"], {"rules": ["segwit", "mweb", "lip005"]})
+                    job = pool.template(view, self.rpc)
+                    self.assertNotIn("!lip005", job["template"]["rules"])
+                    self.assertEqual(job["template"]["version"], 0x20000010 | (1 << bit))
+            self.deployment_state(mode, "locked_in", "active", bit)
+            active = pool.plan(choices, self.rpc, profile=profile)
+            self.assertNotIn("signal", active)
+            self.assertTrue(active["register"])
+            self.assertIn("!lip005", pool.template(active, self.rpc)["template"]["rules"])
+
+    def test_signaling_dormant_before_start_after_failure_and_without_deployment(self):
+        choices = dict(policy(), signal=True)
+        for current, upcoming in (("defined", "defined"), ("started", "failed"), ("failed", "failed")):
+            self.deployment_state("bip9", current, upcoming, 6)
+            view = pool.plan(choices, self.rpc)
+            self.assertNotIn("signal", view)
+            self.assertEqual(view["request"], {"rules": ["segwit", "mweb"]})
+        self.deployment["deployments"].clear()
+        self.assertEqual(pool.plan(choices, self.rpc)["request"], {"rules": ["segwit", "mweb"]})
+
+    def test_signaling_checks_template_and_final_version(self):
+        self.deployment_state("bip8", "started", "started", 6)
+        view = pool.plan(dict(policy(), signal=True), self.rpc)
+        job = pool.template(view, self.rpc)
+        suffix = TIP + "00" * 44 + "01c0"
+        for version in (0x20000010, 0x00000040, 0x60000040):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(ValueError, "signal"):
+                    pool.compare(view, dict(job["template"], version=version), self.rpc)
+                with self.assertRaisesRegex(ValueError, "signal"):
+                    pool.check(view, job, pack("<I", version).hex() + suffix, self.rpc)
+        # Other bits may be rolled freely by the assembler.
+        pool.check(view, job, pack("<I", 0x20000140).hex() + suffix, self.rpc)
+        self.assertNotIn("lip005", self.proposal)
+        with self.assertRaisesRegex(ValueError, "Policy or tips changed"):
+            pool.check(pool.plan(policy(), self.rpc), job, "", self.rpc)
+        self.versionbit = 12
+        with self.assertRaisesRegex(ValueError, "Wrong template signaling bit"):
+            pool.template(view, self.rpc)
+
+    def test_signaling_rejects_inconsistent_deployment_or_template(self):
+        choices = dict(policy(), signal=True)
+        for bit in (True, -1, 29, None, "6"):
+            self.deployment_state("bip9", "started", "started", bit)
+            with self.subTest(bit=bit), self.assertRaisesRegex(ValueError, "Invalid LIP005 signaling bit"):
+                pool.plan(choices, self.rpc)
+        self.deployment_state("bip9", "defined", "started", 6)
+        for change in ({"hash": OTHER}, {"height": self.info["height"] + 1}):
+            with patch.dict(self.deployment, change), self.assertRaisesRegex(ValueError, "Stale deployment"):
+                pool.plan(choices, self.rpc)
+
+        def stale(method, *args):
+            result = self.rpc(method, *args)
+            if method == "getblocktemplate":
+                result["previousblockhash"] = OTHER
+            return result
+
+        with self.assertRaisesRegex(ValueError, "Stale signaling template"):
+            pool.plan(choices, stale)
 
     def test_candidate_registration_and_existing_genesis(self):
         profile = parse_profile(dict(PARAMS, networkgenesis=NETWORK))

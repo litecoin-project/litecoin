@@ -3,17 +3,22 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from lip005.profile_config import NETWORKS, parse_profile
-from lip005_rehearsal import print_test_patch
+from lip005_rehearsal import CLOCK, print_test_patch, trial_profile
 from lip007_candidate import candidate
 from lip007_peers import next_target, run as peer_run
-from lip007_rehearsal import END_CLOCK, PROFILE, advance_child_clock, proposal_script, trial_report
+from lip007_rehearsal import (
+    END_CLOCK, PROFILE, advance_child_clock, child, proposal_script, service_node, submit_job, trial_report,
+)
 from lip007_replay import history, replay, snapshot
+from test_framework.lip007 import HEADER
+from test_framework.messages import hash256
 
 
 def trial(**changes):
@@ -46,7 +51,7 @@ class QualificationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_profile(dict(trial()[0]._asdict(), networkgenesis=NETWORKS["main"]), NETWORKS["regtest"])
         with self.assertRaisesRegex(AssertionError, "clock"):
-            trial_report("bip9", False, trial(genesis_time=END_CLOCK)[0])
+            trial_report("bip9", False, trial(genesis_time=2**32 - 1)[0])
         with self.assertRaisesRegex(AssertionError, "AuxPoW"):
             peer_run(None, None, "bip8", False, trial(algorithm=2, aux=False)[0])
 
@@ -82,13 +87,121 @@ class QualificationTest(unittest.TestCase):
             advance_child_clock(nodes, report)
             for peer in nodes:
                 peer.setmocktime.assert_called_with(END_CLOCK + 4 * offset)
-        with self.assertRaisesRegex(AssertionError, "spacing"):
-            trial_report("bip9", False, trial(spacing=61)[0])
-        with self.assertRaisesRegex(AssertionError, "target"):
-            trial_report("bip9", False, trial(native_hps=10000)[0])
         default = trial_report("bip8", False, None)
         advance_child_clock(nodes, default)
         self.assertNotIn("clock", default)
+
+    def test_explicit_source_binding(self):
+        private, _ = trial(genesis_time=1900000000, spacing=600, native_hps=100)
+        parser = Mock()
+        parser.error.side_effect = ValueError
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "candidate.json"
+            for source in ("main", "test"):
+                with self.subTest(source=source):
+                    original = private._replace(networkgenesis=NETWORKS[source])
+                    path.write_text(json.dumps(original._asdict()), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        trial_profile(parser, path)
+                    with self.assertRaises(ValueError):
+                        trial_profile(parser, None, source)
+                    candidate = trial_profile(parser, path, source)
+                    report = trial_report("bip9", False, candidate, max_tries=2000000)
+                    self.assertEqual(report["source_profile"]["rules"], original.rules)
+                    self.assertEqual(report["source_profile"]["genesis"], original.genesis)
+                    self.assertNotEqual(original.rules, report["profile"]["rules"])
+                    self.assertEqual(report["profile"]["manifest"], private.manifest)
+                    self.assertEqual(proposal_script(report).hex(), private.registration_script(7, "Trial"))
+                    self.assertEqual(report["work"]["max_tries"], 2000000)
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        print_test_patch("bip9", candidate)
+                    self.assertIn("network != CBaseChainParams::REGTEST", output.getvalue())
+                    self.assertNotIn(original.networkgenesis, output.getvalue())
+                    self.assertIn(bytes.fromhex(private.initial_target)[::-1].hex(), output.getvalue())
+                    self.assertIn("600ULL, 50U", output.getvalue())
+
+    @patch("lip007_rehearsal.node")
+    def test_later_genesis_and_long_spacing(self, start_node):
+        profile, _ = trial(genesis_time=1900000000, spacing=600, native_hps=100)
+        report = trial_report("bip8", False, profile, children=327)
+        self.assertEqual(report["profile"]["initial_target"], profile.initial_target)
+        first = profile.genesis_time + 1
+        service_node(None, None, report, extra_args=[])
+        self.assertIn(f"-peertimeout={326 * 600 + 1}", start_node.call_args[1]["extra_args"])
+        nodes = Mock(), Mock()
+        for i in range(327):
+            advance_child_clock(nodes, report)
+            for peer in nodes:
+                peer.setmocktime.assert_called_with(first + 600 * i)
+        service_node(None, None, report, extra_args=["-disablewallet"])
+        options = start_node.call_args[1]
+        self.assertEqual(options["clock"], first + 326 * 600)
+        self.assertIn(f"-maxtipage={report['clock'] - CLOCK + 1}", options["extra_args"])
+        self.assertIn("-disablewallet", options["extra_args"])
+        service_node(None, None, trial_report("bip8", False, None), extra_args=[])
+        self.assertEqual(start_node.call_args[1]["clock"], END_CLOCK)
+        self.assertEqual(start_node.call_args[1]["extra_args"], [])
+
+    def test_clock_and_work_limits(self):
+        profile, _ = trial(genesis_time=2**32 - 2 - 600 * 2, spacing=600)
+        with self.assertRaisesRegex(AssertionError, "clock"):
+            trial_report("bip9", False, profile)
+        report = trial_report("bip9", False, profile, children=3)
+        for _ in range(3):
+            advance_child_clock((), report)
+        self.assertEqual(report["clock"], 2**32 - 1)
+        with self.assertRaisesRegex(AssertionError, "clock"):
+            advance_child_clock((), report)
+        with self.assertRaises(ValueError):
+            trial_report("bip9", False, None, max_tries=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(AssertionError, "solver"):
+                trial_report("bip9", False, None, solver=Path(tmp) / "missing")
+
+    def test_allow_time_for_all_four_relays(self):
+        profile, _ = trial(genesis_time=2**32 - 2 - 326 * 600, spacing=600)
+        trial_report("bip8", False, profile, children=327)
+        with self.assertRaisesRegex(AssertionError, "clock"):
+            peer_run(None, None, "bip8", False, profile)
+
+    def test_relay_peer_clock_before_work(self):
+        report = trial_report("bip9", False, trial(spacing=7201, genesis_time=1900000000)[0])
+        report["scope"] = {}
+        miner, peer = Mock(), Mock()
+        miner.getlip007info.side_effect = RuntimeError("stop before mining")
+        with self.assertRaisesRegex(RuntimeError, "stop before mining"):
+            child((miner,), report, "owner", clock_peer=peer)
+        miner.setmocktime.assert_called_once_with(1900000001)
+        peer.setmocktime.assert_called_once_with(1900000001)
+        peer.getlip007info.assert_not_called()
+        peer.submitlip007work.assert_not_called()
+
+    def test_only_submit_solved_candidate_jobs(self):
+        profile, _ = trial(genesis_time=1900000000, spacing=600, algorithm=2, aux=False)
+        target = bytes.fromhex(profile.initial_target)
+        report = trial_report("bip8", False, profile, max_tries=1525)
+        report["scope"] = {"registration": "00" * 32}
+        advance_child_clock((), report)
+        header = HEADER.pack(1, 0, b"", 1, b"", 0, b"", report["clock"], target, b"", b"", 0, 0)
+        job = dict(mode=0, algorithm=2, target=target.hex(), header=header.hex(), body="00000000", jobid="trial")
+        rpc = Mock()
+        # The first valid nonce is 1525. Exhaustion must never submit easier work.
+        with self.assertRaisesRegex(AssertionError, "1525 attempts"):
+            submit_job((rpc,), report, job)
+        rpc.submitlip007work.assert_not_called()
+        self.assertNotIn("native", report["work"])
+
+        report["work"]["max_tries"] = 1526
+        nonce = (1525).to_bytes(8, "little")
+        solved = header[:-8] + nonce
+        block_id = hash256(b"LIP7/id" + solved).hex()
+        tips = dict(sidechain=block_id)
+        rpc.submitlip007work.return_value = dict(status="accepted", child=block_id, tips=tips)
+        rpc.getlip007info.return_value = dict(eligible=True, syncing=False, state="active", tips=tips)
+        self.assertEqual(submit_job((rpc,), report, job), solved + bytes(4))
+        rpc.submitlip007work.assert_called_once_with(report["scope"], "trial", nonce.hex())
+        self.assertEqual(report["work"]["native"], dict(jobs=1, tries=1526, peak=1526))
 
     def test_retarget_prediction(self):
         self.assertEqual(next_target(100, 999, 100, 1), 25)

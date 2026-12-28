@@ -13,11 +13,12 @@ import subprocess
 
 from lip005_rehearsal import (
     ACTIVATION, CLOCK, PERIOD, RULES, THRESHOLD, advance, check_height_override,
-    mine_proposal, node, node_commands, require, run_schedule, trial_profile,
+    add_profile_options, mine_proposal, node, node_commands, rehearsal_profile, require, run_schedule, trial_profile,
 )
+from lip007_work import solve_native, solve_parent, validate_max_tries
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
-from test_framework.lip007 import GENESIS, HEADER, RULES as PROFILE_RULES, solve, solve_aux
-from test_framework.messages import COIN, MWEBBlock, from_hex, hash256, uint256_from_compact
+from test_framework.lip007 import GENESIS, HEADER, RULES as PROFILE_RULES
+from test_framework.messages import COIN, MWEBBlock, from_hex, hash256
 from test_framework.script import CScript, OP_RETURN
 from test_framework.util import assert_equal, assert_raises_rpc_error, wait_until_helper
 
@@ -31,16 +32,49 @@ PROFILE = json.loads(VECTORS.read_text(encoding="utf-8"))["lifecycle"]
 assert_equal((PROFILE["genesis"], PROFILE["rules"]), (GENESIS, PROFILE_RULES))
 
 
-def trial_report(mode, delayed, profile):
-    report = dict(mode=mode, network="regtest", steps=[], delayed=delayed)
+# Start both sides of the link on the same clock. Candidate runs advance it per child.
+# Manual block times below cover even the delayed schedule's final payout.
+END_CLOCK = CLOCK + 110000
+DEFAULT_TRIES = 1000
+
+
+def add_trial_options(parser):
+    add_profile_options(parser)
+    parser.add_argument("--max-tries", type=int, default=DEFAULT_TRIES, help="Attempts per proof (default 1000)")
+    parser.add_argument("--solver", type=Path, help="Local executable for bounded native and AuxPoW jobs")
+
+
+def trial_report(mode, delayed, profile, *, max_tries=DEFAULT_TRIES, solver=None, children=113, relay_seconds=0):
+    report = dict(mode=mode, network="regtest", steps=[], delayed=delayed,
+                  work=dict(max_tries=validate_max_tries(max_tries)))
+    if solver is not None:
+        require(solver.is_file(), "Expected a local solver executable")
+        report["work"]["solver"] = str(solver.resolve())
     if profile is not None:
-        require(profile.genesis_time < END_CLOCK, "Profile genesis must precede the rehearsal clock")
-        require(profile.spacing <= 60, "Use synthetic spacing of at most 60 seconds for the regtest clock")
-        require(int.from_bytes(bytes.fromhex(profile.initial_target), "little") >= (1 << 250) - 1,
-                "Use an easy synthetic target for the bounded regtest solver")
+        profile.validate()
+        report["source_profile"] = dict(networkgenesis=profile.networkgenesis, manifest=profile.manifest,
+                                        genesis=profile.genesis, rules=profile.rules)
+        profile = rehearsal_profile(profile)
         report["profile"] = dict(profile._asdict(), manifest=profile.manifest, genesis=profile.genesis,
                                  rules=profile.rules, registration_script=profile.registration_script(SLOT, "Trial"))
+        # Start the sidechain clock after registration. Do not move the BIP9
+        # voting periods into a later candidate's genesis year.
+        start = report["start_time"] = max(END_CLOCK, profile.genesis_time + 1)
+        report["clock_limit"] = start + (children - 1) * profile.spacing + relay_seconds
+        require(report["clock_limit"] < 2**32, "Profile exceeds the regtest mock clock")
     return report
+
+
+def service_node(build, data, report, *, extra_args, fallback=END_CLOCK, abstain=False):
+    """Reopen both nodes on the same clock, even after a long simulated interval."""
+    clock = report.get("clock", report.get("start_time", fallback))
+    if "profile" in report:
+        # Old synthetic Litecoin timestamps must not put a restarted node back
+        # in IBD. Cover the entire mock run before peer inactivity checks start.
+        end = report["clock_limit"]
+        extra_args = [*extra_args, f"-maxtipage={max(86400, end - CLOCK + 1)}",
+                      f"-peertimeout={max(60, end - clock + 1)}"]
+    return node(build, data, clock=clock, extra_args=extra_args, abstain=abstain)
 
 
 def proposal_script(report):
@@ -141,17 +175,12 @@ def register(build, root, report):
         print("PASS", report["mode"], "registration, activation and rollback at", last, flush=True)
 
 
-# Start both sides of the link on the same clock. Candidate runs advance it per child.
-# Manual block times below cover even the delayed schedule's final payout.
-END_CLOCK = CLOCK + 110000
-
-
 def rewind_deployment(build, root, report):
     """Cross the first enforcing block with an existing journal, then restart."""
     scope = report["scope"]
     args = [f"-lip007registration={scope['registration']}"]
     data = root / "primary"
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         expected = rpc.getlip007info(scope)
         assert_equal(expected["tips"], {"litecoin": report["deciding"], "sidechain": report.get("profile", PROFILE)["genesis"]})
         rpc.invalidateblock(report["origin"])
@@ -159,7 +188,7 @@ def rewind_deployment(build, root, report):
         assert_equal(rpc.getlip005info()["slots"][SLOT], None)
         before = rpc.getlip007info(scope)
         assert_equal((before["state"], before["eligible"], before["reference"]), (None, False, None))
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), before)
         rpc.reconsiderblock(report["origin"])
         assert_equal(rpc.getlip007info(scope), expected)
@@ -187,10 +216,10 @@ def pair(build, root, report):
         endpoint = f"127.0.0.1:{sock.getsockname()[1]}"
     scope = report["scope"]
     registration = f"-lip007registration={scope['registration']}"
-    with node(build, root / "primary", clock=report.get("clock", END_CLOCK),
-              extra_args=[registration, f"-lip007bind={endpoint}"]) as first, \
-         node(build, root / "observer", clock=report.get("clock", END_CLOCK),
-              extra_args=[registration, "-disablewallet", f"-lip007connect={endpoint}"]) as second:
+    with service_node(build, root / "primary", report,
+                      extra_args=[registration, f"-lip007bind={endpoint}"]) as first, \
+         service_node(build, root / "observer", report,
+                      extra_args=[registration, "-disablewallet", f"-lip007connect={endpoint}"]) as second:
         assert_equal(first.getbestblockhash(), second.getbestblockhash())
         nodes = (first, second)
         synced(nodes, scope)
@@ -239,14 +268,16 @@ def advance_child_clock(nodes, report):
     # maturity window at one mock time would compound difficulty every epoch.
     if "profile" in report:
         spacing = report["profile"]["spacing"]
-        report["clock"] = report.get("clock", END_CLOCK - spacing) + spacing
+        clock = report.get("clock", report["start_time"] - spacing) + spacing
+        require(clock <= report["clock_limit"], "Profile exceeds the regtest mock clock")
+        report["clock"] = clock
         for peer in nodes:
             peer.setmocktime(report["clock"])
 
 
-def child(nodes, report, miner, *, aux=False, fee=0, signed=None):
+def child(nodes, report, miner, *, aux=False, fee=0, signed=None, clock_peer=None):
     scope = report["scope"]
-    advance_child_clock(nodes, report)
+    advance_child_clock(nodes if clock_peer is None else (*nodes, clock_peer), report)
     rpc = nodes[0]
     tips = synced(nodes, scope)
     job = rpc.getlip007job(scope, tips, int(aux), miner)
@@ -258,36 +289,33 @@ def child(nodes, report, miner, *, aux=False, fee=0, signed=None):
         tx = bytes.fromhex(signed)
         body = struct.pack("<II", 1, len(tx)) + tx
     assert_equal(job["body"], body.hex())
-    submit_job(nodes, scope, job)
+    submit_job(nodes, report, job)
     return job["height"]
 
 
-def submit_job(nodes, scope, job):
+def submit_job(nodes, report, job):
     """Mine the child and, for merged work, connect its actual Litecoin parent."""
+    scope, work = report["scope"], report["work"]
     rpc = nodes[0]
     header = bytes.fromhex(job["header"])
+    if "profile" in report:
+        assert_equal(HEADER.unpack(header)[7], report["clock"])
+    target = int.from_bytes(bytes.fromhex(job["target"]), "little")
+    solver = Path(work["solver"]) if "solver" in work else None
     aux = job["mode"] == 1
     if aux:
         parent = template_block(rpc, CScript(bytes.fromhex(job["commitment"])))
-        target = int.from_bytes(bytes.fromhex(job["target"]), "little")
-        proof = solve_aux(parent, min(target, uint256_from_compact(parent.nBits)))
-        parent.rehash()
-    elif job["algorithm"] == 2:
-        target = int.from_bytes(bytes.fromhex(job["target"]), "little")
-        for nonce in range(1000):
-            proof = nonce.to_bytes(8, "little")
-            header = header[:-8] + proof
-            if int.from_bytes(hash256(header), "little") <= target:
-                break
-        else:
-            raise AssertionError("Failed to solve SHA256d regtest work")
+        proof, tries = solve_parent(parent, target, work["max_tries"], solver=solver)
     else:
-        assert_equal(job["algorithm"], 1)
-        header = solve(header, 8, job["target"])
+        header, tries = solve_native(header, job["algorithm"], target, work["max_tries"], solver=solver)
         proof = header[-8:]
     result = rpc.submitlip007work(scope, job["jobid"], proof.hex())
     assert_equal(result["status"], "accepted")
     assert_equal(result["child"], hash256(b"LIP7/id" + header).hex())
+    totals = work.setdefault("auxpow" if aux else "native", dict(jobs=0, tries=0, peak=0))
+    totals["jobs"] += 1
+    totals["tries"] += tries
+    totals["peak"] = max(totals["peak"], tries)
     assert_equal(synced(nodes, scope), result["tips"])
     if aux:
         publish(nodes, parent)
@@ -563,7 +591,7 @@ def competing_histories(build, root, report):
     """Switch a funded journal between two valid, equal-work Litecoin forks."""
     data, mode, scope = root / "primary", report["mode"], report["scope"]
     args = [f"-lip007registration={scope['registration']}"]
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         owner = key(rpc)
         report["control"] = key(rpc)[1]
         deposit((rpc,), report, owner)
@@ -581,8 +609,9 @@ def competing_histories(build, root, report):
 
     # Keep the same registration and journal. Replace the decisive signal
     # with an abstention, then signal normally throughout the next period.
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args, abstain=True) as rpc:
+    with service_node(build, data, report, extra_args=args, abstain=True) as rpc:
         rpc.invalidateblock(split)
+        rpc.setmocktime(END_CLOCK)  # Rebuild at the original BIP9 voting times.
         assert_equal(rpc.getblockcount(), PERIOD + THRESHOLD - 2)
         advance(rpc, 2 * PERIOD - 1)
         status = rpc.getdeploymentinfo()["deployments"]["lip005"][mode]
@@ -610,7 +639,8 @@ def competing_histories(build, root, report):
         assert_equal(rpc.getlip007account(scope, funded["tips"], owner[1]), account)
         assert_equal(rpc.gettxout(report["deposit"], 0, False)["confirmations"], 24)
 
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
+        rpc.setmocktime(END_CLOCK)
         # MWEB still activates at 24,192 and needs a peg-in for its first HogEx.
         advance(rpc, ACTIVATION - 1)
         assert_equal(rpc.sendrawtransaction(pegin), report["mweb_pegin"])
@@ -626,7 +656,7 @@ def competing_histories(build, root, report):
         assert_equal(rpc.getblockheader(alternate)["chainwork"], rpc.getblockheader(original)["chainwork"])
         check_alternate(rpc)
 
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         check_alternate(rpc)
         rpc.reconsiderblock(split)
         # Do not rely on which equal-work tip the node saw first.
@@ -642,7 +672,7 @@ def competing_histories(build, root, report):
         assert_equal(child((rpc,), report, report["control"]), funded["heights"]["sidechain"] + 1)
         final = rpc.getlip007info(scope)
 
-    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), final)
         balances((rpc,), scope, owner[1], spendable=COIN)
         state = peg(rpc, scope)
@@ -658,7 +688,7 @@ def prune_delayed(build, root, report):
     scope = report["scope"]
     data = root / "primary"
     args = ["-prune=1", "-fastprune=1", f"-lip007registration={scope['registration']}"]
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         report["control"] = key(rpc)[1]
         owner = key(rpc)
         deposit((rpc,), report, owner)
@@ -670,8 +700,7 @@ def prune_delayed(build, root, report):
         balances((rpc,), scope, owner[1], spendable=COIN)
 
     # Restart first so the durable and target tips share the entire prefix.
-    clock = report.get("clock", END_CLOCK)
-    with node(build, data, clock=clock, extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), funded)
         old_floor = ACTIVATION + WINDOW
         last = rpc.pruneblockchain(rpc.getblockcount())
@@ -680,7 +709,7 @@ def prune_delayed(build, root, report):
         assert_raises_rpc_error(-1, "pruned", rpc.getblock, rpc.getblockhash(old_floor), 0)
         assert_equal(rpc.getblock(report["deciding"])["height"], report["activation"])
 
-    with node(build, data, clock=clock, extra_args=args) as rpc:
+    with service_node(build, data, report, extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), funded)
         rpc.invalidateblock(report["deciding"])
         assert_equal(rpc.getlip007info(scope)["state"], "proposed")
@@ -693,8 +722,9 @@ def prune_delayed(build, root, report):
     print("PASS", report["mode"], "pruned through", last, "restart and funded rollback", flush=True)
 
 
-def run(build, root, mode, delayed, *, competing=False, profile=None, pruned=False):
-    report = trial_report(mode, delayed or pruned, profile)
+def run(build, root, mode, delayed, *, competing=False, profile=None, pruned=False, max_tries=DEFAULT_TRIES, solver=None):
+    report = trial_report(mode, delayed or pruned, profile, max_tries=max_tries, solver=solver,
+                          children=3 if competing or pruned else 113)
     if pruned:
         report["pruned"] = True
     root.mkdir(mode=0o700, parents=True)
@@ -720,7 +750,7 @@ if __name__ == "__main__":
     parser.add_argument("--bindir", type=Path, required=True, help="Directory containing the private regtest binaries")
     parser.add_argument("--mode", choices=["bip9", "bip8"], required=True)
     parser.add_argument("--output", type=Path, required=True, help="Fresh directory for regtest data and result.json")
-    parser.add_argument("--profile", type=Path, help="Regtest profile used to build the rehearsal binary")
+    add_trial_options(parser)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--pruned", action="store_true", help="Delay lock-in, fund, prune and roll back")
     scenario.add_argument("--competing", action="store_true", help="Switch activation histories after a 1 LTC deposit")
@@ -729,4 +759,5 @@ if __name__ == "__main__":
     if options.output.exists():
         parser.error("--output must be a new directory")
     run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed,
-        competing=options.competing, pruned=options.pruned, profile=trial_profile(parser, options.profile))
+        competing=options.competing, pruned=options.pruned, max_tries=options.max_tries, solver=options.solver,
+        profile=trial_profile(parser, options.profile, options.profile_network))

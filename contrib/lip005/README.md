@@ -12,7 +12,23 @@ python3 contrib/lip005/pool.py pool-a.json inspect
 python3 contrib/lip005/pool.py pool-a.json template > job.json
 ```
 
-`init` creates a new file with the node's wire-order Litecoin genesis and an empty `registrations` object. It refuses to overwrite an existing file. `inspect` shows the saved policy, observed tips, selected operations and exact template request. An empty selection produces an ordinary template. The client advertises the `lip005` rule only when the next block enforces it.
+`init` creates a new file with the node's wire-order Litecoin genesis and an empty `registrations` object. It refuses to overwrite an existing file. `inspect` shows the saved policy, observed tips, selected operations and exact template request. By default the client requests an ordinary template before activation and advertises the `lip005` rule once the next block enforces it.
+
+## Opt in to LIP005 signaling
+
+To signal readiness on a private regtest deployment, add the top-level boolean `"signal": true` to the policy. Keep any existing `profile` pin and registration choices. A minimal regtest example follows.
+
+```json
+{
+  "networkgenesis": "f916c456fc51df627885d7d674ed02dc88a225adb3f02ad13eb4938ff3270853",
+  "registrations": {},
+  "signal": true
+}
+```
+
+The client queries `getdeploymentinfo` for the same Litecoin parent as `getlip005info`. When BIP9 or BIP8 reports `status_next` of `started` or `locked_in`, the request adds `lip005` to `rules` and `inspect` shows the bit number in `signal`. At the first signaling boundary, Core still reports the current status as `defined` and omits the bit. The client reads it from `vbavailable["!lip005"]` on a template for that parent. No peg instructions are sent before enforcement.
+
+Keep the top three version bits at `001` and the indicated bit set when assembling signaling work. The client checks the template's advertised bit and version. `check` also verifies the assembled header. Once `nextactive` is true, normal registration, voting and payout choices apply regardless of `signal`. Remove `signal` or set it to `false` to turn off voluntary signaling. Refresh work after changing the policy. This setting leaves disabled deployments unchanged.
 
 ## Preview a candidate LIP007 profile
 

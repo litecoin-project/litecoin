@@ -24,14 +24,23 @@ RULES = "52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97"
 HEADER = struct.Struct("<HB32sI32sI32sQ32s32s32sqQ")
 
 
-def solve(header, size, target):
+def work_hash(header, algorithm):
+    if algorithm == 1:
+        return hashlib.scrypt(header, salt=header, n=1024, r=1, p=1, dklen=32)
+    if algorithm == 2:
+        return hash256(header)
+    raise ValueError("Unknown LIP007 work algorithm")
+
+
+def solve(header, size, target, *, algorithm=1, max_tries=1000):
     """Mine a native header (8-byte nonce) or Litecoin parent (4-byte nonce)."""
-    for nonce in range(1000):
-        candidate = header[:-size] + nonce.to_bytes(size, "little")
-        work = hashlib.scrypt(candidate, salt=candidate, n=1024, r=1, p=1, dklen=32)
-        if int.from_bytes(work, "little") <= int.from_bytes(bytes.fromhex(target), "little"):
+    limit = int.from_bytes(bytes.fromhex(target), "little")
+    prefix = header[:-size]
+    for nonce in range(max_tries):
+        candidate = prefix + nonce.to_bytes(size, "little")
+        if int.from_bytes(work_hash(candidate, algorithm), "little") <= limit:
             return candidate
-    raise AssertionError("Failed to solve regtest work")
+    raise AssertionError(f"Failed to solve regtest work after {max_tries} attempts")
 
 
 def check_job(job, mode, height, owner, litecoin_height):
@@ -310,6 +319,11 @@ def aux_proof(node, job, *, payout=None, miner_outputs=None):
 def solve_aux(block, target):
     """Solve a parent variant and reconstruct its exact stripped coinbase proof."""
     parent = solve(CBlockHeader.serialize(block), 4, target.to_bytes(32, "little").hex())
+    return assemble_aux_proof(block, parent)
+
+
+def assemble_aux_proof(block, parent):
+    """Attach a solved header to the original parent and construct the coinbase branch."""
     block.nNonce = int.from_bytes(parent[-4:], "little")
     assert_equal(CBlockHeader.serialize(block), parent)
     stripped = block.vtx[0].serialize_without_witness()

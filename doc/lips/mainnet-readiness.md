@@ -64,9 +64,35 @@ python3 -B contrib/lip007_peers.py --mode bip8 --profile "$lab/bip8.json" \
   --bindir "$lab/bip8/src" --output "$lab/alternating"
 ```
 
-Use the exact file that generated each patch. Check the manifest, rules, genesis and registration script in `result.json` against the offline preview. The [pool client](../../contrib/lip005/README.md#use-a-candidate-with-a-local-node) takes the same JSON file. A policy pins the profile digest and network. A profile file cannot enable a deployment.
+Use the exact file that generated each patch. Check the manifest, rules, genesis and registration script in `result.json` against the offline preview. The [pool client](../../contrib/lip005/README.md#use-a-candidate-with-a-local-node) takes the same regtest JSON file. A policy pins the profile digest and network. A profile file cannot enable a deployment.
 
-The lifecycle runner supports either native algorithm. With AuxPoW disabled both fee recipients mine natively. The alternating peer workload requires Scrypt and AuxPoW. Both runners also accept the frozen fixture by omitting `--profile` at build and run time. For these bounded mock-clock runs use a genesis time before 1,700,120,000, spacing of at most 60 seconds and an initial target at least `2^250 - 1`. These are test harness limits. The 1,000-attempt solver can still fail by chance. Retest the alternate pairing of schedules and algorithms, the delayed vote and competing funded branches using fresh output directories.
+The lifecycle runner supports either native algorithm. With AuxPoW disabled both fee recipients mine natively. The alternating peer workload requires Scrypt and AuxPoW. Omit `--profile` at build and run time to use the frozen fixture. Retest the alternate pairing of schedules and algorithms, the delayed vote and competing funded branches using fresh output directories.
+
+### Rehearse a production-format candidate
+
+Use a fresh private build for each candidate. This synthetic Scrypt example starts after the original BIP9 test window, spaces children ten minutes apart and expects about 600 attempts per native job. It uses the same `lab` and `limit` variables as above.
+
+```sh
+python3 -B contrib/lip007_candidate.py --native-hps 1 --spacing 600 --epoch 60 \
+  --algorithm 1 --aux --genesis-time 1900000000 --limit "$limit" > "$lab/trial.json"
+python3 -B contrib/lip005_rehearsal.py --mode bip9 --print-patch \
+  --profile "$lab/trial.json" > "$lab/trial.patch"
+```
+
+Apply the patch and rebuild in a fresh `$lab/trial` copy as above. Run the following command from the unpatched tree.
+
+```sh
+python3 -B contrib/lip007_peers.py --mode bip9 --profile "$lab/trial.json" \
+  --max-tries 20000 --bindir "$lab/trial/src" --output "$lab/trial-peers"
+```
+
+Both runners validate the file's network against regtest by default. For a synthetic candidate bound to another network, pass `--profile-network main` or `--profile-network test` to **both** the patch generator and the runner. This only selects the source file's expected Litecoin genesis. The disposable node still accepts regtest only. All seven work and timing fields stay unchanged. The regtest network binding determines the manifest, rules digest, sidechain genesis and registration. Compare `source_profile` and `profile` in `result.json` separately. Use the regtest binding and digest for any local pool policy. A successful run gives no approval to public parameters.
+
+The private deployment retains its original voting clock. The first candidate child uses the later of 1,700,120,000 and the candidate genesis time plus one second. Each additional child advances both connected peers by the configured spacing. Litecoin transaction relay can add five-second steps. Restarts use the current simulated time. The runner checks that the planned workload fits a 32-bit mock clock, including up to 1,600 seconds for four peer relays. Private nodes allow the resulting tip age and peer time jumps. The `clock_limit` field records the latest planned time.
+
+Both runners accept `--max-tries` from 1 to 4,294,967,296 per job, defaulting to 1,000. The built-in solver counts from nonce zero. Exhaustion stops the trial with the original target intact. The `work` record reports the budget, accepted jobs, total attempts and peak attempts per job for each mode. Use measured hardware rates separately when evaluating production settings.
+
+For harder jobs, `--solver /path/to/executable` starts a local program once per proof with a 300-second timeout. It reads one JSON object on standard input with `mode` (`native` or `auxpow`), `algorithm` (1 for Scrypt, 2 for SHA256d), `header` (wire hex), `target` (32-byte little-endian hex) and `max_tries`. Auxiliary work uses an 80-byte Litecoin header and the stricter of both targets. Return only `{"nonce": 42, "tries": 43}` with the actual unsigned nonce and attempt count. The runner replaces the final eight native or four parent bytes in little-endian order, checks the bounds and recomputes the proof before submission. Attempt counts from external programs are self-reported.
 
 ### Snapshot and replay benchmarks
 
@@ -105,6 +131,7 @@ src/test/test_litecoin --run_test='mweb_admission_tests,rpc_tests,scriptpubkeyma
 python3 -B contrib/lip005/test_pool.py
 python3 -B contrib/test_lip007_compare.py
 python3 -B contrib/test_lip007_qualification.py
+python3 -B contrib/test_lip007_work.py
 python3 -B doc/lips/check_vectors.py
 python3 -B -m unittest discover -s doc/lips -p 'test_*.py'
 python3 -B test/functional/feature_lip005_deployment.py --descriptors
@@ -152,6 +179,8 @@ done
 All three patched daemons must reject `-lip005height=1` at startup with the rehearsal-specific error. The script checks this before starting each daemon without the override. The disabled control must omit LIP005 from deployment and template signaling and leave all 256 slots empty after mining a proposal at height 1. To repeat a run with an already patched build, use a new `--output` directory. Each successful run writes `result.json` there.
 
 The two trial schedules start at block 8,064 under the test clock. They signal for exactly 6,048 blocks and abstain for the remainder of the period. Lock-in begins at 16,128. The template at tip 24,191 must require `lip005` for the next block. A proposal at 24,191 has no effect. The same proposal at 24,192 must appear in slot 7 alongside the first MWEB block, its peg-in and HogEx. The script disconnects and restores this block, restarts and verifies the full history. These heights and the placeholder proposal belong only to the test.
+
+The private BIP8 and BIP9 runs also compare the default and [opted-in pool policies](../../contrib/lip005/README.md#opt-in-to-lip005-signaling) against the same parent. They assemble the first opted-in template, check the final block through proposal mode, mine it and require a count of one. This block contributes to the 6,048 signals. Check `first_pool_signal` and each step's `pool_signal_bit` in the report. Neither policy sends early peg instructions.
 
 ### LIP007 end-to-end rehearsals
 
@@ -231,7 +260,7 @@ done
 
 Each run follows the same registration schedule as the end-to-end rehearsal and checks the following steps.
 
-1. Alternate native PoW and AuxPoW with two transfers per fee-paying block for 120 blocks. Compare both job targets at every height, including retargets at 61, 121 and 181. Replaying selected blocks must leave balances unchanged. After maturity the native miner holds 600,000 litoshis and the AuxPoW miner holds 1,200,000.
+1. Alternate native PoW and AuxPoW with two transfers per fee-paying block for 120 blocks. Compare both job targets at every height, including retargets at 61, 121 and 181 for the frozen profile or at each configured epoch boundary for a candidate. Replaying selected blocks must leave balances unchanged. After maturity the native miner holds 600,000 litoshis and the AuxPoW miner holds 1,200,000.
 2. Download the Litecoin history and 223 LIP007 blocks over the two peer connections. Relay transactions in both directions. The observer adds 1 LTC to the existing 1 LTC vault. Stop the observer while the primary adds three Litecoin blocks and two sidechain blocks, then check that both tips converge.
 3. Alternate the node mining the bundle votes. At 52,600 approvals, compare the payout templates. Three wallets receive 599,000, 1,199,000 and 10,000,000 litoshis. The Litecoin miner receives 12,000 and the replacement vault retains 188,190,000.
 4. Disconnect and reconnect the payout. Each miner wallet then spends only its own output with a 2,000-litoshi fee. Verify the third output, the remaining accounts and the maturity of the fees earned during peer relay.
