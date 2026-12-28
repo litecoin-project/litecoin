@@ -7,12 +7,19 @@
 #include <consensus/lip005_state.h>
 #include <consensus/lip007.h>
 #include <consensus/lip007_profile.h>
+#include <serialize.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -100,6 +107,146 @@ struct Reward {
     CAmount amount{0};
 };
 
+/** Ordered pages for the three tables whose keys are never removed. Copies
+ * share the directory until a write, then detach only the pages they change.
+ * Page boundaries are local and never affect traversal or journal encoding.
+ * Writes invalidate iterators. Finish all edits through operator[] references
+ * before copying a snapshot. Insertion preserves these references, including
+ * when a transfer inserts its recipient into the sender's full page. */
+template <typename Table>
+class HistoryTable
+{
+    using Key = typename Table::key_type;
+    using Entry = typename Table::value_type;
+    static constexpr size_t PAGE_SIZE{64};
+
+    struct Directory {
+        std::vector<std::shared_ptr<Table>> pages;
+        size_t size{0};
+    };
+    std::shared_ptr<Directory> m_dir;
+
+    static const Key& KeyOf(const Entry& entry)
+    {
+        if constexpr (std::is_same_v<Key, Entry>) {
+            return entry; // set
+        } else {
+            return entry.first; // map
+        }
+    }
+
+    size_t Locate(const Key& key) const
+    {
+        const auto& pages = m_dir->pages;
+        const auto it = std::lower_bound(pages.begin(), pages.end(), key, [](const auto& page, const Key& k) {
+            return KeyOf(*page->rbegin()) < k;
+        });
+        return it == pages.end() ? pages.size() - 1 : it - pages.begin();
+    }
+
+    Table& Writable(const Key& key)
+    {
+        if (!m_dir) {
+            m_dir = std::make_shared<Directory>();
+            m_dir->pages.push_back(std::make_shared<Table>());
+        } else if (m_dir.use_count() != 1) {
+            m_dir = std::make_shared<Directory>(*m_dir);
+        }
+        auto& pages = m_dir->pages;
+        const size_t index = empty() ? 0 : Locate(key);
+        if (pages[index].use_count() != 1) pages[index] = std::make_shared<Table>(*pages[index]);
+        auto& page = *pages[index];
+        if (page.size() == PAGE_SIZE && !page.count(key)) {
+            const auto right = std::make_shared<Table>();
+            pages.insert(pages.begin() + index + 1, right);
+            auto it = std::next(page.begin(), PAGE_SIZE / 2);
+            while (it != page.end()) right->insert(right->end(), page.extract(it++));
+            if (KeyOf(*page.rbegin()) < key) return *right;
+        }
+        return page;
+    }
+
+public:
+    class const_iterator
+    {
+        friend class HistoryTable;
+        const Directory* m_dir{nullptr};
+        size_t m_page{0};
+        typename Table::const_iterator m_it;
+
+        const_iterator(const Directory* dir, size_t page, typename Table::const_iterator it)
+            : m_dir(dir), m_page(page), m_it(it) {}
+
+    public:
+        using value_type = Entry;
+        using difference_type = std::ptrdiff_t;
+        using reference = const Entry&;
+        using pointer = const Entry*;
+        using iterator_category = std::forward_iterator_tag;
+
+        const_iterator() = default;
+        reference operator*() const { return *m_it; }
+        pointer operator->() const { return &*m_it; }
+        const_iterator& operator++()
+        {
+            if (++m_it == m_dir->pages[m_page]->end()) {
+                if (++m_page == m_dir->pages.size()) {
+                    m_dir = nullptr;
+                } else {
+                    m_it = m_dir->pages[m_page]->begin();
+                }
+            }
+            return *this;
+        }
+        const_iterator operator++(int) { auto prev = *this; ++*this; return prev; }
+        bool operator==(const const_iterator& other) const
+        {
+            return m_dir == other.m_dir && (!m_dir || (m_page == other.m_page && m_it == other.m_it));
+        }
+        bool operator!=(const const_iterator& other) const { return !(*this == other); }
+    };
+
+    size_t size() const { return m_dir ? m_dir->size : 0; }
+    bool empty() const { return size() == 0; }
+    const_iterator begin() const { return empty() ? end() : const_iterator{m_dir.get(), 0, m_dir->pages[0]->begin()}; }
+    const_iterator end() const { return {}; }
+    const_iterator find(const Key& key) const
+    {
+        if (empty()) return end();
+        const size_t index = Locate(key);
+        const Table& page = *m_dir->pages[index];
+        const auto it = page.find(key);
+        return it == page.end() ? end() : const_iterator{m_dir.get(), index, it};
+    }
+    size_t count(const Key& key) const { return find(key) != end(); }
+    const auto& at(const Key& key) const
+    {
+        if (empty()) throw std::out_of_range("empty LIP007 history");
+        return m_dir->pages[Locate(key)]->at(key);
+    }
+
+    auto& operator[](const Key& key)
+    {
+        const auto [it, inserted] = Writable(key).try_emplace(key);
+        m_dir->size += inserted;
+        return it->second;
+    }
+
+    bool Insert(Entry entry)
+    {
+        const bool inserted = Writable(KeyOf(entry)).insert(std::move(entry)).second;
+        m_dir->size += inserted;
+        return inserted;
+    }
+
+    template <typename Stream>
+    void Serialize(Stream& stream) const
+    {
+        WriteCompactSize(stream, size());
+        for (const auto& entry : *this) stream << entry;
+    }
+};
+
 /** A projection is a disposable balance view, never a sidechain parent. */
 struct Balances {
     uint256 registration;
@@ -107,12 +254,12 @@ struct Balances {
     uint256 reference;
     Phase phase{Phase::ACTIVE};
     CAmount escrow{0};
-    std::map<uint256, Account> accounts;
+    HistoryTable<std::map<uint256, Account>> accounts;
     std::map<uint256, Reservation> reservations;
-    std::map<uint256, ClosedRequest> closed; //!< Historical metadata, excluded from supply.
+    HistoryTable<std::map<uint256, ClosedRequest>> closed; //!< Historical metadata, excluded from supply.
     std::map<uint256, Reward> immature;
     std::map<uint64_t, std::vector<DepositCredit>> pending;
-    std::set<COutPoint> deposits;
+    HistoryTable<std::set<COutPoint>> deposits;
     std::map<uint64_t, std::set<uint256>> deadlines;
     LiveBundles live;
     std::optional<uint256> authorized;

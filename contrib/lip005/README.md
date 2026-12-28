@@ -1,6 +1,6 @@
-# LIP005 pool client for regtest
+# LIP005 pool client
 
-Use `pool.py` to prepare a Litecoin block template and check the finished block against your choices. Each pool owns one local JSON file per network. The client reads Core through `litecoin-cli -regtest` and the Python 3 standard library. It never signs, mines, submits a block or changes node settings.
+Use `pool.py` to prepare a Litecoin block template and check the finished block against your choices. Each pool owns a local JSON policy file. The client uses the Python 3 standard library and defaults to `litecoin-cli -regtest` with the frozen v3 profile. It never signs, mines, submits a block or changes node settings.
 
 ## Start with an ordinary template
 
@@ -13,6 +13,42 @@ python3 contrib/lip005/pool.py pool-a.json template > job.json
 ```
 
 `init` creates a new file with the node's wire-order Litecoin genesis and an empty `registrations` object. It refuses to overwrite an existing file. `inspect` shows the saved policy, observed tips, selected operations and exact template request. An empty selection produces an ordinary template. The client advertises the `lip005` rule only when the next block enforces it.
+
+## Preview a candidate LIP007 profile
+
+To reproduce the production manifest offline, save all eight fields below in `candidate.json`. This example uses synthetic regtest inputs for checking the encoding. Public activation remains disabled and no public parameters are selected.
+
+```json
+{
+  "networkgenesis": "f916c456fc51df627885d7d674ed02dc88a225adb3f02ad13eb4938ff3270853",
+  "algorithm": 1,
+  "aux": true,
+  "genesis_time": 0,
+  "initial_target": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "limit": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "spacing": 60,
+  "epoch": 60
+}
+```
+
+Use 64 lowercase hex characters in wire order for each 32-byte value. Reverse the bytes of Litecoin's displayed genesis hash. Targets are little-endian integers with `0 < initial_target <= limit`. Choose algorithm 1 for Scrypt or 2 for SHA256d. Only Scrypt permits `aux: true`. Use integers for `genesis_time` (0 through 2⁶⁴−2), `spacing` in seconds (1 through 2⁶⁴−1) and `epoch` in blocks (2 through 2³²−1). The product `(epoch - 1) * spacing` must be at least four seconds.
+
+```sh
+python3 contrib/lip005/profile_config.py candidate.json --chain regtest --slot 7 --name Trial
+```
+
+This prints the manifest, rules digest, sidechain genesis and complete registration script without contacting a node. Compare them against the reviewed candidate before using a pool policy. The production manifest binds the Litecoin network, so even matching the v3 work parameters gives a different sidechain genesis. Running this tool does not install the profile in Core.
+
+## Use a candidate with a local node
+
+```sh
+python3 contrib/lip005/pool.py --chain regtest --profile candidate.json trial.json init
+python3 contrib/lip005/pool.py --chain regtest --profile candidate.json trial.json inspect
+```
+
+Use the same options for `template`, `check` and `watch`. The chain choices are `regtest`, `test` and `main`. Outside regtest, `--profile` is required. The profile network must match the selected chain and the node's actual genesis. `init` pins the rules digest in the policy's `profile` field. Keep this field and `networkgenesis` unchanged. Use a separate policy for each candidate. A profile mismatch invalidates saved work and causes `watch` to emit a stop record.
+
+A profile-bound policy checks the genesis, rules digest, algorithm and AuxPoW flag of every selected live registration, including explicit sidechain pins. Unrelated registrations can coexist. The client still waits for Core's `nextactive` flag before including any LIP005 instructions. Request selection additionally requires an eligible LIP007 instance with the matching compiled profile. The stock regtest node uses the frozen v3 profile.
 
 ## Save choices
 
@@ -41,7 +77,7 @@ Every choice is optional. Remove a field to stop requesting that operation. IDs 
 | `ack` | Acknowledge only the open lifecycle vote with this ID. Copy the final 64 characters of `getlip005registration.vote.ackscript`. A later retirement attempt has a different ID. |
 | `retire` | Open retirement on this specific Litecoin parent hash while the registration is active with no lifecycle vote. |
 
-To propose a new v3 registration, add a top-level `"register": {"slot": 7, "name": "Regtest", "tip": "PARENT_HASH"}` with the actual parent. The client uses the fixed v3 genesis, rules digest, Scrypt and AuxPoW flag. It skips registration if the slot is occupied or any proposed, active or retiring registration already uses that genesis. Other eligible choices still apply.
+To propose a new registration, add a top-level `"register": {"slot": 7, "name": "Regtest", "tip": "PARENT_HASH"}` with the actual parent. The client uses the selected candidate's commitment or, by default, the fixed v3 genesis, rules digest, Scrypt and AuxPoW flag. It skips registration if the slot is occupied or any proposed, active or retiring registration already uses that genesis. Other eligible choices still apply.
 
 After mining, read the new registration ID and its acknowledgment from Core. Similarly, after proposing a bundle, obtain its actual ID from `getlip005registration.pending` and verify its contents with `getlip005bundle` before adding a vote or payout. Both IDs depend on the mined block and actual coinbase output index.
 

@@ -129,6 +129,10 @@ bool AbortNode(BlockValidationState& state, const std::string& strMessage, const
 /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip). */
 double GuessVerificationProgress(const ChainTxData& data, const CBlockIndex* pindex);
 
+/** Inclusive pruning limit for tracked peg state and optional LIP007 journal recovery. */
+[[nodiscard]] int LIP005PruneLimit(const CBlockIndex* durable, const CBlockIndex* target,
+                                   const Consensus::Params& params, VersionBitsCache& cache, bool keep_journal);
+
 /** Prune block files up to a given height */
 void PruneBlockFilesManual(Chainstate& active_chainstate, int nManualPruneHeight);
 

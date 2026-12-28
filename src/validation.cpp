@@ -2923,6 +2923,25 @@ CoinsCacheSizeState Chainstate::GetCoinsCacheSizeState(
     return CoinsCacheSizeState::OK;
 }
 
+int LIP005PruneLimit(const CBlockIndex* durable, const CBlockIndex* target,
+                     const Consensus::Params& params, VersionBitsCache& cache, bool keep_journal)
+{
+    // Recovery across an interrupted flush needs both sides of a reorg.
+    const auto* common = durable && target ? LastCommonAncestor(durable, target) : nullptr;
+    if (!common) return 0;
+
+    // DisconnectTip may flush before m_chain moves to the shorter target.
+    const int limit = std::min(common->nHeight, target->nHeight - static_cast<int>(MIN_BLOCKS_TO_KEEP));
+    if (!keep_journal || !LIP005ActiveAfter(common->pprev, params, cache)) return limit;
+
+    // Only enforcement in the shared prefix can place a deciding block at
+    // or below the limit. Keep the earliest possible one even if a closed
+    // registration is no longer visible in the current peg state.
+    const int deployment = params.lip005_height ? *params.lip005_height :
+        cache.StateSinceHeight(common->pprev, params, Consensus::DEPLOYMENT_LIP005);
+    return std::min<int64_t>(limit, int64_t{deployment} + int64_t{lip005::LIFECYCLE_WINDOW} - 1);
+}
+
 bool Chainstate::FlushStateToDisk(
     BlockValidationState &state,
     FlushStateMode mode,
@@ -2965,22 +2984,16 @@ bool Chainstate::FlushStateToDisk(
                 LogPrint(BCLog::PRUNE, "%s limited pruning to height %d\n", limiting_lock.value(), last_prune);
             }
 
-            // A crash during the next coins flush must be replayable from
-            // the prior durable tip, including across a deep reorganization.
-            if (const auto activation = m_params.GetConsensus().LIP005TrackingHeight()) {
+            const auto& consensus = m_params.GetConsensus();
+            if (consensus.LIP005TrackingHeight()) {
                 const auto* durable = m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock());
                 const auto* target = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
-                int peg_limit = durable && target ? LastCommonAncestor(durable, target)->nHeight : 0;
-                // DisconnectTip may flush before m_chain moves to the shorter target.
-                if (target) peg_limit = std::min(peg_limit, target->nHeight - static_cast<int>(MIN_BLOCKS_TO_KEEP));
-                if (gArgs.IsArgSet("-lip007registration")) {
-                    // This instance replays its journal from the deciding block.
-                    peg_limit = std::min<int64_t>(peg_limit, int64_t{*activation} + int64_t{lip005::LIFECYCLE_WINDOW} - 1);
-                }
+                const int peg_limit = LIP005PruneLimit(durable, target, consensus, m_chainman.m_versionbitscache,
+                                                      gArgs.IsArgSet("-lip007registration"));
                 last_prune = std::min(last_prune, peg_limit);
             }
 
-            if (m_params.GetConsensus().LIP005TrackingHeight() && last_prune <= 0) {
+            if (consensus.LIP005TrackingHeight() && last_prune <= 0) {
                 // Retry after a durable checkpoint.
                 m_blockman.m_check_for_pruning = true;
             } else if (nManualPruneHeight > 0) {

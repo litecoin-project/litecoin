@@ -9,10 +9,10 @@ import socket
 import struct
 import time
 
-from lip005_rehearsal import node, require
+from lip005_rehearsal import node, require, trial_profile
 from lip007_rehearsal import (
     END_CLOCK, SHARE, balances, child, deposit, key, mine, peg, publish, register,
-    save, submit_job, synced, template_block, vote,
+    save, submit_job, synced, template_block, trial_report, vote,
 )
 from test_framework.lip007 import HEADER, check_owned_payout
 from test_framework.messages import COIN, hash256
@@ -58,6 +58,11 @@ def check_body(job, payments):
     return total
 
 
+def next_target(target, limit, expected, elapsed):
+    scaled = max(expected, min(4 * elapsed, 16 * expected))
+    return min(limit, max(1, target * scaled // (4 * expected)))
+
+
 def alternating(build, root, report):
     """Build real sidechain history before the second node even exists."""
     scope = report["scope"]
@@ -69,12 +74,22 @@ def alternating(build, root, report):
         deposit((a,), report, keys["first"])
         # Deposit mined children 1 and 2. Split the credit at 3. Each block
         # from 4 through 123 includes two fees, followed by 100 maturity blocks.
-        target, epoch_start = LIMIT, END_CLOCK
+        epoch, spacing, target, limit = 60, 60, LIMIT, LIMIT
+        if "profile" in report:
+            profile = report["profile"]
+            epoch, spacing = profile["epoch"], profile["spacing"]
+            target = int.from_bytes(bytes.fromhex(profile["initial_target"]), "little")
+            limit = int.from_bytes(bytes.fromhex(profile["limit"]), "little")
+        expected = (epoch - 1) * spacing
+        epoch_start = END_CLOCK
+        # In a two-block epoch the deposit children are exactly one
+        # configured interval apart, so the first retarget is unchanged.
+        interval = spacing if "profile" in report else 30
         history = {name: [] for name in MINERS}
         amounts = {"first": COIN, "second": 0, "recipient": 0}
         report["targets"] = {}
         for height in range(3, 224):
-            now = END_CLOCK + 30 * (height - 1)
+            now = END_CLOCK + interval * (height - 1)
             a.setmocktime(now)
             mode = int(height % 2 == 0)
             tips = synced((a,), scope)
@@ -113,15 +128,12 @@ def alternating(build, root, report):
                 assert_equal(a.submitlip007block(scope, raw.hex())["status"], "duplicate")
             if total:
                 history[miner].append((height, total))
-            # Epoch length 60 gives 59 intervals. Compare the next jobs
-            # against the independently calculated v3 target in both modes.
-            if height % 60 == 1:
+            # Each epoch contains one fewer interval than blocks.
+            if height % epoch == 1:
                 epoch_start = now
                 report["targets"][str(height)] = job["target"]
-            if height % 60 == 0:
-                expected = 59 * 60
-                scaled = max(expected, min(4 * (now - epoch_start), 16 * expected))
-                target = min(LIMIT, max(1, target * scaled // (4 * expected)))
+            if height % epoch == 0:
+                target = next_target(target, limit, expected, now - epoch_start)
 
             for name, value in amounts.items():
                 balances((a,), scope, keys[name][1], spendable=value)
@@ -133,12 +145,15 @@ def alternating(build, root, report):
             assert_equal(peg(a, scope)["vaultbalance"], COIN)
         for name, rows in history.items():
             assert_equal((len(rows), sum(f for _, f in rows)), (60, REWARDS[name]))
-        assert_equal(set(report["targets"]), {"61", "121", "181"})
+        assert_equal(set(report["targets"]), {str(h) for h in range(epoch + 1, 224, epoch)})
+        if "profile" in report:
+            report["clock"] = now
         report.update(alternating=a.getlip007info(scope), amounts={**amounts, **REWARDS})
         assert_equal(report["alternating"]["heights"]["sidechain"], 223)
         assert_equal(report["alternating"]["litecoinlag"], 0)
     save(root, report)
-    print("PASS", report["mode"], "120 fee blocks, 240 transfers, three retargets and both mature balances", flush=True)
+    print("PASS", report["mode"], "120 fee blocks, 240 transfers and both mature balances,",
+          len(report["targets"]), "retargets", flush=True)
 
 
 @contextmanager
@@ -303,7 +318,7 @@ def top_up(a, b, report):
         if depth == 24:
             mine((b,))
             catch_up(b, a, scope)
-        child((miner,), scope, report["control"])
+        child((miner,), report, report["control"])
         catch_up(miner, other, scope)
         assert_equal(other.gettxout(txid, 0)["confirmations"], depth)
         balances((a, b), scope, receiver[1], pending=COIN if depth == 23 else 0,
@@ -325,7 +340,7 @@ def relay_transfer(sender, receiver, report, source, destination, amount, *, aux
     queued = {"txid": tx["txid"], "sequence": tx["sequence"]}
     wait_until_helper(lambda: receiver.getlip007account(scope, tips, keys[source][1])["queued"] == queued, timeout=60)
     miner = "bonus_" + MINERS[int(aux)] if fee else "control"
-    height = child((receiver,), scope, keys[miner][1], aux=aux, fee=fee, signed=tx["hex"])
+    height = child((receiver,), report, keys[miner][1], aux=aux, fee=fee, signed=tx["hex"])
     catch_up(receiver, sender, scope)
     amounts = report["amounts"]
     amounts[source] -= amount + fee
@@ -367,7 +382,7 @@ def exercise_peers(build, root, report):
         for _ in range(3):
             mine((a,))
         for _ in range(2):
-            child((a,), scope, report["control"])
+            child((a,), report, report["control"])
         with peer(build, root, report, False, ports) as b:
             assert_equal(b.getbestblockhash(), before["tips"]["litecoin"])
             connect(a, b, report, ports)
@@ -406,7 +421,7 @@ def propose(a, b, report):
         action = {"type": "request", "destination": dest.hex(), "net": net, "share": share}
         tx = enqueue(rpc / ("wallet/" + wallet), scope, tips, keys[name], seq, 0, action)
         assert_equal(tx["request"], request)
-        child((rpc,), scope, report["control"], signed=tx["hex"])
+        child((rpc,), report, report["control"], signed=tx["hex"])
         catch_up(rpc, other, scope)
         balances((a, b), scope, owner, reserved=net + share, spendable=report["amounts"][name] - net - share)
         exits.append(dict(name=name, request=request, terms=terms.hex(), net=net, share=share,
@@ -493,7 +508,7 @@ def settle(a, b, report):
     scope, bid = report["scope"], report["bundle"]
     reg = scope["registration"]
     assert_equal(a.getbestblockhash(), report["approved"])
-    child((b,), scope, report["control"])
+    child((b,), report, report["control"])
     tips = catch_up(b, a, scope)
     check_accounts((a, b), report, paid=False)
     payout = a.createlip005payout(reg, bid, tips["litecoin"])
@@ -508,7 +523,7 @@ def settle(a, b, report):
     block.solve()
     publish((a,), block)
     catch_up(a, b, scope)
-    child((a,), scope, report["control"])
+    child((a,), report, report["control"])
     catch_up(a, b, scope)
 
     before = dict(report)
@@ -566,10 +581,11 @@ def mature(a, b, report):
     for i, goal in enumerate(boundaries):
         producer, other = (a, b) if i % 2 == 0 else (b, a)
         for _ in range(goal - current):
-            report["clock"] = report.get("clock", PEER_CLOCK) + 60
-            for rpc in (a, b):
-                rpc.setmocktime(report["clock"])
-            child((producer,), scope, report["control"])
+            if "profile" not in report:
+                report["clock"] = report.get("clock", PEER_CLOCK) + 60
+                producer.setmocktime(report["clock"])
+            child((producer,), report, report["control"])
+            other.setmocktime(report["clock"])
         catch_up(producer, other, scope)
         assert_equal(check_paid(a, b, report)["heights"]["sidechain"], goal)
         current = goal
@@ -604,9 +620,10 @@ def offline_verify(build, root, report):
     print("PASS", report["mode"], "offline restart, histories and UTXO digests", first["height"], flush=True)
 
 
-def run(build, root, mode, delayed):
+def run(build, root, mode, delayed, profile=None):
+    require(profile is None or profile.aux, "Alternating peer test requires AuxPoW")
+    report = trial_report(mode, delayed, profile)
     root.mkdir(mode=0o700, parents=True)
-    report = dict(mode=mode, network="regtest", steps=[], delayed=delayed)
     for stage in (register, alternating, bootstrap, exercise_peers, approvals, payments, offline_verify):
         stage(build, root, report)
 
@@ -617,7 +634,9 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["bip9", "bip8"], required=True)
     parser.add_argument("--output", type=Path, required=True, help="Fresh directory for both nodes and result.json")
     parser.add_argument("--delayed", action="store_true", help="Miss the first threshold by one signal")
+    parser.add_argument("--profile", type=Path, help="Regtest profile with AuxPoW enabled")
     options = parser.parse_args()
     if options.output.exists():
         parser.error("--output must be a new directory")
-    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed)
+    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed,
+        trial_profile(parser, options.profile))

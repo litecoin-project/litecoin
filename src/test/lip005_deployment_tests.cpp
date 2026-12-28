@@ -264,6 +264,45 @@ BOOST_FIXTURE_TEST_CASE(mainnet_sized_threshold_and_competing_branches, BasicTes
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(lip007_prune_limit_tracks_activation_history, BasicTestingSetup)
+{
+    History chain;
+    auto* first = chain.Period(nullptr, START - PERIOD, 0);
+    auto* fork = chain.Period(first, START, 0);
+    auto* early = chain.Period(fork, START + PERIOD, SIGNALS);
+    auto* late = chain.Period(fork, START + PERIOD, SIGNALS - 1);
+    for (int n = 2; n <= 5; ++n) {
+        early = chain.Period(early, START + n * PERIOD, 0);
+        late = chain.Period(late, START + n * PERIOD, n == 2 ? SIGNALS : 0);
+    }
+    const auto* before_late = late->GetAncestor(5 * PERIOD - 1);
+    const int reserve = static_cast<int>(MIN_BLOCKS_TO_KEEP);
+    for (const bool by_height : {false, true}) {
+        BOOST_TEST_CONTEXT("height based = " << by_height) {
+            auto params = TestSchedule(by_height);
+            VersionBitsCache cache;
+            // Both histories have passed the static database tracking bound.
+            // Preserve the first possible decision on each, including after restart.
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(early, early, params, cache, true), 5 * PERIOD - 1);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, late, params, cache, true), 6 * PERIOD - 1);
+            cache.Clear();
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, late, params, cache, true), 6 * PERIOD - 1);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, late, params, cache, false), late->nHeight - reserve);
+
+            // A flush during a fork switch must retain both divergent suffixes.
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(early, late, params, cache, true), fork->nHeight);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, early, params, cache, true), fork->nHeight);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(before_late, late, params, cache, true), before_late->nHeight);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, before_late, params, cache, true), before_late->nHeight - reserve);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(nullptr, late, params, cache, true), 0);
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(late, nullptr, params, cache, true), 0);
+
+            params.lip005_height = 1;
+            BOOST_CHECK_EQUAL(LIP005PruneLimit(early, early, params, cache, true), lip005::LIFECYCLE_WINDOW);
+        }
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(lip007_journal_isolates_private_schedules, BasicTestingSetup)
 {
     const fs::path base{"base"};

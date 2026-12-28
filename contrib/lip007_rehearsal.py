@@ -13,7 +13,7 @@ import subprocess
 
 from lip005_rehearsal import (
     ACTIVATION, CLOCK, PERIOD, RULES, THRESHOLD, advance, check_height_override,
-    mine_proposal, node, node_commands, require, run_schedule,
+    mine_proposal, node, node_commands, require, run_schedule, trial_profile,
 )
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.lip007 import GENESIS, HEADER, RULES as PROFILE_RULES, solve, solve_aux
@@ -28,8 +28,23 @@ SCORE = 52600
 # Only the canonical script is static. Every run derives its own IDs from mined blocks.
 VECTORS = Path(__file__).resolve().parents[1] / "doc/lips/vectors.json"
 PROFILE = json.loads(VECTORS.read_text(encoding="utf-8"))["lifecycle"]
-PROPOSAL = CScript(bytes.fromhex(PROFILE["registration_script"]))
 assert_equal((PROFILE["genesis"], PROFILE["rules"]), (GENESIS, PROFILE_RULES))
+
+
+def trial_report(mode, delayed, profile):
+    report = dict(mode=mode, network="regtest", steps=[], delayed=delayed)
+    if profile is not None:
+        require(profile.genesis_time < END_CLOCK, "Profile genesis must precede the rehearsal clock")
+        require(profile.spacing <= 60, "Use synthetic spacing of at most 60 seconds for the regtest clock")
+        require(int.from_bytes(bytes.fromhex(profile.initial_target), "little") >= (1 << 250) - 1,
+                "Use an easy synthetic target for the bounded regtest solver")
+        report["profile"] = dict(profile._asdict(), manifest=profile.manifest, genesis=profile.genesis,
+                                 rules=profile.rules, registration_script=profile.registration_script(SLOT, "Trial"))
+    return report
+
+
+def proposal_script(report):
+    return CScript(bytes.fromhex(report.get("profile", PROFILE)["registration_script"]))
 
 
 def save(root, report):
@@ -51,13 +66,13 @@ def delayed_schedule(build, data, report):
         advance(rpc, ACTIVATION - 1)
         rpc.sendtoaddress(rpc.getnewaddress("", "mweb"), 1)
         assert_equal(rpc.getdeploymentinfo()["deployments"]["lip005"][mode]["status_next"], "locked_in")
-        # MWEB starts on schedule. LIP005 must ignore this same v3 proposal.
-        mine_proposal(rpc, PROPOSAL)
+        # MWEB starts on schedule. LIP005 must ignore this same proposal.
+        mine_proposal(rpc, proposal_script(report))
         info = rpc.getlip005info()
         assert_equal((info["activationheight"], info["slots"]), (None, [None] * 256))
         advance(rpc, ACTIVATION + PERIOD - 1)
         assert_equal(rpc.getlip005info()["activationheight"], ACTIVATION + PERIOD)
-        mine_proposal(rpc, PROPOSAL)
+        mine_proposal(rpc, proposal_script(report))
     report["missed_threshold"] = THRESHOLD - 1
 
 
@@ -68,7 +83,7 @@ def register(build, root, report):
     if report["delayed"]:
         delayed_schedule(build, data, report)
     else:
-        run_schedule(build, data, report, proposal=PROPOSAL)
+        run_schedule(build, data, report, proposal=proposal_script(report))
 
     with node(build, data) as rpc:
         info = rpc.getlip005info()
@@ -79,7 +94,7 @@ def register(build, root, report):
         origin = info["bestblock"]
         network = bytes.fromhex(rpc.getblockhash(0))[::-1]
         proposal = rpc.getlip005registration(reg, origin)
-        assert_equal((proposal["state"], proposal["proposal"]), ("proposed", PROPOSAL.hex()))
+        assert_equal((proposal["state"], proposal["proposal"]), ("proposed", proposal_script(report).hex()))
         expected = hash256(b"LIP5/reg" + network + bytes([SLOT]) + bytes.fromhex(origin)[::-1]
                            + struct.pack("<I", proposal["origin"]["vout"]))
         assert_equal(reg, expected.hex())
@@ -89,7 +104,10 @@ def register(build, root, report):
         assert_equal(last, height + WINDOW)
         ack = CScript(bytes.fromhex(proposal["vote"]["ackscript"]))
     scope = report["scope"]
-    with node(build, data, extra_args=[f"-lip007registration={reg}"]) as rpc:
+    args = [f"-lip007registration={reg}"]
+    if report.get("pruned"):
+        args.extend(["-prune=1", "-fastprune=1"])
+    with node(build, data, extra_args=args) as rpc:
         side = rpc.getlip007info(scope)
         assert_equal((side["state"], side["eligible"]), ("proposed", False))
         rpc.setmocktime(CLOCK + last)
@@ -110,7 +128,7 @@ def register(build, root, report):
         state = rpc.getlip005registration(reg, decided)
         assert_equal((state["state"], state["activation"], state["vaultbalance"]), ("active", decided, 0))
         info = rpc.getlip007info(scope)
-        assert_equal(info["tips"], {"litecoin": decided, "sidechain": GENESIS})
+        assert_equal(info["tips"], {"litecoin": decided, "sidechain": report.get("profile", PROFILE)["genesis"]})
         assert_equal(info["reference"], {"height": last, "hash": decided})
         assert_equal((info["state"], info["eligible"], info["syncing"]), ("active", True, False))
         rpc.invalidateblock(decided)
@@ -123,7 +141,7 @@ def register(build, root, report):
         print("PASS", report["mode"], "registration, activation and rollback at", last, flush=True)
 
 
-# Keep the same clock across imports, restarts and both sides of the link.
+# Start both sides of the link on the same clock. Candidate runs advance it per child.
 # Manual block times below cover even the delayed schedule's final payout.
 END_CLOCK = CLOCK + 110000
 
@@ -133,15 +151,15 @@ def rewind_deployment(build, root, report):
     scope = report["scope"]
     args = [f"-lip007registration={scope['registration']}"]
     data = root / "primary"
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         expected = rpc.getlip007info(scope)
-        assert_equal(expected["tips"], {"litecoin": report["deciding"], "sidechain": GENESIS})
+        assert_equal(expected["tips"], {"litecoin": report["deciding"], "sidechain": report.get("profile", PROFILE)["genesis"]})
         rpc.invalidateblock(report["origin"])
         assert_equal(rpc.getblockcount(), report["deployment"] - 1)
         assert_equal(rpc.getlip005info()["slots"][SLOT], None)
         before = rpc.getlip007info(scope)
         assert_equal((before["state"], before["eligible"], before["reference"]), (None, False, None))
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), before)
         rpc.reconsiderblock(report["origin"])
         assert_equal(rpc.getlip007info(scope), expected)
@@ -169,9 +187,9 @@ def pair(build, root, report):
         endpoint = f"127.0.0.1:{sock.getsockname()[1]}"
     scope = report["scope"]
     registration = f"-lip007registration={scope['registration']}"
-    with node(build, root / "primary", clock=END_CLOCK,
+    with node(build, root / "primary", clock=report.get("clock", END_CLOCK),
               extra_args=[registration, f"-lip007bind={endpoint}"]) as first, \
-         node(build, root / "observer", clock=END_CLOCK,
+         node(build, root / "observer", clock=report.get("clock", END_CLOCK),
               extra_args=[registration, "-disablewallet", f"-lip007connect={endpoint}"]) as second:
         assert_equal(first.getbestblockhash(), second.getbestblockhash())
         nodes = (first, second)
@@ -216,7 +234,19 @@ def mine(nodes, script=None, payout=None):
     return block.hash
 
 
-def child(nodes, scope, miner, *, aux=False, fee=0, signed=None):
+def advance_child_clock(nodes, report):
+    # Match the configured spacing even for two-block epochs. Mining a whole
+    # maturity window at one mock time would compound difficulty every epoch.
+    if "profile" in report:
+        spacing = report["profile"]["spacing"]
+        report["clock"] = report.get("clock", END_CLOCK - spacing) + spacing
+        for peer in nodes:
+            peer.setmocktime(report["clock"])
+
+
+def child(nodes, report, miner, *, aux=False, fee=0, signed=None):
+    scope = report["scope"]
+    advance_child_clock(nodes, report)
     rpc = nodes[0]
     tips = synced(nodes, scope)
     job = rpc.getlip007job(scope, tips, int(aux), miner)
@@ -242,7 +272,17 @@ def submit_job(nodes, scope, job):
         target = int.from_bytes(bytes.fromhex(job["target"]), "little")
         proof = solve_aux(parent, min(target, uint256_from_compact(parent.nBits)))
         parent.rehash()
+    elif job["algorithm"] == 2:
+        target = int.from_bytes(bytes.fromhex(job["target"]), "little")
+        for nonce in range(1000):
+            proof = nonce.to_bytes(8, "little")
+            header = header[:-8] + proof
+            if int.from_bytes(hash256(header), "little") <= target:
+                break
+        else:
+            raise AssertionError("Failed to solve SHA256d regtest work")
     else:
+        assert_equal(job["algorithm"], 1)
         header = solve(header, 8, job["target"])
         proof = header[-8:]
     result = rpc.submitlip007work(scope, job["jobid"], proof.hex())
@@ -276,7 +316,7 @@ def peg(rpc, scope):
 def deposit(nodes, report, owner):
     rpc = nodes[0]
     scope, control = report["scope"], report["control"]
-    assert_equal(synced(nodes, scope), {"litecoin": report["deciding"], "sidechain": GENESIS})
+    assert_equal(synced(nodes, scope), {"litecoin": report["deciding"], "sidechain": report.get("profile", PROFILE)["genesis"]})
     tip = rpc.getbestblockhash()
     tx = rpc.walletcreatefundedlip005psbt(scope, tip, *owner, COIN, 10000)
     signed = rpc.walletprocesspsbt(tx["psbt"], True, "ALL")
@@ -289,11 +329,15 @@ def deposit(nodes, report, owner):
         assert_equal(state["outpoint"], {"txid": txid, "vout": 0})
     for _ in range(22):
         mine(nodes)
-    child(nodes, scope, control)
+    if "profile" in report:
+        job = rpc.getlip007job(scope, synced(nodes, scope), 0, control)
+        profile = report["profile"]
+        assert_equal((job["algorithm"], job["target"]), (profile["algorithm"], profile["initial_target"]))
+    child(nodes, report, control)
     assert_equal(rpc.gettxout(txid, 0)["confirmations"], 23)
     balances(nodes, scope, owner[1], pending=COIN)
     mine(nodes)
-    child(nodes, scope, control)
+    child(nodes, report, control)
     assert_equal(rpc.gettxout(txid, 0)["confirmations"], 24)
     balances(nodes, scope, owner[1], spendable=COIN)
     report["deposit"] = txid
@@ -305,35 +349,37 @@ AUX = 30000
 SHARE = 1000
 
 
-def transact(nodes, scope, sender, sequence, action, miner, *, aux=False, fee=0):
+def transact(nodes, report, sender, sequence, action, miner, *, aux=False, fee=0):
+    scope = report["scope"]
     rpc = nodes[0]
     tips = synced(nodes, scope)
     signed = rpc.signlip007transaction(scope, tips, *sender, sequence, fee, action)
     assert_equal((signed["owner"], signed["sequence"], signed["fee"]), (sender[1], sequence, fee))
     queued = rpc.submitlip007transaction(scope, tips, signed["hex"])
     assert_equal((queued["status"], queued["txid"]), ("queued", signed["txid"]))
-    height = child(nodes, scope, miner, aux=aux, fee=fee, signed=signed["hex"])
+    height = child(nodes, report, miner, aux=aux, fee=fee, signed=signed["hex"])
     return height, signed
 
 
-def transfer(nodes, scope, sender, recipient, amount, miner, *, aux=False, fee=0):
+def transfer(nodes, report, sender, recipient, amount, miner, *, aux=False, fee=0):
     action = {"type": "transfer", "witnessscript": recipient[0], "program": recipient[1], "amount": amount}
-    height, _ = transact(nodes, scope, sender, 0, action, miner, aux=aux, fee=fee)
+    height, _ = transact(nodes, report, sender, 0, action, miner, aux=aux, fee=fee)
     return height
 
 
 def rewards(nodes, report, owner, native, merged):
     scope, control = report["scope"], report["control"]
     peer = key(nodes[0])
-    first = transfer(nodes, scope, owner, peer, 1000000, native[1], fee=NATIVE)
+    first = transfer(nodes, report, owner, peer, 1000000, native[1], fee=NATIVE)
     balances(nodes, scope, native[1], immature=NATIVE)
-    second = transfer(nodes, scope, peer, owner, 1000000 - AUX, merged[1], aux=True, fee=AUX)
+    use_aux = report.get("profile", {}).get("aux", True)
+    second = transfer(nodes, report, peer, owner, 1000000 - AUX, merged[1], aux=use_aux, fee=AUX)
     assert_equal(second, first + 1)
     balances(nodes, scope, merged[1], immature=AUX)
     balances(nodes, scope, peer[1])
     balances(nodes, scope, owner[1], spendable=COIN - NATIVE - AUX)
     for offset in range(1, 101):
-        height = child(nodes, scope, control)
+        height = child(nodes, report, control)
         assert_equal(height, second + offset)
         for start, program, amount in ((first, native[1], NATIVE), (second, merged[1], AUX)):
             if height == start + 99:
@@ -342,15 +388,15 @@ def rewards(nodes, report, owner, native, merged):
                 balances(nodes, scope, program, spendable=amount)
     balances(nodes, scope, control)
     # Spend each entire reward, then send it back for the miner's exit.
-    for account, amount, aux in ((native, NATIVE, False), (merged, AUX, True)):
+    for account, amount, aux in ((native, NATIVE, False), (merged, AUX, use_aux)):
         recipient = key(nodes[0])
-        transfer(nodes, scope, account, recipient, amount, control, aux=aux)
+        transfer(nodes, report, account, recipient, amount, control, aux=aux)
         balances(nodes, scope, account[1])
         balances(nodes, scope, recipient[1], spendable=amount)
-        transfer(nodes, scope, recipient, account, amount, control, aux=aux)
+        transfer(nodes, report, recipient, account, amount, control, aux=aux)
         balances(nodes, scope, recipient[1])
         balances(nodes, scope, account[1], spendable=amount)
-    report["rewards"] = {"native": NATIVE, "auxpow": AUX, "maturity": 100}
+    report["rewards"] = {"native": NATIVE, ("auxpow" if use_aux else "native2"): AUX, "maturity": 100}
     print("PASS", report["mode"], "both rewards fully credited, matured and spent", flush=True)
 
 
@@ -364,8 +410,9 @@ def propose(nodes, report):
     rewards(nodes, report, owner, native, merged)
     reference = rpc.getblockcount()
     exits = []
+    second = "auxpow" if "auxpow" in report["rewards"] else "native2"
     for name, sender, amount in (("user", owner, COIN - NATIVE - AUX),
-                                 ("native", native, NATIVE), ("auxpow", merged, AUX)):
+                                 ("native", native, NATIVE), (second, merged, AUX)):
         destination = rpc.getaddressinfo(rpc.getnewaddress("", "bech32"))
         assert_equal(destination["ismine"], True)
         script = bytes.fromhex(destination["scriptPubKey"])
@@ -374,7 +421,7 @@ def propose(nodes, report):
         terms += script + struct.pack("<QQ", net, SHARE)
         request = hash256(b"LIP5/request" + reg + terms).hex()
         action = {"type": "request", "destination": script.hex(), "net": net, "share": SHARE}
-        _, signed = transact(nodes, scope, sender, 1, action, control)
+        _, signed = transact(nodes, report, sender, 1, action, control)
         assert_equal(signed["request"], request)
         balances(nodes, scope, sender[1], reserved=amount)
         exits.append(dict(name=name, owner=sender[1], request=request, terms=terms.hex(),
@@ -458,7 +505,7 @@ def settle(nodes, report):
     reg = scope["registration"]
     rpc = nodes[0]
     assert_equal(rpc.getbestblockhash(), report["approved"])
-    child(nodes, scope, report["control"])
+    child(nodes, report, report["control"])
     tips = synced(nodes, scope)
     for item in report["exits"]:
         assert_equal(rpc.getlip007request(scope, tips, item["request"])["phase"], "authorized")
@@ -480,7 +527,7 @@ def settle(nodes, report):
     for item in report["exits"]:
         view = rpc.getlip007request(scope, interim, item["request"])
         assert_equal((view["phase"], view["projected"]["phase"]), ("authorized", "paid"))
-    child(nodes, scope, report["control"])
+    child(nodes, report, report["control"])
     report["paid_tips"] = synced(nodes, scope)
     check_paid(nodes, report)
     print("PASS", report["mode"], "wallet payout", txid, "fee", fee, "vault empty", flush=True)
@@ -516,7 +563,7 @@ def competing_histories(build, root, report):
     """Switch a funded journal between two valid, equal-work Litecoin forks."""
     data, mode, scope = root / "primary", report["mode"], report["scope"]
     args = [f"-lip007registration={scope['registration']}"]
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         owner = key(rpc)
         report["control"] = key(rpc)[1]
         deposit((rpc,), report, owner)
@@ -534,7 +581,7 @@ def competing_histories(build, root, report):
 
     # Keep the same registration and journal. Replace the decisive signal
     # with an abstention, then signal normally throughout the next period.
-    with node(build, data, clock=END_CLOCK, extra_args=args, abstain=True) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args, abstain=True) as rpc:
         rpc.invalidateblock(split)
         assert_equal(rpc.getblockcount(), PERIOD + THRESHOLD - 2)
         advance(rpc, 2 * PERIOD - 1)
@@ -563,15 +610,15 @@ def competing_histories(build, root, report):
         assert_equal(rpc.getlip007account(scope, funded["tips"], owner[1]), account)
         assert_equal(rpc.gettxout(report["deposit"], 0, False)["confirmations"], 24)
 
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         # MWEB still activates at 24,192 and needs a peg-in for its first HogEx.
         advance(rpc, ACTIVATION - 1)
         assert_equal(rpc.sendrawtransaction(pegin), report["mweb_pegin"])
-        first = mine_proposal(rpc, PROPOSAL)
+        first = mine_proposal(rpc, proposal_script(report))
         require(report["mweb_pegin"] in rpc.getblock(first)["tx"], "Missing MWEB peg-in on competing branch")
         assert_equal(rpc.getlip005info()["slots"][SLOT], None)
         advance(rpc, ACTIVATION + PERIOD - 1)
-        mine_proposal(rpc, PROPOSAL)
+        mine_proposal(rpc, proposal_script(report))
         replacement = rpc.getlip005info()["slots"][SLOT]
         require(replacement and replacement != scope["registration"], "Expected a new registration in the same slot")
         advance(rpc, height)
@@ -579,7 +626,7 @@ def competing_histories(build, root, report):
         assert_equal(rpc.getblockheader(alternate)["chainwork"], rpc.getblockheader(original)["chainwork"])
         check_alternate(rpc)
 
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         check_alternate(rpc)
         rpc.reconsiderblock(split)
         # Do not rely on which equal-work tip the node saw first.
@@ -592,10 +639,10 @@ def competing_histories(build, root, report):
         # The preciousblock preference is transient. Break the tie before
         # restarting and confirm the restored journal can accept a new child.
         advance(rpc, height + 1)
-        assert_equal(child((rpc,), scope, report["control"]), funded["heights"]["sidechain"] + 1)
+        assert_equal(child((rpc,), report, report["control"]), funded["heights"]["sidechain"] + 1)
         final = rpc.getlip007info(scope)
 
-    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+    with node(build, data, clock=report.get("clock", END_CLOCK), extra_args=args) as rpc:
         assert_equal(rpc.getlip007info(scope), final)
         balances((rpc,), scope, owner[1], spendable=COIN)
         state = peg(rpc, scope)
@@ -606,10 +653,55 @@ def competing_histories(build, root, report):
     print("PASS", mode, "competing activations, funded journal recovery and restart", flush=True)
 
 
-def run(build, root, mode, delayed, *, competing=False):
+def prune_delayed(build, root, report):
+    """Reclaim files beyond the old static cap, preserving the funded journal."""
+    scope = report["scope"]
+    data = root / "primary"
+    args = ["-prune=1", "-fastprune=1", f"-lip007registration={scope['registration']}"]
+    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+        report["control"] = key(rpc)[1]
+        owner = key(rpc)
+        deposit((rpc,), report, owner)
+        advance(rpc, report["activation"] + 1024)
+        child((rpc,), report, report["control"])
+        funded = rpc.getlip007info(scope)
+        vault = peg(rpc, scope)
+        assert_equal(vault["vaultbalance"], COIN)
+        balances((rpc,), scope, owner[1], spendable=COIN)
+
+    # Restart first so the durable and target tips share the entire prefix.
+    clock = report.get("clock", END_CLOCK)
+    with node(build, data, clock=clock, extra_args=args) as rpc:
+        assert_equal(rpc.getlip007info(scope), funded)
+        old_floor = ACTIVATION + WINDOW
+        last = rpc.pruneblockchain(rpc.getblockcount())
+        require(old_floor <= last < report["activation"], f"Unexpected prune boundary {last}")
+        assert_equal(rpc.getblockchaininfo()["pruneheight"], last + 1)
+        assert_raises_rpc_error(-1, "pruned", rpc.getblock, rpc.getblockhash(old_floor), 0)
+        assert_equal(rpc.getblock(report["deciding"])["height"], report["activation"])
+
+    with node(build, data, clock=clock, extra_args=args) as rpc:
+        assert_equal(rpc.getlip007info(scope), funded)
+        rpc.invalidateblock(report["deciding"])
+        assert_equal(rpc.getlip007info(scope)["state"], "proposed")
+        rpc.reconsiderblock(report["deciding"])
+        assert_equal(rpc.getlip007info(scope), funded)
+        assert_equal(peg(rpc, scope), vault)
+        balances((rpc,), scope, owner[1], spendable=COIN)
+    report.update(last_pruned=last, funded=funded, rollback=True)
+    save(root, report)
+    print("PASS", report["mode"], "pruned through", last, "restart and funded rollback", flush=True)
+
+
+def run(build, root, mode, delayed, *, competing=False, profile=None, pruned=False):
+    report = trial_report(mode, delayed or pruned, profile)
+    if pruned:
+        report["pruned"] = True
     root.mkdir(mode=0o700, parents=True)
-    report = dict(mode=mode, network="regtest", steps=[], delayed=delayed)
     register(build, root, report)
+    if pruned:
+        prune_delayed(build, root, report)
+        return
     if competing:
         competing_histories(build, root, report)
         return
@@ -628,10 +720,13 @@ if __name__ == "__main__":
     parser.add_argument("--bindir", type=Path, required=True, help="Directory containing the private regtest binaries")
     parser.add_argument("--mode", choices=["bip9", "bip8"], required=True)
     parser.add_argument("--output", type=Path, required=True, help="Fresh directory for regtest data and result.json")
+    parser.add_argument("--profile", type=Path, help="Regtest profile used to build the rehearsal binary")
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--pruned", action="store_true", help="Delay lock-in, fund, prune and roll back")
     scenario.add_argument("--competing", action="store_true", help="Switch activation histories after a 1 LTC deposit")
     scenario.add_argument("--delayed", action="store_true", help="Miss the first threshold by one signal")
     options = parser.parse_args()
     if options.output.exists():
         parser.error("--output must be a new directory")
-    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed, competing=options.competing)
+    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed,
+        competing=options.competing, pruned=options.pruned, profile=trial_profile(parser, options.profile))

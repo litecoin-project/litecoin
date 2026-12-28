@@ -4,6 +4,7 @@
 """Validate the v3 registration, voting and funded treasury with unmodified windows."""
 
 import hashlib
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -1054,6 +1055,16 @@ class LIP005EscrowTest(LitecoinTestFramework):
         if self.options.account_boundaries:
             from test_framework.lip005_wallet_cases import check_p2wsh_topup
             check_p2wsh_topup(self, reg, program, second_id)
+            if self.options.nocleanup:
+                # Pin both live tips before shutdown. A benchmark run with an
+                # early mock clock must not silently validate a shorter prefix.
+                side = miner.getlip007info(scope)
+                stats = miner.gettxoutsetinfo()
+                assert_equal(stats["bestblock"], side["tips"]["litecoin"])
+                vault = miner.getlip005registration(reg, stats["bestblock"])
+                capture = dict(sidechain=side, chainwork=miner.getblockchaininfo()["chainwork"],
+                               utxo=stats["hash_serialized_2"], vault=vault["outpoint"], balance=vault["vaultbalance"])
+                (Path(miner.datadir) / "lip007-replay.json").write_text(json.dumps(capture) + "\n", encoding="utf-8")
         if short_run:
             shared = self.check_shared_history(reg, program, second_id, external)
             self.check_exact_topups(reg, program, shared)

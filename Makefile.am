@@ -53,6 +53,12 @@ DIST_CONTRIB = \
 	       $(top_srcdir)/contrib/lip005_rehearsal.py \
 	       $(top_srcdir)/contrib/lip007_rehearsal.py \
 	       $(top_srcdir)/contrib/lip007_peers.py \
+	       $(top_srcdir)/contrib/lip005/profile_config.py \
+	       $(top_srcdir)/contrib/lip007_candidate.py \
+	       $(top_srcdir)/contrib/lip007_compare.py \
+	       $(top_srcdir)/contrib/lip007_replay.py \
+	       $(top_srcdir)/contrib/test_lip007_compare.py \
+	       $(top_srcdir)/contrib/test_lip007_qualification.py \
 	       $(top_srcdir)/contrib/linearize/linearize-data.py \
 	       $(top_srcdir)/contrib/linearize/linearize-hashes.py \
 	       $(top_srcdir)/contrib/signet/miner
@@ -84,6 +90,12 @@ dist-hook:
 	test -s "$(top_distdir)/contrib/lip005_rehearsal.py"
 	test -s "$(top_distdir)/contrib/lip007_rehearsal.py"
 	test -s "$(top_distdir)/contrib/lip007_peers.py"
+	test -s "$(top_distdir)/contrib/lip005/profile_config.py"
+	test -s "$(top_distdir)/contrib/lip007_candidate.py"
+	test -s "$(top_distdir)/contrib/lip007_compare.py"
+	test -s "$(top_distdir)/contrib/lip007_replay.py"
+	test -s "$(top_distdir)/contrib/test_lip007_compare.py"
+	test -s "$(top_distdir)/contrib/test_lip007_qualification.py"
 	test -s "$(top_distdir)/doc/lips/mainnet-readiness.md"
 
 if TARGET_WINDOWS

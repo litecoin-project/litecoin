@@ -31,6 +31,68 @@ Compute `rules = H("LIP5/rules" + manifest)` and `genesis = H("LIP7/genesis" + r
 
 Litecoin treats the two commitments as opaque. The sidechain service and wallet match the registration's algorithm, AuxPoW flag, genesis and rules before using it. Mining uses the registered profile's time and target rules. [Journal metadata and peer handshakes](implementation.md#instance-identity-and-peer-selection) bind the same commitments to the network and registration ID.
 
+### Synthetic work settings for a private run
+
+Production values remain **unapproved**. [The sizing tool](../../contrib/lip007_candidate.py) takes a hypothetical native rate in hashes per second and a desired spacing in seconds. For their product `N`, it computes `floor(2^256 / N) - 1` and caps the result at the supplied limit. This follows from the inclusive proof comparison. The tool writes the eight profile fields to standard output, and reports integer work, capping and the rules digest separately. The generated file always names Litecoin regtest. A cap can lengthen the expected interval. Merged work is excluded from the rate.
+
+This example uses **1 hypothetical hash per second**, four-second spacing and two children per epoch to exercise the shortest retarget interval. Each hash algorithm uses its own file. The inputs are deliberately easy for local solvers. Choose a new directory for the files.
+
+```sh
+lab=$(mktemp -d)
+limit=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f
+for mode in bip9 bip8
+do
+  if [ "$mode" = bip8 ]; then
+    set -- --algorithm 1 --aux
+  else
+    set -- --algorithm 2
+  fi
+  python3 -B contrib/lip007_candidate.py --native-hps 1 --spacing 4 --epoch 2 \
+    --genesis-time 1700119999 --limit "$limit" "$@" > "$lab/$mode.json"
+  python3 -B contrib/lip005/profile_config.py "$lab/$mode.json" --chain regtest --slot 7 --name Trial
+  python3 -B contrib/lip005_rehearsal.py --mode "$mode" --print-patch \
+    --profile "$lab/$mode.json" > "$lab/$mode.patch"
+done
+```
+
+Apply each patch to a **fresh, unpatched** copy of the ordinary build using the [full-period instructions](#full-period-daemon-rehearsals). Use `$lab/bip9` and `$lab/bip8` for the copies and the corresponding `$lab/$mode.patch` as input. Match source line endings before applying. Rebuild each daemon in its own copy. The generated code rejects other networks and the fixed-height override. No public parameters change.
+
+```sh
+python3 -B contrib/lip007_rehearsal.py --mode bip9 --profile "$lab/bip9.json" \
+  --bindir "$lab/bip9/src" --output "$lab/native"
+python3 -B contrib/lip007_peers.py --mode bip8 --profile "$lab/bip8.json" \
+  --bindir "$lab/bip8/src" --output "$lab/alternating"
+```
+
+Use the exact file that generated each patch. Check the manifest, rules, genesis and registration script in `result.json` against the offline preview. The [pool client](../../contrib/lip005/README.md#use-a-candidate-with-a-local-node) takes the same JSON file. A policy pins the profile digest and network. A profile file cannot enable a deployment.
+
+The lifecycle runner supports either native algorithm. With AuxPoW disabled both fee recipients mine natively. The alternating peer workload requires Scrypt and AuxPoW. Both runners also accept the frozen fixture by omitting `--profile` at build and run time. For these bounded mock-clock runs use a genesis time before 1,700,120,000, spacing of at most 60 seconds and an initial target at least `2^250 - 1`. These are test harness limits. The 1,000-attempt solver can still fail by chance. Retest the alternate pairing of schedules and algorithms, the delayed vote and competing funded branches using fresh output directories.
+
+### Snapshot and replay benchmarks
+
+Use a build configured with benchmarks enabled. Compare the same compiler, flags, machine and account count on both revisions. For a revision predating the benchmark, copy only the benchmark source and its build registration into a separate build tree.
+
+```sh
+make -C src -j8 litecoin_bench
+src/bench/bench_litecoin -filter='LIP007Account.*' -min-time=2000
+```
+
+`Populate` inserts 8,192 accounts. `Copy` copies one unchanged balance view. `Forks` keeps eight sibling views alive, changing one account per sibling. `Projection` also verifies the total supply at an unchanged Litecoin reference. The console reports time per unit. Record each workload separately, since an inexpensive copy can still require a full scan during validation.
+
+For a historical replay sample, generate a **new** fixed-height regtest history using the ordinary binary. Keep the successful test directory. The test records both tips, the confirmed vault, Litecoin work and the UTXO digest before shutdown in `node0/lip007-replay.json`. The workload includes the 10,000-transaction child. The extra 1,000 empty children exercise retained history with a small account set.
+
+```sh
+run=$(mktemp -d)
+python3 -B test/functional/feature_lip005_escrow.py --descriptors --account-boundaries \
+  --nocleanup --tmpdir="$run/accounts" --cachedir="$run/cache"
+python3 -B contrib/lip007_replay.py --bindir src --source "$run/accounts/node0" \
+  --clock 1700080000 --extend 1000 > "$run/replay.json"
+```
+
+[Replay](../../contrib/lip007_replay.py) uses isolated temporary directories and disabled networking and wallets. It checks the source capture on a copy, extends only that copy, rebuilds a second Litecoin database from the raw block files with `-assumevalid=0` and attaches the journal. It checks the rebuilt view and one more restart against the extended copy, running `verifychain 4 0` on both. Keep the input stopped for the entire run. A missing journal, a shorter recovered tip or disagreement with the capture fails the run.
+
+Compare reindex wall time, startup through RPC readiness, verification time and file sizes after shutdown. On Linux the RSS field is the daemon's high-water mark through the snapshot, excluding reindex and subsequent verification. A missing measurement is null. Database compaction, filesystem cache and concurrent jobs affect these numbers. File sizes are logical bytes. Compare the same capture across builds. Repeat with larger account counts, different fork depths, outstanding withdrawals and long-running nodes before estimating production capacity.
+
 ## Reproduce the local checks
 
 Use a configured Linux in-tree build with wallet, SQLite and tests enabled. The rehearsal script and functional tests require Python 3 with `blake3` and `hashlib.scrypt`. Run these commands at the source root. [The preflight](../../contrib/lip005_preflight.py) uses temporary genesis-only data, disabled wallets and disabled peer networking. It does not open a live node's data directory.
@@ -40,6 +102,9 @@ make -C src -j8 litecoind litecoin-cli test/test_litecoin
 python3 -B contrib/lip005_preflight.py --bindir src
 src/test/test_litecoin --run_test='lip005*,lip007*,versionbits_tests,mweb_chainstate_tests'
 src/test/test_litecoin --run_test='mweb_admission_tests,rpc_tests,scriptpubkeyman_tests,script_standard_tests,wallet_tests/lip005*,lip007*'
+python3 -B contrib/lip005/test_pool.py
+python3 -B contrib/test_lip007_compare.py
+python3 -B contrib/test_lip007_qualification.py
 python3 -B doc/lips/check_vectors.py
 python3 -B -m unittest discover -s doc/lips -p 'test_*.py'
 python3 -B test/functional/feature_lip005_deployment.py --descriptors
@@ -178,6 +243,27 @@ Use [two separate regtest hosts](implementation.md#connecting-lip007-nodes-on-se
 
 Start the producer, compare both tip hashes and submit a native block on the producer. Check that the observer receives it. With AuxPoW enabled, submit an auxiliary block on the observer and check that the producer receives it. Stop the producer, extend its journal offline and restart its listener. The observer should reconnect and catch up without a restart. Restart the observer offline and verify the same selected tip. Repeat over IPv4 and IPv6.
 
+For each synchronized checkpoint, pause mining and run the following command **locally on each machine**, using its own private node and a fresh output path. Both nodes need an active, funded vault, a child referencing the current Litecoin tip and zero lag. Use `--rpcport` for a custom local port.
+
+```sh
+python3 -B contrib/lip007_compare.py capture --cli src/litecoin-cli --datadir "$REGTEST_DIR" \
+  --registration "$REGISTRATION" --output "$CAPTURE"
+```
+
+Bring the two JSON reports together and run `python3 -B contrib/lip007_compare.py compare producer.json observer.json`. The [comparison](../../contrib/lip007_compare.py) checks Litecoin genesis, deployment, work, tip and UTXO digest, registration, vault, LIP007 reference and selected tip. It rejects stale or changing tips, initial sync, unavailable views and unequal fields. Repeat after a reconnect and after offline restart. Record the source revision and local changes, binary versions, OS, CPU, transport, node roles and elapsed catch-up time alongside the reports. The files establish sampled agreement only. Verify independent host provenance separately.
+
+### Physical pruning after delayed activation
+
+Run `contrib/lip007_rehearsal.py` with `--pruned` instead of `--delayed` for each private schedule. Include `--profile` when the disposable build uses a candidate. This test misses lock-in by one signal, registers at height 32,256 and decides the vote at 40,320. It uses small regtest block files and manual pruning. After funding and a clean restart it requests pruning through the tip. The file containing block 32,256 must be gone, and block 40,320 must still be readable. Check that another restart and a disconnect and reconnect of the deciding block restore the original funded tips, spendable balance and vault.
+
+```sh
+for mode in bip9 bip8
+do
+  python3 -B contrib/lip007_rehearsal.py --mode "$mode" --pruned \
+    --profile "$lab/$mode.json" --bindir "$lab/$mode/src" --output "$lab/$mode-pruned"
+done
+```
+
 ### Recovery and upgrade
 
 The local fixed-height snapshot keeps its v1 encoding. Versionbits histories use a v2 **local database record** that binds the network, period, threshold, bit and both time and height settings. This leaves the v3 wire fixtures unchanged. The tracking height is only an earliest possible bound. Enforcement and the RPC activation height follow the selected branch.
@@ -199,6 +285,44 @@ For a history valid under both schedules, compare the tip hash and UTXO digest a
 The `--recovery-control` runs above copy only the stopped rehearsal's raw block files to a temporary directory. Each run uses the matched disabled build to mine a treasury-shaped coinbase output at height 24,193. The enforcing build rejects this block and stops at 24,192. Switching back to the disabled build with `-reindex-chainstate` leaves the block marked invalid in `getchaintips`. A full `-reindex` must recover the exact original block hash and UTXO digest. Check the `recovery` entry in each `result.json`. The original rehearsal directory stays at height 24,192.
 
 Before a rollout, rehearse recovery from backups and follow the [full-history requirements](implementation.md#full-historical-validation) and [journal guidance](implementation.md). Downgrading local software cannot reverse an activated network rule.
+
+## Local qualification evidence
+
+**Public activation remains on hold.** These development measurements used the working tree based on `836fb8f80` and a local Debian build with GCC 12.2, `-O1 -g0`. They apply to generated regtest data and synthetic rates. A release candidate needs its own results.
+
+The following medians compare three alternating runs of each build. The baseline used the same benchmark source with the original account containers. Timing runs used `-min-time=2000`. Other tests ran on the same machine, so the results indicate workload costs without establishing a capacity target.
+
+| Workload | Baseline | Shared pages |
+| --- | ---: | ---: |
+| Populate, ns per account | 120.01 | 140.44 |
+| Copy, ns per unchanged snapshot | 128,206 | 9.47 |
+| Update, microseconds per fork in a batch of eight | 215.76 | 1.68 |
+| Project and check balances, microseconds per view | 202.30 | 40.15 |
+| Peak benchmark process RSS, KiB | 133,352 | 19,416 |
+
+Initial insertion took longer. The largest gains occurred when retaining several views of the same accounts. For the memory row, use a fresh process for each run of `src/bench/bench_litecoin -filter=LIP007AccountForks -sanity-check -asymptote=8,32,128`. Sample the child process high-water RSS on Linux, for example with `resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss` in a fresh Python parent. The sanity run executes a single batch at each size and is only for the memory measurement.
+
+With 16,156 generated Litecoin blocks and 1,114 selected sidechain blocks, both builds recovered identical tips, work, vault and UTXO digest. In one paired run the updated daemon took 13.09 seconds to reindex. Its peak RSS through the first snapshot was 103,416 KiB versus 103,636 KiB on the baseline. The next restart measured 97,700 KiB versus 97,620 KiB. This small-account workload showed essentially unchanged process memory. The updated journal occupied 3,678,169 logical bytes after the second shutdown. These samples do not establish a storage ceiling.
+
+The local checks covered 162 selected C++ cases, 127 reference-model tests, 31 pool and qualification tests, all 19 extended functional cases and RPC help. The ordinary binary's isolated genesis preflight reported disabled LIP005 on all public configurations. A separate replay run exercised the account-boundary test with its pre-shutdown capture enabled. The source distribution check compared the changed files with the extracted archive.
+
+The private runs used a synthetic Scrypt profile with AuxPoW under BIP9 and a native-only SHA256d profile under BIP8, each with 50-block epochs. Both restored a funded registration after switching between competing activation histories. The pool client pinned the active registration and requested a real template from each private binary. Both schedules required 4,033 registration approvals and 52,600 bundle votes. These are private test results.
+
+A second pairing used two-block epochs, Scrypt with AuxPoW under BIP8 and native SHA256d under BIP9. The peer run checked 111 retargets through child 223. Both paid the withdrawals, disconnected and restored the payout and restarted successfully. In separate delayed runs on both schedules, physical pruning advanced through block 40,293 while preserving the decision at 40,320. After restart, both nodes rolled back the decision and restored the same funded state. Whole-file boundaries can differ across runs.
+
+Two isolated Linux network namespaces on one machine tested IPv4 and IPv6, an unavailable alternate upstream, native and auxiliary relay in opposite directions, a listener restart, automatic catch-up and offline restart. Captures agreed at both tips. Independent physical machines, a sustained multi-host workload, a full public historical replay, native release binaries and independent deployment review remain outstanding.
+
+### Production parameter review
+
+Keep the selection record separate from the rehearsal JSON. Review each candidate against the same measured inputs.
+
+| Decision | Evidence needed before approval |
+| --- | --- |
+| Native algorithm and initial target | Measure sustained native throughput by miner and hardware configuration over a recorded interval. Recalculate expected time as `2^256 / ((target + 1) * native_hps)` for the available native capacity. Record outages and the effect of the target limit. |
+| Spacing, epoch and limit | Measure block propagation, validation and stale work across independent hosts. Check time to recover from a loss of hash rate and performance at the easiest permitted target. Test the first epoch, boundary timestamps and consecutive retargets. |
+| AuxPoW and participation | Exercise both steady participation and complete withdrawal of merged work. Demonstrate continued native production during zero-fee periods. Fees alone fund LIP007 rewards. |
+| Network and registration | Independently reproduce the network-bound manifest, genesis, rules digest and complete registration script. Agree on genesis time, slot and name. Repeat the full lifecycle using the approved settings and release binaries. |
+| Deployment and operations | Resolve BIP9 versus BIP8, bit allocation, start and timeout behavior. Document the rollback reserve, storage budget and tested recovery path. Review the exact final change separately before enabling any public network. |
 
 ## Remaining release decisions and evidence
 

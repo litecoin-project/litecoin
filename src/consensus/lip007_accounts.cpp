@@ -243,7 +243,7 @@ bool Release(Balances& state, const uint256& id)
     if (it == state.reservations.end() || !it->second.covering.empty()) return true;
     const auto& terms = it->second.terms;
     if (!Add(state.accounts[terms.owner].spendable, terms.net + terms.share)) return false;
-    if (!state.closed.emplace(id, ClosedRequest{std::move(it->second), false}).second) return false;
+    if (!state.closed.Insert({id, ClosedRequest{std::move(it->second), false}})) return false;
     state.reservations.erase(it);
     return true;
 }
@@ -298,7 +298,7 @@ AccountStatus ApplyPegBlock(Balances& state, const PegBlock& peg)
     for (const auto& op : peg.operations) {
         if (const auto* d = std::get_if<DepositCredit>(&op)) {
             if (state.phase != Phase::ACTIVE || d->outpoint.n != 0 || d->recipient.IsNull() ||
-                d->amount <= 0 || !state.deposits.insert(d->outpoint).second || !Add(state.escrow, d->amount)) {
+                d->amount <= 0 || !state.deposits.Insert(d->outpoint) || !Add(state.escrow, d->amount)) {
                 return AccountStatus::INCONSISTENT;
             }
             state.pending[peg.height + DEPOSIT_CONFIRMATIONS - 1].push_back(*d);
@@ -313,7 +313,7 @@ AccountStatus ApplyPegBlock(Balances& state, const PegBlock& peg)
                 auto paid = state.reservations.extract(entry.id);
                 if (paid.empty()) return AccountStatus::INCONSISTENT;
                 paid.mapped().covering.clear();
-                if (!state.closed.emplace(entry.id, ClosedRequest{std::move(paid.mapped()), true}).second) {
+                if (!state.closed.Insert({entry.id, ClosedRequest{std::move(paid.mapped()), true}})) {
                     return AccountStatus::INCONSISTENT;
                 }
             }

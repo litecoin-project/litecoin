@@ -5,12 +5,15 @@
 
 #include <consensus/lip005_tx.h>
 #include <primitives/block.h>
+#include <streams.h>
 #include <test/util/lip007.h>
 #include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <limits>
+#include <set>
 
 namespace {
 using namespace lip007;
@@ -236,6 +239,81 @@ BOOST_AUTO_TEST_CASE(registration_and_signed_envelope)
             Sign(reg, 1, std::numeric_limits<uint64_t>::max(), 0, Send(owner, 1))}) {
         BOOST_CHECK(!DecodeTransaction(invalid, reg));
     }
+}
+
+BOOST_AUTO_TEST_CASE(history_pages_reuse_and_isolation)
+{
+    auto funded = Connect(genesis, Child(genesis, CREDIT), history);
+    // The owner's page is initially full. Sending to a new account splits it
+    // and relocates the sender's node before Execute increments its sequence.
+    for (uint32_t i = 1; i < 64; ++i) {
+        uint256 id;
+        WriteLE32(id.begin() + 1, i);
+        funded.accounts[id].sequence = i;
+    }
+    const auto transfer = Sign(reg, 1, 0, 0, Send(miner, 1));
+    const auto sent = Connect(funded, Child(funded, CREDIT, {transfer}), {});
+    BOOST_CHECK_EQUAL(sent.accounts.at(owner).sequence, 1U);
+    BOOST_CHECK_EQUAL(sent.accounts.at(owner).spendable, INITIAL - 1);
+    BOOST_CHECK_EQUAL(sent.accounts.at(miner).spendable, 1);
+    BOOST_CHECK_EQUAL(funded.accounts.at(owner).sequence, 0U);
+    BOOST_CHECK(!funded.accounts.count(miner));
+
+    for (uint32_t i = 1; i <= 1024; ++i) {
+        uint256 id;
+        WriteLE32(id.begin(), i);
+        funded.accounts[id].sequence = i;
+    }
+    const auto idle = Connect(funded, Child(funded, CREDIT), {});
+    Balances projected;
+    BOOST_REQUIRE(ProjectAccounts(funded, CREDIT, Reference(CREDIT), {}, projected) == Status::VALID);
+    const auto requested = Connect(funded, Child(funded, CREDIT, {request}, 1000), {});
+    size_t detached{0};
+    for (const auto& [id, value] : funded.accounts) {
+        BOOST_CHECK(&idle.accounts.at(id) == &value);
+        BOOST_CHECK(&projected.accounts.at(id) == &value);
+        if (&requested.accounts.at(id) != &value) ++detached;
+    }
+    BOOST_CHECK(detached > 0 && detached <= 64);
+    BOOST_CHECK_EQUAL(requested.accounts.at(owner).sequence, 1U);
+    BOOST_CHECK_EQUAL(funded.accounts.at(owner).spendable, INITIAL);
+    BOOST_CHECK_EQUAL(idle.accounts.at(owner).sequence, 0U);
+    BOOST_CHECK_EQUAL(projected.accounts.at(owner).sequence, 0U);
+    BOOST_CHECK_EQUAL(sent.accounts.size(), 65U);
+}
+
+BOOST_AUTO_TEST_CASE(history_order_and_deposit_encoding)
+{
+    Balances parent;
+    std::set<COutPoint> ordered;
+    std::set<uint256> keys;
+    for (uint32_t i = 1024; i > 0; --i) {
+        uint256 id;
+        WriteLE32(id.begin(), i);
+        const COutPoint outpoint{id, i};
+        ordered.insert(outpoint);
+        keys.insert(id);
+        BOOST_REQUIRE(parent.deposits.Insert(outpoint));
+        BOOST_REQUIRE(parent.closed.Insert({id, ClosedRequest{{}, true}}));
+    }
+    auto child = parent;
+    BOOST_CHECK(&*child.deposits.begin() == &*parent.deposits.begin());
+    BOOST_CHECK(&*child.closed.begin() == &*parent.closed.begin());
+    BOOST_CHECK(!child.deposits.Insert(*ordered.begin()));
+    BOOST_CHECK(!child.closed.Insert({*keys.begin(), ClosedRequest{}}));
+    BOOST_CHECK(child.closed.at(*keys.begin()).paid);
+    BOOST_CHECK(child.deposits.Insert(deposit));
+    BOOST_CHECK(child.closed.Insert({request_id, ClosedRequest{}}));
+    BOOST_CHECK(!parent.deposits.count(deposit));
+    BOOST_CHECK(!parent.closed.count(request_id));
+    BOOST_CHECK_EQUAL(child.deposits.size(), ordered.size() + 1);
+    BOOST_CHECK_EQUAL(child.closed.size(), keys.size() + 1);
+    BOOST_CHECK(std::equal(parent.closed.begin(), parent.closed.end(), keys.begin(), keys.end(),
+                          [](const auto& item, const auto& id) { return item.first == id; }));
+    CDataStream expected(SER_DISK, 0), encoded(SER_DISK, 0);
+    expected << ordered;
+    encoded << parent.deposits;
+    BOOST_CHECK_EQUAL_COLLECTIONS(encoded.begin(), encoded.end(), expected.begin(), expected.end());
 }
 
 BOOST_AUTO_TEST_CASE(deposit_maturity_history_and_projection)

@@ -102,6 +102,8 @@ class HelpRpcTest(BitcoinTestFramework):
         # help of unknown command
         assert_equal(node.help('foo'), 'help: unknown command: foo')
 
+        assert 'Scrypt or SHA256d' in node.help('getlip007job')
+
         # command titles
         titles = [line[3:-3] for line in node.help().splitlines() if line.startswith('==')]
 

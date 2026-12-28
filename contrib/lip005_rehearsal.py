@@ -55,7 +55,7 @@ def check_height_override(build, data):
 
 
 @contextmanager
-def node(build, data, *, abstain=False, extra_args=(), clock=CLOCK):
+def node(build, data, *, abstain=False, extra_args=(), clock=CLOCK, startup_timeout=90):
     args, cli, port = node_commands(build, data, clock=clock)
     args.extend(extra_args)
     if abstain:
@@ -63,7 +63,7 @@ def node(build, data, *, abstain=False, extra_args=(), clock=CLOCK):
     proc = subprocess.Popen(args)
     rpc = None
     try:
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + startup_timeout
         while proc.poll() is None and time.monotonic() < deadline:
             if subprocess.run([*cli, "getblockcount"], capture_output=True, timeout=30).returncode == 0:
                 break
@@ -275,7 +275,17 @@ def run(build, data, mode, recovery_control=None):
     print("PASS", mode, "height override rejected,", checks, flush=True)
 
 
-def print_test_patch(mode):
+def trial_profile(parser, path):
+    if path is None:
+        return None
+    from lip005.profile_config import NETWORKS, load_profile
+    try:
+        return load_profile(path, NETWORKS["regtest"])
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
+def print_test_patch(mode, profile=None):
     """Print a unified diff for a disposable copy. Never modify the source tree."""
     import difflib
 
@@ -305,6 +315,15 @@ def print_test_patch(mode):
         peg.nStartHeight = 8064;
         peg.nTimeoutHeight = Consensus::BIP9Deployment::NO_TIMEOUT;
 """
+    if profile is not None:
+        require(mode in ("bip8", "bip9"), "Profile requires a private activation schedule")
+        initial = bytes.fromhex(profile.initial_target)[::-1].hex()
+        limit = bytes.fromhex(profile.limit)[::-1].hex()
+        schedule += f"""        m_lip007_profile = lip007::ProfileParams{{
+            {profile.algorithm}, {str(profile.aux).lower()}, {profile.genesis_time}ULL,
+            uint256S("{initial}"), uint256S("{limit}"),
+            {profile.spacing}ULL, {profile.epoch}U}};
+"""
     reject_height = ('        if (args.IsArgSet("-lip005height")) {\n'
                      f'            throw std::runtime_error("{HEIGHT_ERROR}");\n'
                      '        }\n')
@@ -323,11 +342,14 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="New directory for this isolated run")
     parser.add_argument("--recovery-control", type=Path,
                         help="Also test schedule recovery using the matched disabled rehearsal binary directory")
+    parser.add_argument("--profile", type=Path, help="Regtest profile for a disposable activation patch")
     args = parser.parse_args()
+    if args.profile and (not args.print_patch or args.mode == "disabled"):
+        parser.error("--profile requires --print-patch with bip8 or bip9")
     if args.recovery_control and (args.mode == "disabled" or args.print_patch):
         parser.error("--recovery-control requires a BIP8 or BIP9 rehearsal run")
     if args.print_patch:
-        print_test_patch(args.mode)
+        print_test_patch(args.mode, trial_profile(parser, args.profile))
     elif not args.bindir or not args.output:
         parser.error("Use --print-patch or supply both --bindir and --output")
     else:

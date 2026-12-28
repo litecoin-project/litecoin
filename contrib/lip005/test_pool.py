@@ -3,7 +3,7 @@
 """Exercise pool policy against v3 vectors and changing RPC snapshots."""
 
 from copy import deepcopy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -13,6 +13,8 @@ import unittest
 from unittest.mock import patch
 
 import pool
+import profile_config
+from profile_config import parse_profile
 
 
 VECTORS = json.loads((Path(__file__).resolve().parents[2] / "doc/lips/vectors.json").read_text(encoding="utf-8"))
@@ -29,6 +31,59 @@ COMMITMENT = "6a24aa21a9ed" + pool.hash256(bytes(64)).hex()
 
 def policy(**choices):
     return {"networkgenesis": NETWORK, "registrations": {REG: choices} if choices else {}}
+
+
+# Match production_manifest_and_bounds in src/test/lip007_accounts_tests.cpp.
+PARAMS = {"networkgenesis": bytes(range(32)).hex(), "algorithm": 1, "aux": True, "genesis_time": 1000,
+          "initial_target": "0001" + "00" * 30, "limit": "ff0f" + "00" * 30, "spacing": 12, "epoch": 2}
+
+
+class ProfileTest(unittest.TestCase):
+    def test_manifest_and_registration(self):
+        profile = parse_profile(PARAMS)
+        self.assertEqual(profile.rules, "3c00c5081cd4676fe2600cf37633ffcd1a5eaaa8b674d3b6a03ea0ec13aa5c40")
+        self.assertEqual(profile.genesis, "c0fbf5d54a12837a95d76db8af24dda68215d63c5ebda719cb637627ed1584cc")
+        for name in ("A", "x" * 32):
+            expected = pool.script(1, bytes([255, len(name)]) + name.encode("ascii")
+                                   + bytes.fromhex(profile.genesis + profile.rules) + b"\x01\x00\x01")
+            self.assertEqual(profile.registration_script(255, name), expected)
+        for slot, name in ((-1, "A"), (256, "A"), (0, ""), (1, "x" * 33), (2, "A\n")):
+            with self.assertRaises(ValueError):
+                profile.registration_script(slot, name)
+        alternate = parse_profile(dict(PARAMS, algorithm=2, aux=False, spacing=4))
+        self.assertTrue(alternate.registration_script(0, "A").endswith("020000"))
+        self.assertNotEqual(profile.genesis, alternate.genesis)
+
+    def test_exact_profile_bounds(self):
+        for change in ({"extra": 1}, {"networkgenesis": "00" * 32}, {"networkgenesis": "f" * 63},
+                       {"algorithm": True}, {"algorithm": 3}, {"algorithm": 2}, {"aux": 1},
+                       {"genesis_time": -1}, {"genesis_time": 2**64 - 1}, {"limit": "FF" * 32},
+                       {"limit": "ff" + "00" * 31}, {"initial_target": "00" * 32},
+                       {"spacing": 3}, {"spacing": 2**64}, {"epoch": 1}, {"epoch": 2**32}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                parse_profile({**PARAMS, **change})
+        parse_profile(dict(PARAMS, genesis_time=2**64 - 2, spacing=2**64 - 1, epoch=2**32 - 1))
+        with self.assertRaises(ValueError):
+            parse_profile({k: v for k, v in PARAMS.items() if k != "aux"})
+        with self.assertRaisesRegex(ValueError, "different Litecoin network"):
+            parse_profile(PARAMS, NETWORK)
+
+    def test_offline_preview_and_duplicate_keys(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate.json"
+            raw = json.dumps(dict(PARAMS, networkgenesis=NETWORK))
+            path.write_text(raw, encoding="utf-8")
+            output = StringIO()
+            argv = ["profile_config.py", str(path), "--chain", "regtest", "--slot", "7", "--name", "Trial"]
+            with patch("sys.argv", argv), redirect_stdout(output):
+                profile_config.main()
+            result = json.loads(output.getvalue())
+            profile = profile_config.load_profile(path, NETWORK)
+            self.assertEqual(result["registration_script"], profile.registration_script(7, "Trial"))
+            self.assertEqual(result["rules"], profile.rules)
+            path.write_text('{"aux": true, ' + raw[1:], encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                profile_config.load_profile(path)
 
 
 class PoolTest(unittest.TestCase):
@@ -92,6 +147,82 @@ class PoolTest(unittest.TestCase):
 
     def selected(self, **choices):
         return pool.plan(policy(**choices), self.rpc)["request"].get("lip005")
+
+    def test_candidate_registration_and_existing_genesis(self):
+        profile = parse_profile(dict(PARAMS, networkgenesis=NETWORK))
+        choices = {**policy(), "profile": profile.rules, "register": {"tip": TIP, "slot": 8, "name": "Trial"}}
+        self.info["nextactive"] = False
+        self.assertEqual(pool.plan(choices, self.rpc, profile=profile)["request"], {"rules": ["segwit", "mweb"]})
+        self.info["nextactive"] = True
+        # A different (v3) genesis in another slot can coexist with the candidate.
+        view = pool.plan(choices, self.rpc, profile=profile)
+        self.assertEqual(pool.template(view, self.rpc)["template"]["lip005"]["scripts"],
+                         [profile.registration_script(8, "Trial")])
+        self.reg["proposal"] = profile.registration_script(7, "Existing")
+        self.assertNotIn("register", pool.plan(choices, self.rpc, profile=profile))
+
+    def test_candidate_registration_and_sidechain_pins(self):
+        profile = parse_profile(dict(PARAMS, networkgenesis=NETWORK))
+        choices = {**policy(requests=[REQUEST]), "profile": profile.rules}
+        with self.assertRaisesRegex(ValueError, "profile mismatch"):
+            pool.plan(choices, self.rpc)
+        with self.assertRaisesRegex(ValueError, "profile mismatch"):
+            pool.plan(policy(), self.rpc, profile=profile)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            pool.plan(choices, self.rpc, profile=profile)
+        self.reg["proposal"] = profile.registration_script(7, "Trial")
+        view = pool.plan(choices, self.rpc, {REG: self.rpc}, profile=profile)
+        self.assertEqual(view["request"]["lip005"]["scripts"], [WITHDRAWAL["bundle_script"]])
+        with self.assertRaisesRegex(ValueError, "sidechain node"):
+            pool.plan(choices, self.rpc, {REG: lambda *args: OTHER}, profile=profile)
+        self.reg["proposal"] = self.reg["proposal"][:-2] + "00"
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            pool.plan({**policy(), "profile": profile.rules}, self.rpc, {REG: self.rpc}, profile=profile)
+
+    def test_explicit_chain_and_rpc_genesis(self):
+        genesis = "12a765e31ffd4059bada1e25190f6e98c99d9714d334efa41a195a7e7e04bfe2"
+        network = bytes.fromhex(genesis)[::-1].hex()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "candidate.json"
+            choices = Path(directory) / "pool.json"
+            path.write_text(json.dumps(dict(PARAMS, networkgenesis=network)), encoding="utf-8")
+            argv = ["pool.py", "--chain", "main", "--profile", str(path), str(choices), "init"]
+            with patch("sys.argv", argv), patch.object(pool, "client", return_value=self.rpc), \
+                    self.assertRaisesRegex(ValueError, "Wrong Litecoin network"):
+                pool.main()
+            self.assertFalse(choices.exists())
+            with patch("sys.argv", argv), patch.object(pool.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = genesis.encode("ascii")
+                pool.main()
+                self.assertEqual(run.call_args[0][0], ["litecoin-cli", "-chain=main", "-stdin", "getblockhash"])
+                self.assertEqual(run.call_args[1]["input"], b"0")
+            profile = profile_config.load_profile(path)
+            self.assertEqual(pool.load(choices),
+                             {"networkgenesis": network, "profile": profile.rules, "registrations": {}})
+            with patch("sys.argv", ["pool.py", "--chain", "main", str(choices), "inspect"]), \
+                    redirect_stderr(StringIO()), self.assertRaises(SystemExit) as caught:
+                pool.main()
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_profile_change_invalidates_work(self):
+        first = parse_profile(dict(PARAMS, networkgenesis=NETWORK))
+        second = parse_profile(dict(PARAMS, networkgenesis=NETWORK, spacing=13))
+        old = {**policy(), "profile": first.rules}
+        new = {**policy(), "profile": second.rules}
+        job = pool.template(pool.plan(old, self.rpc, profile=first), self.rpc)
+        with self.assertRaisesRegex(ValueError, "Policy or tips changed"):
+            pool.check(pool.plan(new, self.rpc, profile=second), job, "", self.rpc)
+        output = StringIO()
+        with patch("sys.argv", ["pool.py", "--profile", "candidate.json", "choices.json", "watch"]), \
+                patch.object(pool, "client", return_value=self.rpc), patch.object(pool, "load", return_value=old), \
+                patch.object(pool, "load_profile", side_effect=[first, second]), \
+                patch.object(pool.time, "sleep", side_effect=[None, KeyboardInterrupt]), \
+                redirect_stdout(output), self.assertRaises(KeyboardInterrupt):
+            pool.main()
+        issued, invalidated = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(issued, job)
+        self.assertIn("profile mismatch", invalidated["stop"])
 
     def test_independent_pools_restart_vote_and_default(self):
         self.reg["pending"] = [BUNDLE]
