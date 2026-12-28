@@ -24,7 +24,11 @@ At the end of a signaling period, reaching the threshold locks the deployment in
 
 ### Running a v3 sidechain
 
-Start with `litecoind -regtest -lip005height=1`. Use `litecoin-cli -regtest getlip005info` to check the active tip, next-block rules and slots. Once the proposal is mined, take its **registration ID** from the corresponding slot. Restart with the same Litecoin options and `-lip007registration=<id>` to run one v3 instance. The ID is 64 lowercase hexadecimal characters in wire order. Use separate data directories and endpoints for separate nodes.
+For ordinary regtest, start with `litecoind -regtest -lip005height=1`. For the [private BIP9 and BIP8 rehearsals](mainnet-readiness.md#lip007-end-to-end-rehearsals), use the matching regtest binary without `-lip005height`. Public networks and regtest without a configured LIP005 deployment reject `-lip007registration`.
+
+Use `litecoin-cli -regtest getlip005info` to check the active tip, next-block rules and slots. Once the proposal is mined, take its **registration ID** from the corresponding slot. Restart with the same Litecoin options and `-lip007registration=<id>` to run one v3 instance. The ID is 64 lowercase hexadecimal characters in wire order. Use separate data directories and endpoints for separate nodes.
+
+Starting the service during the registration vote lets you track the proposal. The instance remains ineligible until the vote succeeds at the deciding block. Before mining, check `getlip007info` for `state: active`, `eligible: true` and `syncing: false`.
 
 - Use `-lip007bind=127.0.0.1:19007` on a listening node and `-lip007connect=127.0.0.1:19007` on the other node. The experimental transport accepts explicit IPv4 loopback endpoints. With neither option the instance works offline.
 - Pass the registration ID and the **byte-reversed** output of `getblockhash 0` as the two fields of [scope](#instance-identity-and-peer-selection). Use the tip pair from `getlip007info` unchanged in dependent calls. Wait for eligibility before requesting work.
@@ -273,7 +277,8 @@ These RPCs run on a node configured for one sidechain. The pool can use them dir
 
 Use `scope = {networkgenesis, registration}` with the full [Litecoin genesis hash and registration ID](lip-005.md#identifiers) in lowercase wire-order hex. Use this pair for every RPC, job, peer connection, database, address book, mempool and cache. Derive the registration from validated Litecoin history. A slot, display name or sidechain genesis alone cannot select an instance.
 
-- Use `<datadir>/sidechains/<networkgenesis>/<registration>/` with a separate instance lock, configuration, database and peer list. Derive path components only from decoded 32-byte IDs. Configure distinct listener endpoints per running instance. Preserve Litecoin's network parameters, ports and data layout.
+- Fixed-height regtest stores the journal in `<datadir>/sidechains/<networkgenesis>/<registration>/`. Only versionbits deployments add a directory for the [schedule digest](../../src/lip005_view.h), giving `<datadir>/sidechains/<networkgenesis>/<schedule>/<registration>/`. The node computes `<schedule>` from the deployment bit, time and height settings, period and threshold. This local directory component leaves the two-field RPC scope unchanged.
+- Keep a separate instance lock, configuration, database and peer list. Derive path components only from decoded 32-byte IDs and the local schedule digest. Configure distinct listener endpoints per running instance. Preserve Litecoin's network parameters, ports and data layout.
 - Initialize identity metadata only in a new directory. Refuse existing state with missing metadata or a mismatch in network, registration, sidechain genesis or rules digest. For the v1 reference transport, exchange a 134-byte opening payload `"LIP7" + 01 00 + N[32] + R[32] + genesis[32] + rules[32]` in both directions. Use wire order. Reject mismatches, unknown versions, extra bytes and truncation before exchanging headers, transactions or work. This selects the chain. Continue ordinary proof and transaction validation.
 - Keep a closed registration in its own directory for [empty blocks](lip-007.md#blocks-after-retirement) and undo. A new occupant starts independently. If activation leaves the active chain, suspend the displaced instance, disconnect its peers, clear its queue, invalidate its jobs and stop peg service. Restore only the original instance after revalidating its registration, references and surviving history. Never move funds, peer sessions or queued work between occupants.
 
@@ -321,7 +326,7 @@ Committed phases are `unbundled`, `pending`, `authorized`, `paid` and `released`
 
 ### Local journal upgrades and downgrades
 
-Before upgrading, stop the node and back up the entire `<datadir>/sidechains/<networkgenesis>/<registration>/` directory for each registration. New journals store the LIP005 deployment height in the activation record. Opening an older journal adds that field when Litecoin can confirm the activation from current state or retained undo. Open each registration before pruning through its closure. A proposal in block one can only have activated under `-lip005height=1`, so the service can also upgrade that case after pruning.
+Before upgrading, stop the node and back up the entire [instance directory](#instance-identity-and-peer-selection) for each registration under the current schedule. The activation record stores the first height at which LIP005 rules took effect on that branch. A delayed lock-in moves this height even when the earliest possible activation height stays the same. Opening an older journal adds that field when Litecoin can confirm the activation from current state or retained undo. Open each registration before pruning through its closure. A proposal in block one can only have activated under `-lip005height=1`, so the service can also upgrade that case after pruning.
 
 **Older builds reject the extended activation record.** Once the service writes it, downgrading the binary alone will not reopen that journal. Stop the node, save the current directory separately and restore the complete pre-upgrade backup with the original deployment settings. The backup omits sidechain blocks received after it was made.
 

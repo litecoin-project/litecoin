@@ -422,7 +422,7 @@ void SetupServerArgs(ArgsManager& argsman)
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-lip007connect=<endpoint>", "Connect to a LIP007 peer on 127.0.0.1:port (repeatable, requires -lip007registration, default: none)",
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-lip007registration=<hex>", "Run the LIP007 v3 sidechain for one wire-order registration ID (regtest with -lip005height only)",
+    argsman.AddArg("-lip007registration=<hex>", "Run the LIP007 v3 sidechain for one wire-order registration ID (regtest with -lip005height or a private LIP005 versionbits schedule)",
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-assumevalid=<hex>", strprintf("If this block is in the chain assume that it and its ancestors are valid and potentially skip their script verification (0 to verify all, default: %s, testnet: %s)", defaultChainParams->GetConsensus().defaultAssumeValid.GetHex(), testnetChainParams->GetConsensus().defaultAssumeValid.GetHex()), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-blocksdir=<dir>", "Specify directory to hold blocks subdirectory for *.dat files (default: <datadir>)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -967,10 +967,15 @@ bool AppInitParameterInteraction(const ArgsManager& args, bool use_syscall_sandb
         return InitError(Untranslated(error.what()));
     }
     if (args.IsArgSet("-lip007registration")) {
+        // Startup only requires a configured deployment. The service checks the
+        // selected branch and registration before making the sidechain eligible.
+        if (network != CBaseChainParams::REGTEST || !chainparams.GetConsensus().LIP005TrackingHeight()) {
+            return InitError(Untranslated("-lip007registration requires regtest with -lip005height or a private LIP005 versionbits schedule"));
+        }
         const auto id = args.GetArg("-lip007registration", "");
-        if (!chainparams.GetConsensus().lip005_height || args.GetArgs("-lip007registration").size() != 1 ||
+        if (args.GetArgs("-lip007registration").size() != 1 ||
             id.size() != 64 || !IsHex(id) || id.find_first_of("ABCDEF") != std::string::npos) {
-            return InitError(Untranslated("-lip007registration requires -lip005height and one 32-byte lowercase wire-order ID"));
+            return InitError(Untranslated("-lip007registration requires one 32-byte lowercase wire-order ID"));
         }
     }
     hashAssumeValid = uint256S(args.GetArg("-assumevalid", chainparams.GetConsensus().defaultAssumeValid.GetHex()));

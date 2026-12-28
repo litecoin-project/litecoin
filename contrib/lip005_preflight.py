@@ -16,7 +16,7 @@ GENESIS = {
 }
 REJECTIONS = {
     "-lip005height=1": "-lip005height is only available on regtest",
-    "-lip007registration=" + "ab" * 32: "-lip007registration requires -lip005height",
+    "-lip007registration=" + "ab" * 32: "-lip007registration requires regtest with -lip005height or a private LIP005 versionbits schedule",
 }
 
 

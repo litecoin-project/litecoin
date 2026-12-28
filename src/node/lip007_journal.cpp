@@ -4,8 +4,10 @@
 #include <node/lip007_journal.h>
 
 #include <dbwrapper.h>
+#include <deploymentstatus.h>
 #include <hash.h>
 #include <streams.h>
+#include <util/strencodings.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -145,6 +147,22 @@ Bytes EncodeEvent(const PegBlock& block, const PegBlock* previous)
     return data;
 }
 } // namespace
+
+std::optional<uint32_t> PegJournal::DeploymentHeight(const CBlockIndex& tip, const Consensus::Params& params, VersionBitsCache& cache)
+{
+    // The final LOCKED_IN block already signals enforcement for its child.
+    // Only the rules applied to the tip itself can establish peg history.
+    if (!LIP005ActiveAfter(tip.pprev, params, cache)) return std::nullopt;
+    if (params.lip005_height) return *params.lip005_height;
+    return cache.StateSinceHeight(tip.pprev, params, Consensus::DEPLOYMENT_LIP005);
+}
+
+fs::path PegJournal::Directory(const fs::path& base, const uint256& network, const uint256& registration, const uint256& schedule)
+{
+    auto path = base / "sidechains" / fs::PathFromString(HexStr(network));
+    if (!schedule.IsNull()) path /= fs::PathFromString(HexStr(schedule));
+    return path / fs::PathFromString(HexStr(registration));
+}
 
 void PegJournal::Append(uint32_t deployment, const lip005::RegistrationState* activation, const PegBlock* previous,
                         const std::map<uint32_t, PegBlock>& blocks)

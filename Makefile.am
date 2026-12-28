@@ -51,6 +51,8 @@ DIST_CONTRIB = \
 	       $(top_srcdir)/contrib/lip005/README.md \
 	       $(top_srcdir)/contrib/lip005_preflight.py \
 	       $(top_srcdir)/contrib/lip005_rehearsal.py \
+	       $(top_srcdir)/contrib/lip007_rehearsal.py \
+	       $(top_srcdir)/contrib/lip007_peers.py \
 	       $(top_srcdir)/contrib/linearize/linearize-data.py \
 	       $(top_srcdir)/contrib/linearize/linearize-hashes.py \
 	       $(top_srcdir)/contrib/signet/miner
@@ -80,6 +82,8 @@ dist-hook:
 	-$(GIT) archive --format=tar HEAD -- src/clientversion.cpp | $(AMTAR) -C $(top_distdir) -xf -
 	test -s "$(top_distdir)/contrib/lip005_preflight.py"
 	test -s "$(top_distdir)/contrib/lip005_rehearsal.py"
+	test -s "$(top_distdir)/contrib/lip007_rehearsal.py"
+	test -s "$(top_distdir)/contrib/lip007_peers.py"
 	test -s "$(top_distdir)/doc/lips/mainnet-readiness.md"
 
 if TARGET_WINDOWS

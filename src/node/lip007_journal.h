@@ -5,10 +5,14 @@
 #define BITCOIN_NODE_LIP007_JOURNAL_H
 
 #include <consensus/lip007_chain.h>
+#include <fs.h>
 
 #include <set>
 
+class CBlockIndex;
 class CDBWrapper;
+class VersionBitsCache;
+namespace Consensus { struct Params; }
 
 namespace lip007 {
 
@@ -21,6 +25,11 @@ class PegJournal
     const uint256 m_registration;
 public:
     PegJournal(CDBWrapper& db, const uint256& registration) : m_db{db}, m_registration{registration} {}
+
+    /** Return the first enforcing height only if this branch has reached it. */
+    static std::optional<uint32_t> DeploymentHeight(const CBlockIndex& tip, const Consensus::Params& params, VersionBitsCache& cache);
+    /** Fixed-height instances keep the original path. Isolate each private signalling schedule. */
+    static fs::path Directory(const fs::path& base, const uint256& network, const uint256& registration, const uint256& schedule);
 
     /** Persist a contiguous extension before publishing it. Each record refers
      * to its parent. Dropping the suffix restores that parent's own history. */

@@ -33,7 +33,7 @@ def require(condition, detail):
         raise AssertionError(detail)
 
 
-def node_commands(build, data):
+def node_commands(build, data, *, clock=CLOCK):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -41,7 +41,7 @@ def node_commands(build, data):
     args = [build / "litecoind", *opts, "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1",
             "-listen=0", "-networkactive=0", "-connect=0", "-discover=0", "-fixedseeds=0",
             "-dnsseed=0", "-listenonion=0", "-printtoconsole=0", "-assumevalid=0", "-checkblockindex=0",
-            "-fallbackfee=0.0002", "-rpcservertimeout=10", f"-mocktime={CLOCK}"]
+            "-fallbackfee=0.0002", "-rpcservertimeout=10", f"-mocktime={clock}"]
     return args, [build / "litecoin-cli", *opts], port
 
 
@@ -55,8 +55,9 @@ def check_height_override(build, data):
 
 
 @contextmanager
-def node(build, data, *, abstain=False):
-    args, cli, port = node_commands(build, data)
+def node(build, data, *, abstain=False, extra_args=(), clock=CLOCK):
+    args, cli, port = node_commands(build, data, clock=clock)
+    args.extend(extra_args)
     if abstain:
         args.append(f"-blockversion={0x20000010}")  # signal only MWEB
     proc = subprocess.Popen(args)
@@ -140,9 +141,9 @@ def check(rpc, report, height, current, upcoming):
     return tmpl
 
 
-def mine_proposal(rpc):
+def mine_proposal(rpc, script=PROPOSAL):
     template = rpc.getblocktemplate({"rules": RULES})
-    coinbase = create_coinbase(height=template["height"], extra_output_script=PROPOSAL)
+    coinbase = create_coinbase(height=template["height"], extra_output_script=script)
     coinbase.vout[0].nValue = template["coinbasevalue"]
     coinbase.rehash()
     block = create_block(tmpl=template, coinbase=coinbase, txlist=[tx["data"] for tx in template["transactions"]])
@@ -155,7 +156,7 @@ def mine_proposal(rpc):
     return block.hash
 
 
-def run_schedule(build, data, report):
+def run_schedule(build, data, report, *, proposal=PROPOSAL):
     with node(build, data) as rpc:
         check(rpc, report, 0, "defined", "defined")
         rpc.createwallet("test", False, False, "", False, True, True)
@@ -171,11 +172,11 @@ def run_schedule(build, data, report):
         require(report["steps"][-1]["signals"] == THRESHOLD, "Unexpected signal count")
         advance(rpc, ACTIVATION - 2)
         check(rpc, report, ACTIVATION - 2, "locked_in", "locked_in")
-        mine_proposal(rpc)
+        mine_proposal(rpc, proposal)
         require(rpc.getlip005info()["slots"][7] is None, "Preactivation proposal was accepted")
         funding = rpc.sendtoaddress(rpc.getnewaddress("", "mweb"), 1)
         check(rpc, report, ACTIVATION - 1, "locked_in", "active")
-        block = mine_proposal(rpc)
+        block = mine_proposal(rpc, proposal)
         check(rpc, report, ACTIVATION, "active", "active")
         mined = rpc.getblock(block, 2)
         require(tx_from_hex(mined["tx"][-1]["hex"]).hogex and funding in [t["txid"] for t in mined["tx"]],

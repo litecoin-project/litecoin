@@ -6,10 +6,12 @@
 #include <chainparamsbase.h>
 #include <clientversion.h>
 #include <lip005_view.h>
+#include <node/lip007_journal.h>
 #include <streams.h>
 #include <sync.h>
 #include <test/util/chainstate.h>
 #include <test/util/setup_common.h>
+#include <util/strencodings.h>
 #include <util/system.h>
 #include <validation.h>
 
@@ -193,10 +195,54 @@ BOOST_FIXTURE_TEST_CASE(mainnet_sized_threshold_and_competing_branches, BasicTes
             auto* later = chain.Period(delayed, START + 4 * PERIOD, 0);
             CheckState(params, cache, later, ThresholdState::ACTIVE);
             BOOST_CHECK_EQUAL(cache.StateSinceHeight(later, params, PEG), 5 * PERIOD);
+
+            // The last LOCKED_IN block cannot begin a journal. An equal-height
+            // fork can still be waiting when the other branch is enforcing.
+            using lip007::PegJournal;
+            BOOST_CHECK(!PegJournal::DeploymentHeight(*active, params, cache));
+            auto* enforcing = chain.Period(active, START + 4 * PERIOD, 0);
+            BOOST_CHECK(PegJournal::DeploymentHeight(*enforcing->GetAncestor(4 * PERIOD), params, cache) == 4 * PERIOD);
+            BOOST_CHECK(PegJournal::DeploymentHeight(*enforcing, params, cache) == 4 * PERIOD);
+            BOOST_CHECK(!PegJournal::DeploymentHeight(*later, params, cache));
+            auto* late_tip = chain.Period(later, START + 5 * PERIOD, 0);
+            BOOST_CHECK(PegJournal::DeploymentHeight(*late_tip, params, cache) == 5 * PERIOD);
             cache.Clear();
+            BOOST_CHECK(PegJournal::DeploymentHeight(*late_tip, params, cache) == 5 * PERIOD);
             CheckState(params, cache, delayed, ThresholdState::LOCKED_IN);
             CheckState(params, cache, active, ThresholdState::ACTIVE);
         }
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(lip007_journal_isolates_private_schedules, BasicTestingSetup)
+{
+    const fs::path base{"base"};
+    const uint256 network{1}, registration{2};
+    const auto directory = [&](const Consensus::Params& params) {
+        const auto tip = lip005::Snapshot::ForTip(params, 10, uint256{3}, {});
+        return lip007::PegJournal::Directory(base, network, registration, tip.schedule);
+    };
+
+    ArgsManager args;
+    args.ForceSetArg("-lip005height", "1");
+    const auto regtest = CreateChainParams(args, CBaseChainParams::REGTEST);
+    const auto& fixed = regtest->GetConsensus();
+    const auto original = base / "sidechains" / fs::PathFromString(HexStr(network)) / fs::PathFromString(HexStr(registration));
+    BOOST_CHECK(directory(fixed) == original);
+    CBlockIndex genesis, first;
+    first.pprev = &genesis;
+    first.nHeight = 1;
+    VersionBitsCache cache;
+    BOOST_CHECK(!lip007::PegJournal::DeploymentHeight(genesis, fixed, cache));
+    BOOST_CHECK(lip007::PegJournal::DeploymentHeight(first, fixed, cache) == 1);
+
+    for (const bool by_height : {false, true}) {
+        auto params = TestSchedule(by_height);
+        const auto path = directory(params);
+        BOOST_CHECK(path != original);
+        BOOST_CHECK(path != directory(TestSchedule(!by_height)));
+        params.vDeployments[PEG].bit++;
+        BOOST_CHECK(path != directory(params));
     }
 }
 

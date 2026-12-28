@@ -2,6 +2,8 @@
 
 **Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP007 registration. The fixed `-lip005height` option and v3 sidechain remain regtest-only. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
 
+`-lip007registration=<id>` selects one v3 instance on regtest with either an explicit `-lip005height` in the ordinary build or a private BIP9 or BIP8 schedule in the corresponding rehearsal build. The disabled control and ordinary regtest without a configured height reject this option. A [registration vote](implementation.md#running-a-v3-sidechain) must still succeed before the instance becomes eligible.
+
 ## Choose one LIP005 schedule before release
 
 Both experiments use 8,064-block periods aligned from genesis, 6,048 valid signals and a full locked-in period. The node evaluates the candidate parent's actual ancestry. A reorganization can therefore change readiness at the same height. The [current proposal](lip-005.md#soft-fork-proposal) specifies the time-based path.
@@ -72,9 +74,77 @@ All three patched daemons must reject `-lip005height=1` at startup with the rehe
 
 The two trial schedules start at block 8,064 under the test clock. They signal for exactly 6,048 blocks and abstain for the remainder of the period. Lock-in begins at 16,128. The template at tip 24,191 must require `lip005` for the next block. A proposal at 24,191 has no effect. The same proposal at 24,192 must appear in slot 7 alongside the first MWEB block, its peg-in and HogEx. The script disconnects and restores this block, restarts and verifies the full history. These heights and the placeholder proposal belong only to the test.
 
+### LIP007 end-to-end rehearsals
+
+Reuse the two private regtest builds from the [full-period daemon rehearsals](#full-period-daemon-rehearsals). Run the [LIP007 script](../../contrib/lip007_rehearsal.py) from the source root once per mode. Give each run a fresh output directory. The script mines the v3 registration from [the lifecycle fixture](vectors.json) in slot 7 and derives the registration ID from the mined proposal.
+
+```sh
+set -eu
+for mode in bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B contrib/lip007_rehearsal.py --mode "$mode" \
+    --bindir "$dir/src" --output "$dir/lip007"
+done
+```
+
+To test delayed activation, repeat both runs with `--delayed`. The first signaling period falls one vote short with 6,047 signals. Check that LIP005 ignores the proposal at the first MWEB block, 24,192, and accepts it one period later.
+
+```sh
+set -eu
+for mode in bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B contrib/lip007_rehearsal.py --mode "$mode" \
+    --bindir "$dir/src" --output "$dir/lip007-delayed" --delayed
+done
+```
+
+| Private BIP9 or BIP8 run | First enforcing block and proposal | Registration decision |
+| --- | ---: | ---: |
+| Standard | 24,192 | 32,256 |
+| Delayed | 32,256 | 40,320 |
+
+Check that 4,033 approvals leave the sidechain ineligible until the 8,064-block registration window closes. Disconnecting the deciding block should return the instance to `proposed`. Restoring it should restore the active instance and its reference.
+
+The observer reindexes the primary's raw Litecoin blocks in a fresh data directory. It has no copy of the wallet or sidechain journal. Both Litecoin nodes accept the same locally submitted blocks. The observer receives LIP007 blocks over a separate loopback connection. The primary also disconnects the first enforcing block and its descendants, restarts before enforcement, and restores the registration before funding it.
+
+The script verifies the following conditions. After it exits successfully, `result.json` records the block IDs, fee amounts, withdrawal requests, votes and final tips.
+
+- The 1 LTC Vault-in is pending at 23 confirmations and spendable at 24.
+- The native PoW and AuxPoW miners collect 100% of their respective transaction fees of 25,000 and 30,000 litoshis. Each reward becomes spendable after 100 sidechain blocks. Each miner spends the reward and receives it back before requesting a withdrawal.
+- One bundle covers the depositor and both miners. It remains pending at 52,599 votes and becomes authorized at 52,600. The three wallet outputs total 99,997,000 litoshis. The Litecoin miner receives 3,000 litoshis and the vault is empty.
+- `payout_rollback` and `payout_restart` confirm that both nodes restored the same paid requests and the wallet credited each output once.
+
+### Drivechain peer rehearsals
+
+Use [the peer runner](../../contrib/lip007_peers.py) with the same two private regtest builds. Start each run with a new output directory. The runner creates two data directories and disposable wallets. It uses separate loopback connections for Litecoin and LIP007. The observer starts at genesis with no copied blocks, wallet or journal. Only the block producer receives each new block through RPC.
+
+```sh
+set -eu
+for mode in bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B contrib/lip007_peers.py --mode "$mode" \
+    --bindir "$dir/src" --output "$dir/peers"
+  python3 -B contrib/lip007_peers.py --mode "$mode" \
+    --bindir "$dir/src" --output "$dir/peers-delayed" --delayed
+done
+```
+
+Each run follows the same registration schedule as the end-to-end rehearsal and checks the following steps.
+
+1. Alternate native PoW and AuxPoW with two transfers per fee-paying block for 120 blocks. Compare both job targets at every height, including retargets at 61, 121 and 181. Replaying selected blocks must leave balances unchanged. After maturity the native miner holds 600,000 litoshis and the AuxPoW miner holds 1,200,000.
+2. Download the Litecoin history and 223 LIP007 blocks over the two peer connections. Relay transactions in both directions. The observer adds 1 LTC to the existing 1 LTC vault. Stop the observer while the primary adds three Litecoin blocks and two sidechain blocks, then check that both tips converge.
+3. Alternate the node mining the bundle votes. At 52,600 approvals, compare the payout templates. Three wallets receive 599,000, 1,199,000 and 10,000,000 litoshis. The Litecoin miner receives 12,000 and the replacement vault retains 188,190,000.
+4. Disconnect and reconnect the payout. Each miner wallet then spends only its own output with a 2,000-litoshi fee. Verify the third output, the remaining accounts and the maturity of the fees earned during peer relay.
+5. Restart both nodes offline, check the persisted tips and balances, run `verifychain 4 0` on each and compare UTXO digests. A completed `result.json` has both `offline_restart` and `verifychain` set to true.
+
 ### Recovery and upgrade
 
 The local fixed-height snapshot keeps its v1 encoding. Versionbits histories use a v2 **local database record** that binds the network, period, threshold, bit and both time and height settings. This leaves the v3 wire fixtures unchanged. The tracking height is only an earliest possible bound. Enforcement and the RPC activation height follow the selected branch.
+
+Keep the [LIP007 journal](implementation.md#instance-identity-and-peer-selection) with its deployment. Only versionbits histories insert a schedule digest between the network genesis and registration directories. After a restart, check that the journal uses the actual LIP005 activation height on that branch, including any delay.
 
 Stop the node before copying its data. Changing the deployment requires a rebuild from genesis. Choose the option based on what the previous run recorded.
 

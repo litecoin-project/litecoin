@@ -477,11 +477,13 @@ class LIP005DeploymentTest(BitcoinTestFramework):
                 "Error: -lip005height is only available on regtest")
         self.log.info("Require explicit loopback endpoints and a scoped sidechain instance")
         registration = "-lip007registration=" + "ab" * 32
-        for args in ([registration], ["-lip005height=1", registration[:-2]],
+        disabled.assert_start_raises_init_error(
+            [registration], "Error: -lip007registration requires regtest with -lip005height or a private LIP005 versionbits schedule")
+        for args in (["-lip005height=1", registration[:-2]],
                      ["-lip005height=1", registration[:-2] + "AB"],
                      ["-lip005height=1", registration, registration]):
             disabled.assert_start_raises_init_error(
-                args, "Error: -lip007registration requires -lip005height and one 32-byte lowercase wire-order ID")
+                args, "Error: -lip007registration requires one 32-byte lowercase wire-order ID")
         disabled.assert_start_raises_init_error(
             ["-lip007bind=127.0.0.1:11111", "-lip007bind=127.0.0.1:22222"],
             "Error: Only one -lip007bind endpoint is supported")
