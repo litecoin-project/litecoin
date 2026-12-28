@@ -58,6 +58,8 @@ DIST_CONTRIB = \
 	       $(top_srcdir)/contrib/lip007_compare.py \
 	       $(top_srcdir)/contrib/lip007_replay.py \
 	       $(top_srcdir)/contrib/lip007_work.py \
+	       $(top_srcdir)/contrib/test_lip005_rehearsal.py \
+	       $(top_srcdir)/contrib/test_lip007_replay.py \
 	       $(top_srcdir)/contrib/test_lip007_work.py \
 	       $(top_srcdir)/contrib/test_lip007_compare.py \
 	       $(top_srcdir)/contrib/test_lip007_qualification.py \
@@ -97,6 +99,8 @@ dist-hook:
 	test -s "$(top_distdir)/contrib/lip007_compare.py"
 	test -s "$(top_distdir)/contrib/lip007_replay.py"
 	test -s "$(top_distdir)/contrib/lip007_work.py"
+	test -s "$(top_distdir)/contrib/test_lip005_rehearsal.py"
+	test -s "$(top_distdir)/contrib/test_lip007_replay.py"
 	test -s "$(top_distdir)/contrib/test_lip007_work.py"
 	test -s "$(top_distdir)/contrib/test_lip007_compare.py"
 	test -s "$(top_distdir)/contrib/test_lip007_qualification.py"

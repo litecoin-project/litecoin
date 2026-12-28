@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from lip005.profile_config import NETWORKS, parse_profile
-from lip005_rehearsal import CLOCK, print_test_patch, trial_profile
+from lip005_rehearsal import (
+    CLOCK, advance_trial, deployment, fund_mweb, print_test_patch, trial_profile, verify_deployment,
+)
 from lip007_candidate import candidate
 from lip007_peers import next_target, run as peer_run
 from lip007_rehearsal import (
@@ -202,6 +204,60 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual(submit_job((rpc,), report, job), solved + bytes(4))
         rpc.submitlip007work.assert_called_once_with(report["scope"], "trial", nonce.hex())
         self.assertEqual(report["work"]["native"], dict(jobs=1, tries=1526, peak=1526))
+
+    def test_custom_registration_and_schedule(self):
+        configuration = deployment("bip8", bit=9, start_height=8065, timeout_height=40320)
+        for slot, name in ((0, "A"), (255, "Z" * 32)):
+            for profile in (None, trial()[0]):
+                with self.subTest(slot=slot, profile=profile):
+                    report = trial_report("bip8", False, profile, slot=slot, name=name, schedule=configuration)
+                    self.assertEqual(report["first_signal_height"], 16128)
+                    self.assertEqual(report["activation_target"], 32256)
+                    self.assertEqual(report["schedule"], configuration)
+                    payload = bytes(proposal_script(report))
+                    self.assertEqual(payload[:3], bytes([0x6a, 0x4c, 75 + len(name)]))
+                    self.assertEqual(payload[3:11], b"LIP5\x01\x01" + bytes([slot, len(name)]))
+                    self.assertEqual(payload[11:-67], name.encode("ascii"))
+                    if profile:
+                        self.assertEqual(payload.hex(), profile.registration_script(slot, name))
+                    else:
+                        self.assertEqual(payload[-67:], bytes.fromhex(PROFILE["registration_script"])[-67:])
+        for choice in (dict(slot=-1), dict(slot=256), dict(slot=True), dict(name=""),
+                       dict(name="x" * 33), dict(name="bad\nname"), dict(name="\u00e9")):
+            with self.subTest(choice=choice), self.assertRaises(ValueError):
+                trial_report("bip9", False, None, **choice)
+
+    def test_schedule_boundaries_and_binary_mismatch(self):
+        short = deployment("bip9", bit=8, start_time=1890000000, timeout=1890007000)
+        report = trial_report("bip9", True, None, schedule=short)
+        self.assertLess(report["base_time"] + 2688, short["timeout"])
+        self.assertGreaterEqual(report["base_time"] + 1344, short["start_time"])
+        rpc = Mock()
+        status = dict(short)
+        rpc.getdeploymentinfo.return_value = {"deployments": {"lip005": {"type": "bip9", "bip9": status}}}
+        verify_deployment(rpc, report)
+        for key in short:
+            with self.subTest(key=key), patch.dict(status, {key: short[key] + 1}), self.assertRaisesRegex(
+                    AssertionError, "Wrong deployment parameter"):
+                verify_deployment(rpc, report)
+        for mode, options in (("bip8", dict(timeout_height=16128)),
+                              ("bip9", dict(start_time=1890000000, timeout=1890000100))):
+            with self.subTest(mode=mode), self.assertRaisesRegex(AssertionError, "first tally"):
+                trial_report(mode, True, None, schedule=deployment(mode, **options))
+        with self.assertRaisesRegex(AssertionError, "clock"):
+            peer_run(None, None, "bip9", False, schedule=deployment("bip9", start_time=2**32 - 120001))
+
+    def test_first_mweb_funding_is_reused_at_later_lock_in(self):
+        report = trial_report("bip8", False, None, schedule=deployment("bip8", start_height=16128))
+        rpc = Mock()
+        rpc.getblockcount.return_value = report["first_signal_height"] + 8064 - 1
+        rpc.sendtoaddress.return_value = "funding"
+        fund_mweb(rpc, report)
+        with patch("lip005_rehearsal.advance"), patch("lip005_rehearsal.mine_proposal") as mine:
+            advance_trial(rpc, report, report["activation_target"] - 2)
+        self.assertEqual(report["mweb_pegin"], "funding")
+        rpc.sendtoaddress.assert_called_once()
+        mine.assert_called_once_with(rpc, None)
 
     def test_retarget_prediction(self):
         self.assertEqual(next_target(100, 999, 100, 1), 25)

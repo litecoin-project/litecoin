@@ -9,10 +9,11 @@ import socket
 import struct
 import time
 
-from lip005_rehearsal import require, trial_profile
+from lip005_rehearsal import require
+from lip007_replay import write_capture
 from lip007_rehearsal import (
-    DEFAULT_TRIES, END_CLOCK, SHARE, add_trial_options, balances, child, deposit, key, mine, peg, publish,
-    register, save, service_node, submit_job, synced, template_block, trial_report, vote,
+    SHARE, add_trial_options, balances, child, deposit, key, mine, peg, publish,
+    register, save, service_node, submit_job, synced, template_block, trial_options, trial_report, vote,
 )
 from test_framework.lip007 import HEADER, check_owned_payout
 from test_framework.messages import COIN, hash256
@@ -20,7 +21,6 @@ from test_framework.script import CScript, OP_RETURN
 from test_framework.util import assert_equal, wait_until_helper
 
 HOST = "127.0.0.1"
-PEER_CLOCK = END_CLOCK + 7000
 MINERS = ("native", "auxpow")
 REWARDS = {"native": 600000, "auxpow": 1200000}
 MATURITY = 100
@@ -83,7 +83,7 @@ def alternating(build, root, report):
             target = int.from_bytes(bytes.fromhex(profile["initial_target"]), "little")
             limit = int.from_bytes(bytes.fromhex(profile["limit"]), "little")
         expected = (epoch - 1) * spacing
-        first = epoch_start = report.get("start_time", END_CLOCK)
+        first = epoch_start = report.get("start_time", report["end_time"])
         # In a two-block epoch the deposit children are exactly one
         # configured interval apart, so the first retarget is unchanged.
         interval = spacing if "profile" in report else 30
@@ -170,7 +170,7 @@ def peer(build, root, report, primary, ports=None):
         else:
             args.append(f"-lip007connect={HOST}:{sidechain}")
     path = root / ("primary" if primary else "observer")
-    with service_node(build, path, report, fallback=PEER_CLOCK, extra_args=args) as rpc:
+    with service_node(build, path, report, fallback=report["end_time"] + 7000, extra_args=args) as rpc:
         assert_equal(rpc.getpeerinfo(), [])
         if ports:
             assert_equal(rpc.setnetworkactive(True), True)
@@ -266,7 +266,7 @@ def relay_litecoin(sender, receiver, report, txid):
     for _ in range(RELAY_ATTEMPTS):
         if txid in receiver.getrawmempool():
             return
-        report["clock"] = report.get("clock", PEER_CLOCK) + RELAY_STEP
+        report["clock"] = report.get("clock", report["end_time"] + 7000) + RELAY_STEP
         require(report["clock"] <= report.get("clock_limit", 2**32 - 1), "Relay exceeds the regtest mock clock")
         for rpc in (sender, receiver):
             rpc.setmocktime(report["clock"])
@@ -585,7 +585,7 @@ def mature(a, b, report):
         producer, other = (a, b) if i % 2 == 0 else (b, a)
         for _ in range(goal - current):
             if "profile" not in report:
-                report["clock"] = report.get("clock", PEER_CLOCK) + 60
+                report["clock"] = report.get("clock", report["end_time"] + 7000) + 60
                 producer.setmocktime(report["clock"])
                 other.setmocktime(report["clock"])
             child((producer,), report, report["control"], clock_peer=other)
@@ -618,17 +618,24 @@ def offline_verify(build, root, report):
             first, second = pool.map(verify, (a, b))
         assert_equal(first, second)
         assert_equal(first["bestblock"], report["final"]["tips"]["litecoin"])
+        for role, rpc in (("primary", a), ("observer", b)):
+            write_capture(root / role, rpc, report)
     report.update(offline_restart=True, verifychain=True, utxos=first)
     save(root, report)
     print("PASS", report["mode"], "offline restart, histories and UTXO digests", first["height"], flush=True)
 
 
-def run(build, root, mode, delayed, profile=None, *, max_tries=DEFAULT_TRIES, solver=None):
+def run(build, root, mode, delayed, profile=None, **settings):
     require(profile is None or profile.aux, "Alternating peer test requires AuxPoW")
     # The second fee at height 227 matures at 327. Reserve clock space for
     # the funding transaction, top-up and two independent payout spends.
-    report = trial_report(mode, delayed, profile, max_tries=max_tries, solver=solver,
-                          children=227 + MATURITY, relay_seconds=4 * RELAY_ATTEMPTS * RELAY_STEP)
+    report = trial_report(mode, delayed, profile, children=227 + MATURITY,
+                          relay_seconds=4 * RELAY_ATTEMPTS * RELAY_STEP, **settings)
+    if profile is None:
+        # The frozen workload uses a fixed peer offset, then minute steps
+        # during maturity, plus the same four transaction relay allowances.
+        require(report["end_time"] + 7000 + MATURITY * 60 + 4 * RELAY_ATTEMPTS * RELAY_STEP < 2**32,
+                "Peer workload exceeds the regtest mock clock")
     root.mkdir(mode=0o700, parents=True)
     for stage in (register, alternating, bootstrap, exercise_peers, approvals, payments, offline_verify):
         stage(build, root, report)
@@ -645,4 +652,4 @@ if __name__ == "__main__":
     if options.output.exists():
         parser.error("--output must be a new directory")
     run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed,
-        trial_profile(parser, options.profile, options.profile_network), max_tries=options.max_tries, solver=options.solver)
+        **trial_options(parser, options))

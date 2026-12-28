@@ -89,11 +89,15 @@ class Profile(NamedTuple):
         return bytes.fromhex(self.genesis + self.rules) + pack("<HB", self.algorithm, self.aux)
 
     def registration_script(self, slot, name):
-        require(type(slot) is int and 0 <= slot <= 255, "Invalid registration slot")
-        require(isinstance(name, str) and re.fullmatch("[ -~]{1,32}", name), "Invalid registration name")
-        body = b"LIP5\x01\x01" + bytes([slot, len(name)]) + name.encode("ascii") + self.commitment
-        # Payloads of 76 through 107 bytes always require OP_PUSHDATA1.
-        return (b"\x6a\x4c" + bytes([len(body)]) + body).hex()
+        return encode_registration(slot, name, self.commitment)
+
+
+def encode_registration(slot, name, commitment):
+    require(type(slot) is int and 0 <= slot <= 255, "Invalid registration slot")
+    require(isinstance(name, str) and re.fullmatch("[ -~]{1,32}", name), "Invalid registration name")
+    body = b"LIP5\x01\x01" + bytes([slot, len(name)]) + name.encode("ascii") + commitment
+    # Payloads of 76 through 107 bytes always require OP_PUSHDATA1.
+    return (b"\x6a\x4c" + bytes([len(body)]) + body).hex()
 
 
 def parse_profile(obj, expected_network=None):

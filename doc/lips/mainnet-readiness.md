@@ -88,11 +88,43 @@ python3 -B contrib/lip007_peers.py --mode bip9 --profile "$lab/trial.json" \
 
 Both runners validate the file's network against regtest by default. For a synthetic candidate bound to another network, pass `--profile-network main` or `--profile-network test` to **both** the patch generator and the runner. This only selects the source file's expected Litecoin genesis. The disposable node still accepts regtest only. All seven work and timing fields stay unchanged. The regtest network binding determines the manifest, rules digest, sidechain genesis and registration. Compare `source_profile` and `profile` in `result.json` separately. Use the regtest binding and digest for any local pool policy. A successful run gives no approval to public parameters.
 
-The private deployment retains its original voting clock. The first candidate child uses the later of 1,700,120,000 and the candidate genesis time plus one second. Each additional child advances both connected peers by the configured spacing. Litecoin transaction relay can add five-second steps. Restarts use the current simulated time. The runner checks that the planned workload fits a 32-bit mock clock, including up to 1,600 seconds for four peer relays. Private nodes allow the resulting tip age and peer time jumps. The `clock_limit` field records the latest planned time.
+The private deployment retains its original voting clock. The first candidate child uses the later of the deployment clock plus 110,000 seconds and the candidate genesis time plus one second. The default deployment clock is 1,700,010,000. Each additional child advances both connected peers by the configured spacing. Litecoin transaction relay can add five-second steps. Restarts use the current simulated time. The runner checks that the planned workload fits a 32-bit mock clock, including up to 1,600 seconds for four peer relays. Private nodes allow the resulting tip age and peer time jumps. The `clock_limit` field records the latest planned time.
 
 Both runners accept `--max-tries` from 1 to 4,294,967,296 per job, defaulting to 1,000. The built-in solver counts from nonce zero. Exhaustion stops the trial with the original target intact. The `work` record reports the budget, accepted jobs, total attempts and peak attempts per job for each mode. Use measured hardware rates separately when evaluating production settings.
 
 For harder jobs, `--solver /path/to/executable` starts a local program once per proof with a 300-second timeout. It reads one JSON object on standard input with `mode` (`native` or `auxpow`), `algorithm` (1 for Scrypt, 2 for SHA256d), `header` (wire hex), `target` (32-byte little-endian hex) and `max_tries`. Auxiliary work uses an 80-byte Litecoin header and the stricter of both targets. Return only `{"nonce": 42, "tries": 43}` with the actual unsigned nonce and attempt count. The runner replaces the final eight native or four parent bytes in little-endian order, checks the bounds and recomputes the proof before submission. Attempt counts from external programs are self-reported.
+
+### Custom private schedules and registrations
+
+The examples below use the original private defaults. To change the deployment, pass the same schedule arguments to `lip005_rehearsal.py --print-patch` and each live runner using that binary. Always rebuild a fresh disposable copy when parameters change. The disabled control accepts no schedule parameters. These options never configure a public daemon.
+
+| Option | Private default | Meaning |
+| --- | --- | --- |
+| `--bit` | 6 | A free regtest versionbit from 0 through 28. Bits 2, 4, 5 and 28 belong to other deployments. |
+| `--start-time`, `--timeout` | 1700000000, start plus 31536000 | BIP9 start and absolute timeout in Unix seconds. |
+| `--start-height`, `--timeout-height` | 8064, no timeout | BIP8 start and optional forced lock-in height. |
+
+The 8,064-block period and 6,048-signal threshold stay fixed. A BIP8 start at 8,065 begins signaling at 16,128. The first possible enforcement then moves to 32,256. MWEB still activates at 24,192, so the runner funds its first HogEx separately. BIP9 adjusts the private clock to reach the requested start at the first period boundary. Allow time for a missed vote when using `--delayed`, `--pruned` or `--competing`. A BIP9 timeout or forced BIP8 lock-in at the first tally makes those scenarios impossible.
+
+The live runners accept `--slot` from 0 through 255 and `--name` of 1 through 32 printable ASCII characters. The default slot is 7. The frozen LIP007 fixture uses `Regtest`, while a candidate and the standalone LIP005 placeholder use `Trial`. These choices affect the mined proposal. They require a fresh history but no rebuild. The runner checks the selected slot, proposal bytes and derived registration ID. Check `schedule`, `first_signal_height`, `activation_target`, `slot` and `name` in `result.json`. The target is the earliest expected enforcing block. A delayed run records the actual enforcing height in `deployment`.
+
+For example, generate a patch for a synthetic BIP8 candidate using the profile from [the preceding example](#rehearse-a-production-format-candidate).
+
+```sh
+set -- --mode bip8 --bit 9 --start-height 8065 --timeout-height 40320 --profile "$lab/trial.json"
+python3 -B contrib/lip005_rehearsal.py "$@" --print-patch > "$lab/later.patch"
+```
+
+Apply `later.patch` to a fresh `$lab/later` build as described [below](#full-period-daemon-rehearsals). Then run the funded fork scenario and replay the selected history on a copy.
+
+```sh
+python3 -B contrib/lip007_rehearsal.py "$@" --bindir "$lab/later/src" \
+  --slot 0 --name "Height trial" --max-tries 20000 --competing --output "$lab/later-run"
+python3 -B contrib/lip007_replay.py --bindir "$lab/later/src" \
+  --source "$lab/later-run/primary" --extend 60 --max-tries 20000 > "$lab/later-replay.json"
+```
+
+For a timed test, substitute `--mode bip9 --bit 8 --start-time 1890000000 --timeout 1921536000` for the BIP8 arguments at both build and run time. Rebuild in another directory and use separate output paths.
 
 ### Snapshot and replay benchmarks
 
@@ -115,6 +147,10 @@ python3 -B contrib/lip007_replay.py --bindir src --source "$run/accounts/node0" 
   --clock 1700080000 --extend 1000 > "$run/replay.json"
 ```
 
+Successful unpruned BIP8 and BIP9 lifecycle and peer runs write `lip007-replay.json` under each node directory. The competing-history run writes it under `primary` only. Supply the stopped node directory and the matching private binary. The capture pins the schedule, network, registration, profile and clock. Replay selects the schedule-specific journal, checks the proposal and active deployment and compares both tips, work, vault and UTXO digest. This includes a fully paid vault with no remaining outpoint.
+
+For these captures, omit `--clock` to use the saved time, or supply a later mock time. Omit `--extend` to replay without mining. Extensions use the captured native algorithm and spacing, and the target returned for each job. Pass `--max-tries` and an optional `--solver` explicitly. A capture cannot select an executable. Only the original fixed-height capture requires `--clock` and uses `-lip005height=1`. Pruned nodes lack the full raw block history needed for this benchmark.
+
 [Replay](../../contrib/lip007_replay.py) uses isolated temporary directories and disabled networking and wallets. It checks the source capture on a copy, extends only that copy, rebuilds a second Litecoin database from the raw block files with `-assumevalid=0` and attaches the journal. It checks the rebuilt view and one more restart against the extended copy, running `verifychain 4 0` on both. Keep the input stopped for the entire run. A missing journal, a shorter recovered tip or disagreement with the capture fails the run.
 
 Compare reindex wall time, startup through RPC readiness, verification time and file sizes after shutdown. On Linux the RSS field is the daemon's high-water mark through the snapshot, excluding reindex and subsequent verification. A missing measurement is null. Database compaction, filesystem cache and concurrent jobs affect these numbers. File sizes are logical bytes. Compare the same capture across builds. Repeat with larger account counts, different fork depths, outstanding withdrawals and long-running nodes before estimating production capacity.
@@ -131,6 +167,8 @@ src/test/test_litecoin --run_test='mweb_admission_tests,rpc_tests,scriptpubkeyma
 python3 -B contrib/lip005/test_pool.py
 python3 -B contrib/test_lip007_compare.py
 python3 -B contrib/test_lip007_qualification.py
+python3 -B contrib/test_lip005_rehearsal.py
+python3 -B contrib/test_lip007_replay.py
 python3 -B contrib/test_lip007_work.py
 python3 -B doc/lips/check_vectors.py
 python3 -B -m unittest discover -s doc/lips -p 'test_*.py'
@@ -178,13 +216,13 @@ done
 
 All three patched daemons must reject `-lip005height=1` at startup with the rehearsal-specific error. The script checks this before starting each daemon without the override. The disabled control must omit LIP005 from deployment and template signaling and leave all 256 slots empty after mining a proposal at height 1. To repeat a run with an already patched build, use a new `--output` directory. Each successful run writes `result.json` there.
 
-The two trial schedules start at block 8,064 under the test clock. They signal for exactly 6,048 blocks and abstain for the remainder of the period. Lock-in begins at 16,128. The template at tip 24,191 must require `lip005` for the next block. A proposal at 24,191 has no effect. The same proposal at 24,192 must appear in slot 7 alongside the first MWEB block, its peg-in and HogEx. The script disconnects and restores this block, restarts and verifies the full history. These heights and the placeholder proposal belong only to the test.
+The two default trial schedules start at block 8,064 under the test clock. They signal for exactly 6,048 blocks and abstain for the remainder of the period. Lock-in begins at 16,128. The template at tip 24,191 must require `lip005` for the next block. A proposal at 24,191 has no effect. The same proposal at 24,192 must appear in slot 7 alongside the first MWEB block, its peg-in and HogEx. The script disconnects and restores this block, restarts and verifies the full history. These heights and the placeholder proposal belong only to the test.
 
 The private BIP8 and BIP9 runs also compare the default and [opted-in pool policies](../../contrib/lip005/README.md#opt-in-to-lip005-signaling) against the same parent. They assemble the first opted-in template, check the final block through proposal mode, mine it and require a count of one. This block contributes to the 6,048 signals. Check `first_pool_signal` and each step's `pool_signal_bit` in the report. Neither policy sends early peg instructions.
 
 ### LIP007 end-to-end rehearsals
 
-Reuse the two private regtest builds from the [full-period daemon rehearsals](#full-period-daemon-rehearsals). Run the [LIP007 script](../../contrib/lip007_rehearsal.py) from the source root once per mode. Give each run a fresh output directory. The script mines the v3 registration from [the lifecycle fixture](vectors.json) in slot 7 and derives the registration ID from the mined proposal.
+Reuse the two private regtest builds from the [full-period daemon rehearsals](#full-period-daemon-rehearsals). Run the [LIP007 script](../../contrib/lip007_rehearsal.py) from the source root once per mode. Give each run a fresh output directory. By default the script mines the v3 registration from [the lifecycle fixture](vectors.json) in slot 7 and derives the registration ID from the mined proposal.
 
 ```sh
 set -eu
@@ -196,7 +234,7 @@ do
 done
 ```
 
-To test delayed activation, repeat both runs with `--delayed`. The first signaling period falls one vote short with 6,047 signals. Check that LIP005 ignores the proposal at the first MWEB block, 24,192, and accepts it one period later.
+To test delayed activation, repeat both runs with `--delayed`. The first signaling period falls one vote short with 6,047 signals. Check that LIP005 ignores the proposal at the original activation target (24,192 by default) and accepts it one period later.
 
 ```sh
 set -eu
@@ -238,7 +276,7 @@ do
 done
 ```
 
-The test credits 1 LTC on the branch that enforces LIP005 at 24,192. It then forks before the 6,048th signal at 14,111. The competing branch receives 6,047 signals in that period, enforces at 32,256 and proposes the same v3 profile in slot 7 under a different registration ID.
+With default settings the test credits 1 LTC on the branch that enforces LIP005 at 24,192. It then forks before the 6,048th signal at 14,111. The competing branch receives 6,047 signals in that period, enforces at 32,256 and proposes the same v3 profile in slot 7 under a different registration ID.
 
 At height 32,280, both tips have equal work. The test uses `preciousblock` to switch between them. On the delayed branch the original vault output must be absent and the original account unavailable, including after restart. Returning to the funded branch must restore the exact sidechain tip, vault outpoint and spendable balance. The test extends that branch by one Litecoin block and one sidechain block, restarts and checks that the owner still holds exactly 1 LTC. The `competing` entry in `result.json` records both fork tips, the replacement ID and the recovered tips.
 
@@ -283,7 +321,7 @@ Bring the two JSON reports together and run `python3 -B contrib/lip007_compare.p
 
 ### Physical pruning after delayed activation
 
-Run `contrib/lip007_rehearsal.py` with `--pruned` instead of `--delayed` for each private schedule. Include `--profile` when the disposable build uses a candidate. This test misses lock-in by one signal, registers at height 32,256 and decides the vote at 40,320. It uses small regtest block files and manual pruning. After funding and a clean restart it requests pruning through the tip. The file containing block 32,256 must be gone, and block 40,320 must still be readable. Check that another restart and a disconnect and reconnect of the deciding block restore the original funded tips, spendable balance and vault.
+Run `contrib/lip007_rehearsal.py` with `--pruned` instead of `--delayed` for each private schedule. Include `--profile` when the disposable build uses a candidate. With default settings this test misses lock-in by one signal, registers at height 32,256 and decides the vote at 40,320. It uses small regtest block files and manual pruning. After funding and a clean restart it requests pruning through the tip. The file containing block 32,256 must be gone, and block 40,320 must still be readable. Check that another restart and a disconnect and reconnect of the deciding block restore the original funded tips, spendable balance and vault.
 
 ```sh
 for mode in bip9 bip8
