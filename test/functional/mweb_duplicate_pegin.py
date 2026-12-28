@@ -75,7 +75,7 @@ class MWEBDuplicatePeginTest(BitcoinTestFramework):
         spend_utxo = next(
             utxo for utxo in wallet.listunspent()
             if utxo["spendable"]
-            and not utxo.get("address", "").startswith("tmweb")
+            and not utxo.get("address", "").startswith("rmweb")
             and utxo["confirmations"] > 100
             and int(utxo["amount"] * COIN) > spend_amount + fee
         )
