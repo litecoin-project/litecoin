@@ -20,8 +20,10 @@ to descriptor wallets and partially signed transactions (PSBTs). It improves
 synchronization, block validation and wallet recovery. Mainnet is enabled
 by default.
 
-See the [Bitcoin Core 24.0.1 notes](release-notes/release-notes-24.0.1.md)
-for upstream changes. Litecoin's transaction replacement defaults differ.
+Litecoin Core is based on
+[Bitcoin Core 24.0.1](release-notes/release-notes-24.0.1.md) and includes
+selected fixes from Bitcoin Core 24.1 and 24.2. Litecoin keeps its own
+[transaction replacement defaults](#transaction-replacement-defaults).
 
 [Report bugs on GitHub](https://github.com/litecoin-project/litecoin/issues).
 
@@ -62,9 +64,11 @@ backup and may create separate `_watchonly` and `_solvables` wallets.
 Encrypted wallet migration is currently unsupported. Back up all resulting
 wallets after migration and keep the original backup for recovery.
 
-Migration preserves MWEB history, receiving addresses, imported keys, and
-labels. Failed migration restores the legacy backup without removing shared
-wallet directories. See [MWEB wallet migration](mweb/migration.md) for details.
+Migration preserves MWEB history, receiving addresses and imported keys.
+Address book labels and purposes survive a restart, including in the
+`_watchonly` and `_solvables` wallets. Failed migration restores the legacy
+backup without removing shared wallet directories. See
+[MWEB wallet migration](mweb/migration.md) for details.
 
 Settings and startup
 --------------------
@@ -80,6 +84,11 @@ Settings and startup
   both files.
 - By default the wallet refuses to load a file whose recorded genesis block
   belongs to a different network.
+- With fee estimation enabled, the node writes `fee_estimates.dat` hourly
+  and at shutdown. On startup it ignores files older than 60 hours.
+  After a long shutdown, `estimatesmartfee` may report insufficient data
+  until the node observes more transactions and blocks. The debug option
+  `-acceptstalefeeestimates=1` loads older estimates on regtest only.
 - `litecoind -daemonwait` waits for initialization to finish before returning.
   `litecoin-cli -rpcwaittimeout` limits how long `-rpcwait` waits for the RPC
   server. The new `-addrinfo` option shows address counts by network.
@@ -111,6 +120,10 @@ Descriptors and wallet recovery
 - Restore wallet backups from the GUI or with `restorewallet`. Builds with
   experimental external signer support can use `-signer`, `enumeratesigners`
   and `walletdisplayaddress`.
+- A wallet newer than the chain tip can now load without rescanning older
+  blocks, even on a pruned node.
+- Locking an encrypted wallet now wipes the buffer holding its decrypted
+  master key.
 - Legacy wallets with MWEB keychains reject seed replacement with `sethdseed`.
   They also exclude transparent outputs paid directly to MWEB spend keys
   from the spendable balance.
@@ -131,6 +144,9 @@ Payments and transaction history
   creating change. It can combine transparent and MWEB funds. Any amount
   left after fixed payments and fees is split among recipients for whom
   no amount was specified.
+- The wallet can try grouping inputs by address to avoid partial spends
+  without consuming an extra change address. This applies to transparent
+  and MWEB change.
 - To select an MWEB coin, pass `{"mweb_out":"<output-id>"}` using the
   64-character hexadecimal ID from `listunspent`. Use this form in `send`,
   `sendall`, `walletcreatefundedpsbt` and `lockunspent`. Transparent inputs
@@ -145,6 +161,8 @@ Payments and transaction history
   affect, avoiding a scan of the entire wallet for every block.
 - Balance and history queries now skip conflicted HogEx transactions after
   a reorganization, fixing a wallet crash.
+- The GUI's Overview tab shows only the five most recent transactions,
+  even as new payments arrive.
 
 Partially signed transactions
 -----------------------------
@@ -152,6 +170,8 @@ Partially signed transactions
 - `createpsbt` and `walletcreatefundedpsbt` **default to PSBT version 2**.
   MWEB requires version 2. For transparent transactions, pass `psbt_version=0`
   for compatibility with older signers or `joinpsbts`.
+- The GUI now loads binary `.psbt` files without dropping bytes that match
+  whitespace characters.
 - `createpsbt` accepts `mweb_out` inputs and treats transparent destinations
   as peg-outs when all inputs are MWEB. Use `walletcreatefundedpsbt` to mix
   transparent and MWEB inputs or fund an MWEB payment. `createrawtransaction`
@@ -203,7 +223,10 @@ Synchronization, validation and storage
   This can require downloading the headers twice during initial sync. Scrypt
   proof-of-work checks run in parallel and skip known headers. If a peer
   disconnects during either phase, another preferred peer can resume the sync.
-  The `presynced_headers` field in `getpeerinfo` reports progress.
+  The `presynced_headers` field in `getpeerinfo` reports progress. The node
+  releases the memory used to buffer headers when synchronization ends.
+- The node computes the `peers.dat` checksum as it writes the file, preventing
+  checksum mismatches if the peer address list changes during a save.
 - Compact blocks can be downloaded concurrently from multiple peers, improving
   recovery when a peer withholds a block.
 - Nodes check MWEB bodies against the committed header, revalidate bodies
@@ -227,8 +250,11 @@ Synchronization, validation and storage
   after interruption. Unpruned nodes retain the full history.
 - Networking supports I2P through `-i2psam`, CJDNS through `-cjdnsreachable`
   and NAT-PMP port mapping through `-natpmp`. Tor v2 onion services are no
-  longer supported. With `-i2pacceptincoming=0`, each outbound I2P connection
-  uses a fresh address.
+  longer supported.
+- With `-i2pacceptincoming=0`, each successful outbound I2P connection uses a
+  fresh address. If a connection attempt fails, the node can reuse the
+  session. The node requests one tunnel in each direction for transient
+  sessions and three in each direction for persistent sessions.
 
 MWEB mempool and mining policy
 ------------------------------
@@ -309,6 +335,9 @@ Transaction replacement defaults
 - Wallet signaling defaults to off (`-walletrbf=0`). An explicit `fee_rate`
   in `sendtoaddress` or `sendmany` enables signaling on transparent inputs
   unless you also specify `replaceable=false`.
+- `bumpfee` and `psbtbumpfee` now ignore abandoned descendants. A child
+  transaction that leaves the mempool can still block a fee increase until
+  you abandon it with `abandontransaction`.
 - **`createrawtransaction` and `createpsbt` signal RBF when both `replaceable`
   and the transparent input's `sequence` are omitted.** They select sequence
   `0xfffffffd` even though RPC help lists `false` as the default. Pass
@@ -341,9 +370,18 @@ Clients upgrading from 0.21 should check the following response changes.
   The optional `-coinstatsindex` enables historical `gettxoutsetinfo` queries.
 - Keep `-rpcserialversion=2` (the default) to include MWEB data in raw
   transaction and block hex. Versions 0 and 1 omit MWEB data.
+- `getpeerinfo` skips peers that disconnect before the node can collect
+  their statistics.
+- `createmultisig` rejects `"unknown"` as an address type. `validateaddress`
+  and `getaddressinfo` report more specific errors for malformed Bech32,
+  Bech32m and MWEB addresses.
+- The help for `createwallet`, `loadwallet`, `unloadwallet` and `restorewallet`
+  clarifies that the `warning` string can contain multiple messages separated
+  by newlines.
 - The [REST](REST-interface.md) endpoints `/rest/headers/` and
   `/rest/blockfilterheaders/` accept a `count` query parameter, defaulting
-  to five. The old paths with the count embedded are deprecated.
+  to five. Both endpoints return HTTP 400 for malformed URIs. The old
+  paths with the count embedded are deprecated.
 
 Builds and test networks
 ------------------------
@@ -352,6 +390,8 @@ Builds and test networks
   OpenSSL and libfmt. SQLite enables descriptor wallets and Berkeley DB
   enables legacy wallets. The standalone `libbitcoinconsensus` library
   does not validate MWEB.
+- The locked memory allocator now includes the standard headers needed to
+  build with GCC 13.
 - Custom signets can use `-signetchallenge` and `-signetseednode`. On
   regtest, MWEB addresses now start with `rmweb1` and the option
   `-testactivationheight=segwit@<height>` replaces `-segwitheight`.
