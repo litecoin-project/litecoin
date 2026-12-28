@@ -2,9 +2,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/lip007_sync.h>
+#include <node/lip007_transport.h>
 #include <test/util/lip007.h>
+#include <util/system.h>
 
 #include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace lip007_test;
@@ -25,6 +30,59 @@ Bytes Headers(const uint256& anchor, const Header& header)
     CVectorWriter{SER_NETWORK, 0, bytes, 0, anchor, uint16_t{1}, header};
     return Frame(3, bytes);
 }
+
+Endpoints ParsePeerOptions(const std::vector<std::string>& options)
+{
+    ArgsManager args;
+    args.AddArg("-lip007bind", "", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    args.AddArg("-lip007connect", "", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    std::vector<const char*> argv{"litecoind"};
+    for (const auto& option : options) argv.push_back(option.c_str());
+    std::string error;
+    BOOST_REQUIRE_MESSAGE(args.ParseParameters(argv.size(), argv.data(), error), error);
+    return ParseEndpoints(args);
+}
+
+BOOST_AUTO_TEST_SUITE(lip007_transport_tests)
+
+BOOST_AUTO_TEST_CASE(distinct_peer_addresses)
+{
+    BOOST_CHECK(ParsePeerOptions({}).Empty());
+    const auto endpoints = ParsePeerOptions({"-lip007bind=10.1.2.3:19007", "-lip007connect=10.1.2.4:19007",
+                                             "-lip007connect=10.1.2.5:19007", "-lip007connect=[fd12::6]:19007",
+                                             "-lip007connect=127.0.0.1:1", "-lip007connect=[::1]:65535"});
+    BOOST_REQUIRE(endpoints.bind);
+    BOOST_CHECK_EQUAL(endpoints.bind->ToString(), "10.1.2.3:19007");
+    std::set<std::string> addresses;
+    for (const auto& peer : endpoints.connect) addresses.insert(peer.ToString());
+    const std::set<std::string> expected{"10.1.2.4:19007", "10.1.2.5:19007", "[fd12::6]:19007", "127.0.0.1:1", "[::1]:65535"};
+    BOOST_CHECK(addresses == expected);
+
+    std::vector<std::string> peers;
+    for (int i = 1; i <= 8; ++i) peers.push_back("-lip007connect=10.1.2." + std::to_string(i) + ":19007");
+    BOOST_CHECK_EQUAL(ParsePeerOptions(peers).connect.size(), 8U);
+    peers.push_back("-lip007connect=10.1.2.9:19007");
+    BOOST_CHECK_THROW(ParsePeerOptions(peers), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(invalid_peer_addresses)
+{
+    // Compare the parsed address and port even when the IPv6 spellings differ.
+    for (const std::string option : {"-lip007bind=", "-lip007connect="}) {
+        BOOST_CHECK_THROW(ParsePeerOptions({option + "[fd12:0:0:0:0:0:0:1]:19007", "-lip007connect=[fd12::1]:19007"}),
+                          std::invalid_argument);
+        for (const auto* address : {"localhost:1", "0.0.0.0:1", "[::]:1", "224.0.0.1:1", "[ff02::1]:1",
+                                    "[fe80::1]:1", "[::ffff:10.1.2.3]:1", "fd12::1:1", "[fd12::1]1", "10.1.2.3:",
+                                    "10.1.2.3:0", "10.1.2.3:65536", "10.1.2.3:+1", "[::1]:-1", "[::1]:1x",
+                                    "255.255.255.255:1", "[127.0.0.1]:1", "[fe80::1%2]:1"}) {
+            BOOST_TEST_CONTEXT(option << address) {
+                BOOST_CHECK_THROW(ParsePeerOptions({option + address}), std::invalid_argument);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
 
 struct SyncFixture : ForkFixture {
     const LitecoinSnapshot tip = At(CREDIT);

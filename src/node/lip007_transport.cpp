@@ -35,41 +35,102 @@ using namespace std::chrono_literals;
 constexpr int MAX_INBOUND{8};
 constexpr size_t MAX_OUTBOUND{8};
 
-uint16_t ParsePort(std::string_view endpoint)
+CService ParseEndpoint(std::string_view endpoint)
 {
-    constexpr std::string_view prefix{"127.0.0.1:"};
-    if (endpoint.substr(0, prefix.size()) == prefix) {
-        const auto port = ToIntegral<uint16_t>(endpoint.substr(prefix.size()));
-        if (port && *port != 0) return *port;
+    // Require a literal and an explicit port. Never resolve names or bind all interfaces.
+    const auto colon = endpoint.rfind(':');
+    const uint16_t port = colon == endpoint.npos ? 0 : ToIntegral<uint16_t>(endpoint.substr(colon + 1)).value_or(0);
+    if (port && endpoint.find('\0') == endpoint.npos) {
+        const auto host = endpoint.substr(0, colon);
+        if (host.size() > 2 && host.front() == '[' && host.back() == ']') {
+            in6_addr ip{};
+            if (inet_pton(AF_INET6, std::string{host.substr(1, host.size() - 2)}.c_str(), &ip) == 1) {
+                const CService address{ip, port};
+                // No mapped IPv4 aliases, multicast, or link-local addresses requiring a zone.
+                if (address.IsIPv6() && !address.IsBindAny() && ip.s6_addr[0] != 0xff && !IN6_IS_ADDR_LINKLOCAL(&ip)) {
+                    return address;
+                }
+            }
+        } else {
+            in_addr ip{};
+            if (inet_pton(AF_INET, std::string{host}.c_str(), &ip) == 1) {
+                const auto first = ntohl(ip.s_addr) >> 24;
+                if (first > 0 && first < 224) return CService{ip, port};
+            }
+        }
     }
-    throw std::invalid_argument("LIP007 endpoints must use 127.0.0.1:port with port in 1..65535");
+    throw std::invalid_argument("LIP007 endpoints must use a unicast IPv4:port or [IPv6]:port with port in 1..65535");
 }
 
-sockaddr_in Loopback(uint16_t port)
+std::unique_ptr<Sock> Listen(const CService& address)
 {
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(port);
-    return address;
-}
-
-std::unique_ptr<Sock> Listen(uint16_t port)
-{
-    const auto address = Loopback(port);
-    auto sock = CreateSockTCP(CService{address});
-    if (!sock) throw std::runtime_error("Cannot create LIP007 socket");
+    sockaddr_storage local{};
+    socklen_t size{sizeof(local)};
+    auto sock = CreateSockTCP(address);
+    if (!sock || !address.GetSockAddr(reinterpret_cast<sockaddr*>(&local), &size)) {
+        throw std::runtime_error("Cannot create LIP007 socket");
+    }
+#ifdef IPV6_V6ONLY
+    const int v6only{1};
+    if (address.IsIPv6() && sock->SetSockOpt(IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) != 0) {
+        throw std::runtime_error("Cannot configure LIP007 IPv6 socket");
+    }
+#endif
 #ifndef WIN32
     const int reuse{1};
     if (sock->SetSockOpt(SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) != 0) {
         throw std::runtime_error("Cannot configure LIP007 socket");
     }
 #endif
-    if (sock->Bind(reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || sock->Listen(MAX_INBOUND) != 0) {
-        throw std::runtime_error("Cannot listen on LIP007 endpoint 127.0.0.1:" + std::to_string(port));
+    if (sock->Bind(reinterpret_cast<const sockaddr*>(&local), size) != 0 || sock->Listen(MAX_INBOUND) != 0) {
+        throw std::runtime_error("Cannot listen on LIP007 endpoint " + address.ToString());
     }
     return sock;
 }
+
+// Poll each nonblocking connection independently. An unreachable host must
+// not stall established peers, other connection attempts or worker shutdown.
+struct Dial {
+    std::unique_ptr<Sock> socket;
+    Clock::time_point retry{};
+    Clock::time_point deadline{};
+
+    std::unique_ptr<Sock> Poll(const CService& address)
+    {
+        const auto now = Clock::now();
+        if (!socket) {
+            if (now < retry) return nullptr;
+            retry = now + 1s;
+            sockaddr_storage remote{};
+            socklen_t size{sizeof(remote)};
+            auto sock = CreateSockTCP(address);
+            if (!sock || !address.GetSockAddr(reinterpret_cast<sockaddr*>(&remote), &size)) return nullptr;
+            if (sock->Connect(reinterpret_cast<const sockaddr*>(&remote), size) == 0) return sock;
+            const int error = WSAGetLastError();
+#ifdef WIN32
+            if (error == WSAEISCONN) return sock;
+            // Older Winsock versions also report WSAEINVAL while connecting.
+            if (error != WSAEINVAL && error != WSAEINPROGRESS && error != WSAEWOULDBLOCK) return nullptr;
+#else
+            if (error != WSAEINPROGRESS && error != WSAEWOULDBLOCK) return nullptr;
+#endif
+            socket = std::move(sock);
+            deadline = now + std::chrono::milliseconds{nConnectTimeout};
+        }
+
+        Sock::Event ready{0};
+        if (socket->Wait(0ms, Sock::RECV | Sock::SEND, &ready)) {
+            if (ready == 0 && now < deadline) return nullptr;
+            int error{0};
+            socklen_t size{sizeof(error)};
+            if (ready != 0 && socket->GetSockOpt(SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0) {
+                return std::move(socket);
+            }
+        }
+        socket.reset();
+        return nullptr;
+    }
+};
 
 bool RetryIO()
 {
@@ -81,7 +142,7 @@ bool RetryIO()
 // Never perform network I/O while holding the validation lock.
 struct Session {
     const std::unique_ptr<Sock> socket;
-    const uint16_t outbound;
+    const std::optional<CService> outbound; //!< Empty for inbound peers.
     const uint64_t serial;
     Peer peer;
     Bytes send;
@@ -93,8 +154,10 @@ struct Session {
 
     // Both sides may be withholding intermediate TIPs after a disconnect.
     // Resume from validated history once the replacement hello matches.
-    Session(std::unique_ptr<Sock> sock, uint16_t port, uint64_t id, const Service& service, std::optional<uint256> target)
-        : socket{std::move(sock)}, outbound{port}, serial{id}, peer{service.profile, service.registration, target}, send{peer.Hello()} {}
+    Session(std::unique_ptr<Sock> sock, std::optional<CService> address, uint64_t id, const Service& service,
+            std::optional<uint256> target)
+        : socket{std::move(sock)}, outbound{std::move(address)}, serial{id},
+          peer{service.profile, service.registration, target}, send{peer.Hello()} {}
 
     bool Transfer()
     {
@@ -282,7 +345,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
     std::list<Session> sessions;
     std::map<uint256, Retry> retries;
     uint64_t serial{0};
-    Clock::time_point retry{};
+    std::map<CService, Dial> dials;
     bool available{false};
     uint64_t activation_revision{0};
     bool waiting_for_tip{!endpoints.connect.empty()};
@@ -293,27 +356,27 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
         // header request on a new connection would bypass the deferral wait.
         const auto resume = initial_target && !retries.count(*initial_target) ? initial_target : std::nullopt;
         if (listener) {
-            sockaddr_in from{};
+            sockaddr_storage from{};
             socklen_t size{sizeof(from)};
             auto sock = listener->Accept(reinterpret_cast<sockaddr*>(&from), &size);
-            if (sock && available && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+            CService remote;
+            if (sock && available && remote.SetSockAddr(reinterpret_cast<const sockaddr*>(&from)) &&
+                (!endpoints.bind->IsLocal() || remote.IsLocal()) &&
                 std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return !s.outbound; }) < MAX_INBOUND &&
                 SetSocketNonBlocking(sock->Get())) {
-                sessions.emplace_back(std::move(sock), 0, ++serial, service, resume);
+                sessions.emplace_back(std::move(sock), std::nullopt, ++serial, service, resume);
             }
         }
-        if (available && Clock::now() >= retry) {
-            retry = Clock::now() + 1s;
-            for (const auto port : endpoints.connect) {
+        if (available) {
+            for (const auto& address : endpoints.connect) {
                 if (stop) return;
-                if (std::any_of(sessions.begin(), sessions.end(), [port](const Session& s) { return s.outbound == port; })) continue;
-                const CService address{Loopback(port)};
-                auto sock = CreateSockTCP(address);
-                if (sock && ConnectSocketDirectly(address, *sock, 100, /*manual_connection=*/false)) {
-                    sessions.emplace_back(std::move(sock), port, ++serial, service, resume);
+                if (std::any_of(sessions.begin(), sessions.end(), [&](const Session& s) { return s.outbound == address; })) continue;
+                if (auto sock = dials[address].Poll(address)) {
+                    sessions.emplace_back(std::move(sock), address, ++serial, service, resume);
                 }
             }
         }
+        const auto previous_revision = activation_revision;
         try {
             LOCK(cs_main);
             const uint64_t now = GetTime();
@@ -354,7 +417,7 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
                     // head to complete its sync. Permit only the one outbound
                     // greeting needed when both endpoints await an initial TIP.
                     session.peer.SetPublishing(!waiting_for_tip && !initial_target,
-                                               waiting_for_tip && session.outbound != 0);
+                                               waiting_for_tip && session.outbound.has_value());
                     if (alternate && !session.close) session.peer.YieldDroppedProof(*chain);
                     const auto previous = session.peer.RemoteTip();
                     if (!session.close) session.close = !session.Advance(*chain, service.Miner(), snapshot, now, handoffs);
@@ -393,6 +456,8 @@ void Run(CThreadInterrupt& stop, ChainstateManager& manager, Service& service, c
             LogPrintf("LIP007 peer synchronization stopped: %s\n", e.what());
             available = false;
         }
+        // Closing pending sockets also belongs outside cs_main.
+        if (!available || previous_revision != activation_revision) dials.clear();
         if (!available) {
             retries.clear();
             sessions.clear();
@@ -416,11 +481,11 @@ Endpoints ParseEndpoints(const ArgsManager& args)
     Endpoints endpoints;
     for (const auto& value : args.GetArgs("-lip007bind")) {
         if (endpoints.bind) throw std::invalid_argument("Only one -lip007bind endpoint is supported");
-        endpoints.bind = ParsePort(value);
+        endpoints.bind = ParseEndpoint(value);
     }
     for (const auto& value : args.GetArgs("-lip007connect")) {
-        const auto port = ParsePort(value);
-        if (endpoints.bind == port || !endpoints.connect.insert(port).second) {
+        const auto address = ParseEndpoint(value);
+        if (endpoints.bind == address || !endpoints.connect.insert(address).second) {
             throw std::invalid_argument("LIP007 endpoints must be distinct");
         }
         if (endpoints.connect.size() > MAX_OUTBOUND) throw std::invalid_argument("At most 8 -lip007connect endpoints are supported");

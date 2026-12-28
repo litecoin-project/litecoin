@@ -418,9 +418,9 @@ void SetupServerArgs(ArgsManager& argsman)
 #if HAVE_SYSTEM
     argsman.AddArg("-alertnotify=<cmd>", "Execute command when an alert is raised (%s in cmd is replaced by message)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #endif
-    argsman.AddArg("-lip007bind=<endpoint>", "Accept LIP007 peers on 127.0.0.1:port (requires -lip007registration, default: disabled)",
+    argsman.AddArg("-lip007bind=<endpoint>", "Listen for LIP007 peers on one explicit IPv4:port or [IPv6]:port (requires -lip007registration, default: disabled)",
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
-    argsman.AddArg("-lip007connect=<endpoint>", "Connect to a LIP007 peer on 127.0.0.1:port (repeatable, requires -lip007registration, default: none)",
+    argsman.AddArg("-lip007connect=<endpoint>", "Connect directly to a LIP007 peer at IPv4:port or [IPv6]:port (up to 8, requires -lip007registration, default: none)",
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-lip007registration=<hex>", "Run the configured LIP007 sidechain for one wire-order registration ID (currently regtest only)",
                    ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);

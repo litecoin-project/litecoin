@@ -4,9 +4,9 @@
 #ifndef BITCOIN_NODE_LIP007_TRANSPORT_H
 #define BITCOIN_NODE_LIP007_TRANSPORT_H
 
+#include <netaddress.h>
 #include <threadinterrupt.h>
 
-#include <cstdint>
 #include <optional>
 #include <set>
 #include <thread>
@@ -18,12 +18,12 @@ namespace lip007 {
 class Service;
 
 struct Endpoints {
-    std::optional<uint16_t> bind;
-    std::set<uint16_t> connect;
+    std::optional<CService> bind;
+    std::set<CService> connect;
     bool Empty() const { return !bind && connect.empty(); }
 };
 
-/** Parse explicit regtest loopback addresses only. No address discovery. */
+/** Parse explicit numeric IPv4 and bracketed IPv6 endpoints without DNS or discovery. */
 Endpoints ParseEndpoints(const ArgsManager& args);
 
 /** One worker per configured instance. Owned and stopped before its service. */

@@ -172,6 +172,12 @@ Each run follows the same registration schedule as the end-to-end rehearsal and 
 4. Disconnect and reconnect the payout. Each miner wallet then spends only its own output with a 2,000-litoshi fee. Verify the third output, the remaining accounts and the maturity of the fees earned during peer relay.
 5. Restart both nodes offline, check the persisted tips and balances, run `verifychain 4 0` on each and compare UTXO digests. A completed `result.json` has both `offline_restart` and `verifychain` set to true.
 
+### Multi-host relay check
+
+Use [two separate regtest hosts](implementation.md#connecting-lip007-nodes-on-separate-hosts) with the same funded registration. Keep the observer's own Litecoin database and start it with a fresh sidechain directory. Give it an additional unavailable upstream on a different address using the same port. Start the observer first. It should remain in initial sync until a live upstream announces its tip.
+
+Start the producer, compare both tip hashes and submit a native block on the producer. Check that the observer receives it. With AuxPoW enabled, submit an auxiliary block on the observer and check that the producer receives it. Stop the producer, extend its journal offline and restart its listener. The observer should reconnect and catch up without a restart. Restart the observer offline and verify the same selected tip. Repeat over IPv4 and IPv6.
+
 ### Recovery and upgrade
 
 The local fixed-height snapshot keeps its v1 encoding. Versionbits histories use a v2 **local database record** that binds the network, period, threshold, bit and both time and height settings. This leaves the v3 wire fixtures unchanged. The tracking height is only an earliest possible bound. Enforcement and the RPC activation height follow the selected branch.
@@ -198,5 +204,5 @@ Before a rollout, rehearse recovery from backups and follow the [full-history re
 
 - **LIP005 deployment.** Review bit availability, choose one schedule and publish its exact parameters. Verify miner and wallet readiness, independent interoperability and a full historical replay on the intended release build. The offline preflight checks genesis only.
 - **LIP007 production profile.** Review the [candidate manifest](#lip007-network-profile) and choose the network parameters, including a sustainable target and AuxPoW policy. Publish the exact bytes, genesis identifier, rules digest and independent test vectors. Rehearse registration and recovery with the agreed profile before release.
-- **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP007](lip-007.md). The [transport](../../src/node/lip007_transport.cpp) presently accepts loopback endpoints only. Demonstrate multi-host operation, competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load.
+- **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP007](lip-007.md). Use [explicit multi-host connections](implementation.md#connecting-lip007-nodes-on-separate-hosts) to demonstrate competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load on independent machines.
 - **Release qualification.** Run the [full extended functional matrix](implementation.md#running-a-v3-sidechain) on the final tree, repeat native Windows and Qt testing, verify packaging and complete the [release process](../release-process.md). Obtain independent review before considering public activation.
