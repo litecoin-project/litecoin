@@ -309,12 +309,13 @@ bool UndoReadFromDisk(CBlockUndo& blockundo, const CBlockIndex* pindex);
 bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true, bool fCheckMerkleRoot = true);
 
 /** Check if a block has been mutated with respect to its committed hashes: the
- * transaction merkle root, the witness commitment where one is expected, and
+ * transaction merkle root, the witness commitment where one is expected, MWEB
+ * data attached to one of its transactions (which a block may not hold), and
  * the MWEB data tied to the block through the HogEx transaction and the
- * committed MWEB header. These cover every part of a block message that the
- * block hash does not commit to byte-for-byte, so a relayed copy of a known
- * block that a peer altered in transit is detected without consulting where
- * the original copy came from. prev_block must be the block index entry of
+ * committed MWEB header. A relayed copy of a known block that a peer altered
+ * in these parts is detected without consulting where the original copy came
+ * from. The MWEB inputs, outputs, signatures and range proofs are checked only
+ * when the block connects. prev_block must be the block index entry of
  * block.hashPrevBlock and must not be null. */
 bool IsBlockMutated(const CBlock& block, const Consensus::Params& consensusParams, const CBlockIndex* prev_block) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 

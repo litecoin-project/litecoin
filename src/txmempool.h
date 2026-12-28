@@ -763,6 +763,11 @@ public:
     /** MWEB: Whether every MWEB input of a mempool transaction still spends an output that is in the mempool or the chainstate. */
     bool CheckMWEBInputsForReorg(const CTransaction& tx, const CCoinsViewCache& coins) const EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeConflicts(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /**
+     * MWEB: Remove what can't stay together with the transactions of a block that is disconnected: a transaction that
+     * carries one of the block's kernels, or creates an output again that the block had spent.
+     */
+    void removeForDisconnect(const CBlock& block) EXCLUSIVE_LOCKS_REQUIRED(cs);
     void removeForBlock(const CBlock& block, unsigned int nBlockHeight, DisconnectedBlockTransactions* disconnectpool) EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     void clear();

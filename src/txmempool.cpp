@@ -284,6 +284,9 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
     // For each entry, walk back all ancestors and decrement size associated with this
     // transaction
     const uint64_t nNoLimit = std::numeric_limits<uint64_t>::max();
+    // MWEB: The entries that stay below a removed one while a parent of the
+    // removed one stays as well, each with the ancestors it has so far.
+    std::vector<std::pair<txiter, setEntries>> ancestors_before;
     if (updateDescendants) {
         // updateDescendants should be true whenever we're not recursively
         // removing a tx and all its descendants, eg when a transaction is
@@ -302,6 +305,28 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
             for (txiter dit : setDescendants) {
                 mapTx.modify(dit, update_ancestor_state(modifySize, modifyFee, -1, modifySigOps, modifyMWEBWeight));
             }
+        }
+        // MWEB: A removed transaction can have a parent that stays. It may
+        // only be removed later, as a block's transactions with MWEB data
+        // leave before the others. It can also stay for good: an output ID
+        // doesn't name the transaction that creates the output, so the block
+        // can have created it with another one than ours, for example with one
+        // part of an aggregate. Then ours is removed, and what spends the
+        // output stays, but descends from that parent no longer.
+        setEntries setBelow;
+        for (txiter removeIt : entriesToRemove) {
+            const CTxMemPoolEntry::Parents& parents = removeIt->GetMemPoolParentsConst();
+            const bool parent_stays = std::any_of(parents.begin(), parents.end(), [&](const CTxMemPoolEntry& parent) {
+                return entriesToRemove.count(mapTx.iterator_to(parent)) == 0;
+            });
+            if (parent_stays) CalculateDescendants(removeIt, setBelow);
+        }
+        for (txiter it : setBelow) {
+            if (entriesToRemove.count(it) != 0) continue;
+            setEntries setAncestors;
+            std::string dummy;
+            CalculateMemPoolAncestors(*it, setAncestors, nNoLimit, nNoLimit, nNoLimit, nNoLimit, dummy, false);
+            ancestors_before.emplace_back(it, std::move(setAncestors));
         }
     }
     for (txiter removeIt : entriesToRemove) {
@@ -337,6 +362,19 @@ void CTxMemPool::UpdateForRemoveFromMempool(const setEntries &entriesToRemove, b
     // for each direct child of a transaction being removed).
     for (txiter removeIt : entriesToRemove) {
         UpdateChildrenForRemoval(removeIt);
+    }
+    // MWEB: The links show which ancestors these entries still have. Those they
+    // have lost, and that were not removed, must not count them any longer.
+    for (const auto& entry : ancestors_before) {
+        const txiter it = entry.first;
+        setEntries setAncestors;
+        std::string dummy;
+        CalculateMemPoolAncestors(*it, setAncestors, nNoLimit, nNoLimit, nNoLimit, nNoLimit, dummy, false);
+        for (txiter before : entry.second) {
+            if (entriesToRemove.count(before) != 0 || setAncestors.count(before) != 0) continue;
+            mapTx.modify(before, update_descendant_state(-(int64_t)it->GetTxSize(), -it->GetModifiedFee(), -1, -(int64_t)it->GetMWEBWeight()));
+            mapTx.modify(it, update_ancestor_state(-(int64_t)before->GetTxSize(), -before->GetModifiedFee(), -1, -before->GetSigOpCost(), -(int64_t)before->GetMWEBWeight()));
+        }
     }
 }
 
@@ -628,6 +666,12 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
         // happen during chain re-orgs if origTx isn't re-accepted into
         // the mempool for any reason.
         for (const CTxOutput& output : origTx.GetOutputs()) {
+            // MWEB: An output ID doesn't name the transaction that creates
+            // the output. The same output can be in the chain all the same, or
+            // come from another transaction. removeForReorg() removes the
+            // spends of those that are gone.
+            if (output.IsMWEB())
+                continue;
             auto it = mapNextTx.find(output.GetIndex());
             if (it == mapNextTx.end())
                 continue;
@@ -740,6 +784,31 @@ void CTxMemPool::removeConflicts(const CTransaction &tx)
                 removeRecursive(txConflict, MemPoolRemovalReason::CONFLICT);
             }
         }
+    }
+}
+
+void CTxMemPool::removeForDisconnect(const CBlock& block)
+{
+    AssertLockHeld(cs);
+    if (block.mweb_block.IsNull()) return;
+
+    // Neither a kernel nor an output ID names the transaction it belongs to. As long as the block was in the chain, the
+    // mempool could take another transaction with one of its kernels, or one that creates an output again that the block
+    // had spent. Now the block's transactions come back, and the spent output is unspent or comes back with them.
+    std::set<uint256> conflict_hashes;
+    for (const mw::Hash& kernel_id : block.mweb_block.GetKernelIDs()) {
+        const auto it = mapTxKernels_MWEB.find(kernel_id);
+        if (it != mapTxKernels_MWEB.end()) conflict_hashes.insert(it->second->GetHash());
+    }
+    for (const mw::Hash& output_id : block.mweb_block.GetSpentIDs()) {
+        const auto it = mapTxOutputs_MWEB.find(output_id);
+        if (it != mapTxOutputs_MWEB.end()) conflict_hashes.insert(it->second->GetHash());
+    }
+
+    for (const uint256& hash : conflict_hashes) {
+        // Not with the reason REORG, which would put the transaction into recentTxsByKernel, over one that was mined.
+        const CTransactionRef tx = get(hash);
+        if (tx) removeRecursive(*tx, MemPoolRemovalReason::CONFLICT);
     }
 }
 
@@ -928,6 +997,17 @@ void CTxMemPool::removeForBlock(const CBlock& block, unsigned int nBlockHeight, 
         }
     }
     RemoveStaged(conflict_entries, true, MemPoolRemovalReason::CONFLICT);
+
+    // MWEB: What was found by its kernels comes in no particular order. It
+    // leaves first and in one step, so that what stays below is looked at once,
+    // and not again for each transaction whose parent leaves after it. The
+    // block's own list has parents before their children.
+    setEntries mweb_entries;
+    for (size_t i = block.vtx.size(); i < txs.size(); ++i) {
+        txiter it = mapTx.find(txs[i]->GetHash());
+        if (it != mapTx.end()) mweb_entries.insert(it);
+    }
+    RemoveStaged(mweb_entries, true, MemPoolRemovalReason::BLOCK);
 
     for (const auto& tx : txs)
     {

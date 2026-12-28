@@ -394,7 +394,9 @@ static bool IsCurrentForFeeEstimation() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 // both input types so every available parent precedes its children on recovery.
 static std::vector<CTransactionRef> GetDisconnectedTransactionsInDependencyOrder(const DisconnectedBlockTransactions& disconnectpool)
 {
-    std::map<mw::Hash, CTransactionRef> mweb_parents;
+    // Two of the transactions can have created the same output, one after the
+    // other, and the first of them may be the only one that can come back.
+    std::multimap<mw::Hash, CTransactionRef> mweb_parents;
     for (const CTransactionRef& tx : disconnectpool.queuedTx) {
         for (const mw::Hash& output_id : tx->mweb_tx.GetOutputIDs()) {
             mweb_parents.emplace(output_id, tx);
@@ -429,8 +431,8 @@ static std::vector<CTransactionRef> GetDisconnectedTransactionsInDependencyOrder
             pending.emplace_back(tx, true);
             for (const CTxInput& input : tx->GetInputs()) {
                 if (input.IsMWEB()) {
-                    const auto parent = mweb_parents.find(input.ToMWEB());
-                    if (parent != mweb_parents.end()) pending.emplace_back(parent->second, false);
+                    const auto parents = mweb_parents.equal_range(input.ToMWEB());
+                    for (auto it = parents.first; it != parents.second; ++it) pending.emplace_back(it->second, false);
                 } else {
                     const auto parent = disconnectpool.queuedTx.find(input.GetTxIn().prevout.hash);
                     if (parent != disconnectpool.queuedTx.end()) pending.emplace_back(*parent, false);
@@ -441,28 +443,50 @@ static std::vector<CTransactionRef> GetDisconnectedTransactionsInDependencyOrder
     return ordered;
 }
 
+/** Whether a transaction spends from a mempool transaction that is not one of `returned`. */
+static bool HasOtherParent(const CTxMemPool& mempool, const CTransaction& tx, const std::set<uint256>& returned) EXCLUSIVE_LOCKS_REQUIRED(mempool.cs)
+{
+    AssertLockHeld(mempool.cs);
+    for (const CTxInput& input : tx.GetInputs()) {
+        const Optional<CTxMemPool::txiter> parent = mempool.GetIter(input);
+        if (parent && returned.count((*parent)->GetTx().GetHash()) == 0) return true;
+    }
+    return false;
+}
+
 static void UpdateMempoolForReorg(CTxMemPool& mempool, DisconnectedBlockTransactions& disconnectpool, bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, mempool.cs)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(mempool.cs);
-    std::vector<uint256> vHashUpdate;
     // Reverse insertion order preserves block order for canonical transactions,
     // but cached MWEB transactions (including full hybrids) need their parents
     // restored first, regardless of kernel order.
-    for (const CTransactionRef& tx : GetDisconnectedTransactionsInDependencyOrder(disconnectpool)) {
+    const std::vector<CTransactionRef> disconnected = GetDisconnectedTransactionsInDependencyOrder(disconnectpool);
+    disconnectpool.queuedTx.clear();
+    std::vector<uint256> vHashUpdate;
+    std::set<uint256> returned;
+    for (const CTransactionRef& tx : disconnected) {
+        if (!fAddToMempool || tx->IsCoinBase() || tx->IsHogEx()) continue;
+        // UpdateTransactionsFromBlock() below assumes that a transaction that
+        // comes back has no parent in the mempool that stayed there. That holds
+        // for the transactions of a block. MWEB: But the one that was cached
+        // for a kernel of the block can be another one than the block had, and
+        // its parent can still be waiting. The counts of ancestors and
+        // descendants would be wrong, and the node would stop on them later.
+        if (HasOtherParent(mempool, *tx, returned)) continue;
         // ignore validation errors in resurrected transactions
         TxValidationState stateDummy;
-        if (!fAddToMempool || tx->IsCoinBase() || tx->IsHogEx() ||
-            !AcceptToMemoryPool(mempool, stateDummy, tx,
-                                nullptr /* plTxnReplaced */, true /* bypass_limits */)) {
-            // If the transaction doesn't make it in to the mempool, remove any
-            // transactions that depend on it (which would now be orphans).
-            mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
-        } else if (mempool.exists(tx->GetHash())) {
+        if (AcceptToMemoryPool(mempool, stateDummy, tx, nullptr /* plTxnReplaced */, true /* bypass_limits */) &&
+            mempool.exists(tx->GetHash())) {
             vHashUpdate.push_back(tx->GetHash());
+            returned.insert(tx->GetHash());
         }
     }
-    disconnectpool.queuedTx.clear();
+    // Remove any transactions that depend on one that didn't make it into the
+    // mempool (which would now be orphans).
+    for (const CTransactionRef& tx : disconnected) {
+        if (!mempool.exists(tx->GetHash())) mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    }
     // AcceptToMemoryPool/addUnchecked all assume that new mempool entries have
     // no in-mempool children, which is generally not true when adding
     // previously-confirmed transactions back to the mempool.
@@ -2772,6 +2796,7 @@ bool CChainState::DisconnectTip(BlockValidationState& state, const CChainParams&
         for (auto it = block.vtx.rbegin(); it != block.vtx.rend(); ++it) {
             disconnectpool->addTransaction(*it);
         }
+        m_mempool.removeForDisconnect(block);
         while (disconnectpool->DynamicMemoryUsage() > MAX_DISCONNECTED_TX_POOL_SIZE * 1000) {
             // Drop the earliest entry, and remove its children from the mempool.
             auto it = disconnectpool->queuedTx.get<insertion_order>().begin();
@@ -3725,13 +3750,26 @@ bool IsBlockMutated(const CBlock& block, const Consensus::Params& consensusParam
         return true;
     }
 
-    // The MWEB extension block, the HogEx marker and any attached MWEB
-    // transaction data are not committed by the block hash either; they are
-    // tied to it through the HogEx transaction and the committed MWEB header.
-    // MWEB::Node::ContextualCheckBlock classifies exactly the failures of
-    // those uncommitted bytes as BLOCK_MUTATED; its BLOCK_CONSENSUS failures
-    // all concern data the block hash commits to, which a relaying peer
-    // cannot alter, so they are left for block validation to attribute.
+    // MWEB transaction data attached to a transaction of the block is covered
+    // neither by the txid nor, for the coinbase, by the witness commitment,
+    // and a block may not hold any (MWEB::Node::CheckBlock). A copy that has
+    // some is refused here, so that only its sender is blamed: CheckBlock()
+    // would refuse it later, and the peer blamed then is the one recorded for
+    // the block's hash, which is the sender of the right copy if that one is
+    // stored but not connected yet.
+    BlockValidationState attached_state;
+    if (!MWEB::Node::CheckBlock(block, attached_state)) {
+        LogPrint(BCLog::VALIDATION, "Caught mutated block: %s\n", attached_state.ToString());
+        return true;
+    }
+
+    // The MWEB extension block and the HogEx marker are not committed by the
+    // block hash either; they are tied to it through the HogEx transaction and
+    // the committed MWEB header. MWEB::Node::ContextualCheckBlock classifies
+    // exactly the failures of those uncommitted bytes as BLOCK_MUTATED; its
+    // BLOCK_CONSENSUS failures all concern data the block hash commits to,
+    // which a relaying peer cannot alter, so they are left for block
+    // validation to attribute.
     BlockValidationState mweb_state;
     if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, prev_block, mweb_state) &&
         mweb_state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {

@@ -510,8 +510,15 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 if (!crypter.Encrypt(_vMasterKey, pMasterKey.second.vchCryptedKey))
                     return false;
                 WalletBatch(*database).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-                if (fWasLocked)
+                if (fWasLocked) {
                     Lock();
+                } else {
+                    // Lock() above took the spend secret out of the MWEB keychain, and Unlock(_vMasterKey) does not put it
+                    // back (the passphrase overload of Unlock() does). The wallet stays unlocked and derives MWEB keys
+                    // from that secret, for an MWEB address or when it tops up its key pool, so load the keychain again.
+                    auto mweb_spk_man = GetScriptPubKeyMan(OutputType::MWEB, false);
+                    if (mweb_spk_man) mweb_spk_man->LoadMWEBKeychain();
+                }
                 return true;
             }
         }
@@ -1641,6 +1648,17 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     mw::Coin mweb_coin;
     for (const Output& output : block.mweb_block.m_block->GetOutputs()) {
         if (!mweb_wallet->RewindOutput(output, mweb_coin)) continue;
+
+        // The key of the coin's address is used now, as it is when a transaction pays the wallet
+        // (AddToWalletIfInvolvingMe()): the key pool moves past it and is topped up. A wallet restored from its seed
+        // finds its later coins only so, while a rescan goes through the blocks, and does not hand out an address
+        // that has received a coin.
+        StealthAddress coin_address;
+        if (mweb_wallet->GetStealthAddress(mweb_coin, coin_address)) {
+            for (const auto& spk_man_pair : m_spk_managers) {
+                spk_man_pair.second->MarkUnusedAddresses(coin_address);
+            }
+        }
 
         // An output that no fully mined wallet transaction accounts for is
         // recorded from the block itself. A stored transaction that merely
