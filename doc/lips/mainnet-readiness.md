@@ -116,6 +116,24 @@ The script verifies the following conditions. After it exits successfully, `resu
 - One bundle covers the depositor and both miners. It remains pending at 52,599 votes and becomes authorized at 52,600. The three wallet outputs total 99,997,000 litoshis. The Litecoin miner receives 3,000 litoshis and the vault is empty.
 - `payout_rollback` and `payout_restart` confirm that both nodes restored the same paid requests and the wallet credited each output once.
 
+### Competing activation histories after funding
+
+Run `--competing` with each private build in a fresh output directory. The node keeps the original registration ID configured and uses the same journal throughout the test. It ends after the recovery checks and skips the withdrawal vote.
+
+```sh
+set -eu
+for mode in bip9 bip8
+do
+  dir="../lab-$mode"
+  python3 -B contrib/lip007_rehearsal.py --mode "$mode" --competing \
+    --bindir "$dir/src" --output "$dir/lip007-competing"
+done
+```
+
+The test credits 1 LTC on the branch that enforces LIP005 at 24,192. It then forks before the 6,048th signal at 14,111. The competing branch receives 6,047 signals in that period, enforces at 32,256 and proposes the same v3 profile in slot 7 under a different registration ID.
+
+At height 32,280, both tips have equal work. The test uses `preciousblock` to switch between them. On the delayed branch the original vault output must be absent and the original account unavailable, including after restart. Returning to the funded branch must restore the exact sidechain tip, vault outpoint and spendable balance. The test extends that branch by one Litecoin block and one sidechain block, restarts and checks that the owner still holds exactly 1 LTC. The `competing` entry in `result.json` records both fork tips, the replacement ID and the recovered tips.
+
 ### Drivechain peer rehearsals
 
 Use [the peer runner](../../contrib/lip007_peers.py) with the same two private regtest builds. Start each run with a new output directory. The runner creates two data directories and disposable wallets. It uses separate loopback connections for Litecoin and LIP007. The observer starts at genesis with no copied blocks, wallet or journal. Only the block producer receives each new block through RPC.

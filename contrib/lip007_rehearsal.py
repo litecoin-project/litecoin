@@ -19,7 +19,7 @@ from test_framework.blocktools import add_witness_commitment, create_block, crea
 from test_framework.lip007 import GENESIS, HEADER, RULES as PROFILE_RULES, solve, solve_aux
 from test_framework.messages import COIN, MWEBBlock, from_hex, hash256, uint256_from_compact
 from test_framework.script import CScript, OP_RETURN
-from test_framework.util import assert_equal, wait_until_helper
+from test_framework.util import assert_equal, assert_raises_rpc_error, wait_until_helper
 
 SLOT = 7
 WINDOW = 8064
@@ -512,10 +512,107 @@ def finish(build, root, report):
     print("PASS", report["mode"], "two-node payout rollback, reconnect and restart", flush=True)
 
 
-def run(build, root, mode, delayed):
+def competing_histories(build, root, report):
+    """Switch a funded journal between two valid, equal-work Litecoin forks."""
+    data, mode, scope = root / "primary", report["mode"], report["scope"]
+    args = [f"-lip007registration={scope['registration']}"]
+    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+        owner = key(rpc)
+        report["control"] = key(rpc)[1]
+        deposit((rpc,), report, owner)
+        funded = rpc.getlip007info(scope)
+        height = funded["heights"]["litecoin"]
+        original = funded["tips"]["litecoin"]
+        account = rpc.getlip007account(scope, funded["tips"], owner[1])
+        vault = peg(rpc, scope)
+        split = rpc.getblockhash(PERIOD + THRESHOLD - 1)
+        pegin = rpc.gettransaction(report["mweb_pegin"])["hex"]
+
+    # Reuse only the first MWEB peg-in from the shared funds. Keep the wallet
+    # from rebroadcasting transactions from the disconnected branch.
+    args.append("-disablewallet")
+
+    # Keep the same registration and journal. Replace the decisive signal
+    # with an abstention, then signal normally throughout the next period.
+    with node(build, data, clock=END_CLOCK, extra_args=args, abstain=True) as rpc:
+        rpc.invalidateblock(split)
+        assert_equal(rpc.getblockcount(), PERIOD + THRESHOLD - 2)
+        advance(rpc, 2 * PERIOD - 1)
+        status = rpc.getdeploymentinfo()["deployments"]["lip005"][mode]
+        assert_equal((status["statistics"]["count"], status["status_next"]), (THRESHOLD - 1, "started"))
+
+    def check_alternate(rpc):
+        info = rpc.getlip005info()
+        assert_equal((info["bestblock"], info["activationheight"], info["slots"][SLOT]),
+                     (alternate, ACTIVATION + PERIOD, replacement))
+        assert_equal(rpc.getlip005registration(replacement, alternate)["state"], "proposed")
+        assert_equal(rpc.gettxout(report["deposit"], 0, False), None)
+        side = rpc.getlip007info(scope)
+        assert_equal(side["tips"], {"litecoin": alternate, "sidechain": None})
+        assert_equal(side["heights"], {"litecoin": height, "sidechain": None})
+        assert_equal((side["state"], side["eligible"], side["syncing"]), (None, False, True))
+        assert_equal((side["reference"], side["litecoinlag"]), (None, None))
+        assert_raises_rpc_error(-28, "LIP007 view unavailable", rpc.getlip007account, scope, funded["tips"], owner[1])
+
+    def check_funded(rpc):
+        info = rpc.getlip005info()
+        assert_equal((info["bestblock"], info["activationheight"], info["slots"][SLOT]),
+                     (original, ACTIVATION, scope["registration"]))
+        assert_equal(rpc.getlip007info(scope), funded)
+        assert_equal(peg(rpc, scope), vault)
+        assert_equal(rpc.getlip007account(scope, funded["tips"], owner[1]), account)
+        assert_equal(rpc.gettxout(report["deposit"], 0, False)["confirmations"], 24)
+
+    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+        # MWEB still activates at 24,192 and needs a peg-in for its first HogEx.
+        advance(rpc, ACTIVATION - 1)
+        assert_equal(rpc.sendrawtransaction(pegin), report["mweb_pegin"])
+        first = mine_proposal(rpc, PROPOSAL)
+        require(report["mweb_pegin"] in rpc.getblock(first)["tx"], "Missing MWEB peg-in on competing branch")
+        assert_equal(rpc.getlip005info()["slots"][SLOT], None)
+        advance(rpc, ACTIVATION + PERIOD - 1)
+        mine_proposal(rpc, PROPOSAL)
+        replacement = rpc.getlip005info()["slots"][SLOT]
+        require(replacement and replacement != scope["registration"], "Expected a new registration in the same slot")
+        advance(rpc, height)
+        alternate = rpc.getbestblockhash()
+        assert_equal(rpc.getblockheader(alternate)["chainwork"], rpc.getblockheader(original)["chainwork"])
+        check_alternate(rpc)
+
+    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+        check_alternate(rpc)
+        rpc.reconsiderblock(split)
+        # Do not rely on which equal-work tip the node saw first.
+        rpc.preciousblock(original)
+        check_funded(rpc)
+        rpc.preciousblock(alternate)
+        check_alternate(rpc)
+        rpc.preciousblock(original)
+        check_funded(rpc)
+        # The preciousblock preference is transient. Break the tie before
+        # restarting and confirm the restored journal can accept a new child.
+        advance(rpc, height + 1)
+        assert_equal(child((rpc,), scope, report["control"]), funded["heights"]["sidechain"] + 1)
+        final = rpc.getlip007info(scope)
+
+    with node(build, data, clock=END_CLOCK, extra_args=args) as rpc:
+        assert_equal(rpc.getlip007info(scope), final)
+        balances((rpc,), scope, owner[1], spendable=COIN)
+        state = peg(rpc, scope)
+        assert_equal((state["outpoint"], state["vaultbalance"]), (vault["outpoint"], COIN))
+    report["competing"] = dict(height=height, original=original, alternate=alternate,
+                               replacement=replacement, restored=funded, final=final)
+    save(root, report)
+    print("PASS", mode, "competing activations, funded journal recovery and restart", flush=True)
+
+
+def run(build, root, mode, delayed, *, competing=False):
     root.mkdir(mode=0o700, parents=True)
     report = dict(mode=mode, network="regtest", steps=[], delayed=delayed)
     register(build, root, report)
+    if competing:
+        competing_histories(build, root, report)
+        return
     bootstrap(build, root)
     rewind_deployment(build, root, report)
     with pair(build, root, report) as nodes:
@@ -530,9 +627,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bindir", type=Path, required=True, help="Directory containing the private regtest binaries")
     parser.add_argument("--mode", choices=["bip9", "bip8"], required=True)
-    parser.add_argument("--output", type=Path, required=True, help="Fresh directory for both nodes and result.json")
-    parser.add_argument("--delayed", action="store_true", help="Miss the first threshold by one signal")
+    parser.add_argument("--output", type=Path, required=True, help="Fresh directory for regtest data and result.json")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--competing", action="store_true", help="Switch activation histories after a 1 LTC deposit")
+    scenario.add_argument("--delayed", action="store_true", help="Miss the first threshold by one signal")
     options = parser.parse_args()
     if options.output.exists():
         parser.error("--output must be a new directory")
-    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed)
+    run(options.bindir.resolve(), options.output.resolve(), options.mode, options.delayed, competing=options.competing)
