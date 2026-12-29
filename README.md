@@ -7,7 +7,9 @@ Litecoin Core integration/staging tree
 [LIP007 — Sidechain Proof-of-Work](doc/lips/lip-007.md) are independent proposals
 from **ALLSAGETECH, LLC** for Litecoin sidechains. The company uses these
 numbers to identify its proposals.
-This fork's [experimental implementation](doc/lips/README.md) runs only on regtest.
+The [experimental implementation](doc/lips/implementation.md#experimental-networks)
+runs on regtest and private BIP8 Signet. Use the `signet-activation` branch
+for the private Signet rehearsal. Public activation remains disabled.
 
 For an immediately usable, binary version of the Litecoin Core software, see
 https://litecoin.org/.

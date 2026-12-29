@@ -1,6 +1,6 @@
 # Preparing LIP005 and LIP007 for mainnet review
 
-**Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP007 registration. The fixed `-lip005height` option and v3 sidechain remain regtest-only. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
+**Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP007 registration. The fixed `-lip005height` option remains regtest-only. The [private BIP8 Signet rehearsal](implementation.md#experimental-networks) runs on the `signet-activation` branch. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
 
 `-lip007registration=<id>` selects one v3 instance on regtest with either an explicit `-lip005height` in the ordinary build or a private BIP9 or BIP8 schedule in the corresponding rehearsal build. The disabled control and ordinary regtest without a configured height reject this option. A [registration vote](implementation.md#running-a-v3-sidechain) must still succeed before the instance becomes eligible.
 
@@ -19,7 +19,7 @@ Use one reviewed set of network parameters for all nodes. LIP007 has no independ
 
 ## LIP007 network profile
 
-A release needs both a configured LIP005 deployment and a valid [network profile](../../src/consensus/lip007_profile.h). The network's `CChainParams` supplies `m_lip007_profile` at build time. No public network sets it here. Only regtest defaults to the [frozen v3 profile](regtest.md) when the field is absent. An invalid explicit profile fails selection. There is no runtime profile override.
+A release needs both a configured LIP005 deployment and a valid [network profile](../../src/consensus/lip007_profile.h). The network's `CChainParams` supplies `m_lip007_profile` at build time. No public network sets it here. When LIP005 is configured and the field is absent, regtest uses the [v3 test profile](regtest.md). The `signet-activation` branch also uses this profile on its private BIP8 Signet. An invalid explicit profile fails selection. There is no runtime profile override.
 
 The [profile builder](../../src/consensus/lip007_accounts.cpp) produces the following candidate manifest as one ASCII line with single spaces and no trailing newline. Replace the placeholders with lowercase, 32-byte wire-order hex for the Litecoin genesis hash and both targets, and unsigned decimal for the other fields. Algorithm 1 selects Scrypt and 2 selects SHA256d. Set `aux` to 0 or 1. Only Scrypt permits 1. Time and spacing are in seconds and the epoch length is in blocks.
 

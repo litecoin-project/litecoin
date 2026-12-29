@@ -1,10 +1,19 @@
 # Integrating the peg with Litecoin Core
 
-This fork implements two independent proposals from **ALLSAGETECH, LLC** on regtest only. [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) defines Vault-ins, miner voting on Vault-out bundles and payout rules. [LIP007 — Sidechain Proof-of-Work](lip-007.md) defines sidechain mining and rewards.
+This fork implements two independent proposals from **ALLSAGETECH, LLC**. [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) defines Vault-ins, miner voting on Vault-out bundles and payout rules. [LIP007 — Sidechain Proof-of-Work](lip-007.md) defines sidechain mining and rewards.
 
 This plan describes the experimental interfaces and acceptance criteria, including tests and storage optimizations still under development. Local policy, database layout and pool interfaces can change independently of the proposed rules.
 
 The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal, the separate height-based experiments and [network profile selection](mainnet-readiness.md#lip007-network-profile). Public activation remains disabled.
+
+## Experimental networks
+
+Both LIPs are experimental on regtest and private BIP8 Signet. Public activation remains disabled.
+
+- **Regtest** is available on both `mainnet-prep` and `signet-activation`. Follow [regtest activation](#regtest-activation) and [running a v3 sidechain](#running-a-v3-sidechain).
+- **Private BIP8 Signet** requires the `signet-activation` branch. Follow the [private Signet rehearsal](https://github.com/allsagetech/litecoin-patched/blob/signet-activation/SIGNET-ACTIVATION.md) with fresh, isolated data. Only the legacy Signet genesis and the dedicated challenge `0b4c49503030352d42495038` together enable this deployment.
+
+On private Signet, BIP8 activates LIP005 first. A separate registration vote activates the LIP007 sidechain. The withdrawal threshold is the same on both test networks. A bundle needs a score of 34,560 within 46,080 blocks (75%).
 
 ## Regtest activation
 
@@ -24,7 +33,7 @@ At the end of a signaling period, reaching the threshold locks the deployment in
 
 ### Running a v3 sidechain
 
-For ordinary regtest, start with `litecoind -regtest -lip005height=1`. For the [private BIP9 and BIP8 rehearsals](mainnet-readiness.md#lip007-end-to-end-rehearsals), use the matching regtest binary without `-lip005height`. Public networks and regtest without a configured LIP005 deployment reject `-lip007registration`.
+For ordinary regtest, start with `litecoind -regtest -lip005height=1`. For the [private BIP9 and BIP8 regtest rehearsals](mainnet-readiness.md#lip007-end-to-end-rehearsals), use the matching regtest binary without `-lip005height`. Public networks and regtest without a configured LIP005 deployment reject `-lip007registration`.
 
 Use `litecoin-cli -regtest getlip005info` to check the active tip, next-block rules and slots. Once the proposal is mined, take its **registration ID** from the corresponding slot. Restart with the same Litecoin options and `-lip007registration=<id>` to run one v3 instance. The ID is 64 lowercase hexadecimal characters in wire order. Use separate data directories and endpoints for separate nodes.
 
