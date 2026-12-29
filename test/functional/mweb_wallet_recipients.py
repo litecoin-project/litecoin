@@ -248,7 +248,10 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
             processed = sender.walletprocesspsbt(funded['psbt'])
             assert processed['complete']
             tx_hex = sender.finalizepsbt(processed['psbt'])['hex']
-            txid = sender.sendrawtransaction(tx_hex, 0)
+            # maxfeerate applies to MWEB weight too
+            assert_equal(sender.testmempoolaccept([tx_hex], '0.00001')[0]['reject-reason'], 'max-fee-exceeded')
+            assert_equal(sender.testmempoolaccept([tx_hex])[0]['allowed'], True)
+            txid = sender.sendrawtransaction(tx_hex)
             self.generate(sender, 1, sync_fun=self.sync_all)
             assert_equal(sender.gettransaction(txid)['confirmations'], 1)
             assert_equal(sender.gettransaction(txid)['fee'], -funded['fee'])
