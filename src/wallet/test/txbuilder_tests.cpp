@@ -1427,6 +1427,36 @@ BOOST_AUTO_TEST_CASE(SingleLTCRecipientFromLTCAndMWEBDropsUneconomicChange)
         pegouts[0].GetAmount() + mweb_fee);
 }
 
+// MWEB funds one recipient on either layer; uneconomic change is omitted and added to the kernel fee.
+BOOST_AUTO_TEST_CASE(SingleRecipientFromMWEBDropsUneconomicChange)
+{
+    const auto source = NewDestination(OutputType::MWEB);
+    AddTx({{source, 5 * COIN, false}}, {}, std::nullopt);
+    const auto mweb_coin = SmallestCoin(AvailableCoinsByType(OutputType::MWEB));
+
+    for (const OutputType recipient_type : {OutputType::MWEB, OutputType::BECH32}) {
+        const auto recipient = NewDestination(recipient_type);
+
+        // Fee subtraction shows the exact fee without change.
+        const auto exact = BuildTx({{recipient, mweb_coin.GetValue(), true}}, {mweb_coin}, std::nullopt, false);
+        BOOST_REQUIRE(exact);
+        BOOST_REQUIRE(exact->change_pos.IsNull());
+
+        const CAmount excess{1'000}; // Less than the fee for an MWEB change output
+        const CAmount amount = mweb_coin.GetValue() - exact->fee - excess;
+        for (const bool sign : {false, true}) {
+            const auto tx_result = BuildTx({{recipient, amount, false}}, {mweb_coin}, std::nullopt, sign);
+            BOOST_REQUIRE_MESSAGE(tx_result, util::ErrorString(tx_result).original);
+            BOOST_CHECK(tx_result->change_pos.IsNull());
+            BOOST_REQUIRE_EQUAL(tx_result->recipient_amounts.size(), 1U);
+            BOOST_CHECK_EQUAL(tx_result->recipient_amounts[0], amount);
+            BOOST_CHECK_EQUAL(tx_result->fee, exact->fee + excess);
+            BOOST_REQUIRE_EQUAL(tx_result->tx.mweb_tx.kernels.size(), 1U);
+            BOOST_CHECK_EQUAL(tx_result->tx.mweb_tx.kernels.front().fee.value_or(0), tx_result->fee);
+        }
+    }
+}
+
 // Mixed inputs that would create a negative peg-in are rejected before signing.
 BOOST_AUTO_TEST_CASE(MixedInputsRejectNegativePegin)
 {

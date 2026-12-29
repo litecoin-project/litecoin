@@ -106,9 +106,14 @@ struct TransactionAmounts {
     CAmount pegin{0};
     CAmount pegouts{0};
 
+    CAmount GetMWEBFeePaid() const
+    {
+        return mweb_inputs + pegin - mweb_outputs - pegouts;
+    }
+
     CAmount GetFeePaid() const
     {
-        return (ltc_inputs - ltc_outputs) + (mweb_inputs + pegin - mweb_outputs - pegouts);
+        return (ltc_inputs - ltc_outputs) + GetMWEBFeePaid();
     }
 
     CAmount GetRequiredPegin(const CAmount mweb_fee) const
@@ -219,9 +224,9 @@ util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::opti
     // Preserve the recipient mapping before signing and canonical output sorting.
     std::vector<CAmount> recipient_amounts = GetRecipientAmounts();
 
-    // Update MWEB fee
+    // Update MWEB fee. Without change, it also includes any excess selected value.
     if (GetTxType() != TxType::LTC_TO_LTC) {
-        m_tx.mweb_tx.SetFee(CalcMWEBFee());
+        m_tx.mweb_tx.SetFee(GetTransactionAmounts(m_selected_coins, m_tx).GetMWEBFeePaid());
     }
 
     // Give up if change keypool ran out and change is required

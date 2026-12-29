@@ -38,6 +38,7 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         custom_change = self.test_custom_mweb_change(sender, receiver, ltc_coins[1])
         self.test_mixed_send_from_mweb(sender, receiver, custom_change)
         self.test_sendmany_mweb_recipients(sender, receiver)
+        self.test_uneconomic_mweb_change(sender, receiver)
         self.test_sendall_mixed_recipients(sender, receiver)
 
     def test_selective_fee_subtraction(self, sender, receiver, coin):
@@ -225,6 +226,32 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         assert_equal(sender.gettransaction(txid)['confirmations'], 1)
         assert_equal(receiver.listunspent(addresses=[recipient1])[0]['amount'], Decimal('0.3'))
         assert_equal(receiver.listunspent(addresses=[recipient2])[0]['amount'], Decimal('0.7'))
+
+    def test_uneconomic_mweb_change(self, sender, receiver):
+        self.log.info("MWEB change worth less than its own fee is added to the kernel fee")
+        for address_type in ('mweb', 'bech32'):
+            source = sender.getnewaddress(address_type='mweb')
+            sender.sendtoaddress(source, Decimal('1'))
+            self.generate(sender, 1, sync_fun=self.sync_all)
+            coin = sender.listunspent(addresses=[source])[0]
+
+            inputs = [{'mweb_out': coin['mweb_out']}]
+            recipient = receiver.getnewaddress(address_type=address_type)
+            options = {'add_inputs': False, 'fee_rate': 10}
+            exact_fee = sender.walletcreatefundedpsbt(inputs, {recipient: coin['amount']}, 0, {**options, 'subtractFeeFromOutputs': [0]})['fee']
+            excess = Decimal('0.00001')
+            funded = sender.walletcreatefundedpsbt(inputs, {recipient: coin['amount'] - exact_fee - excess}, 0, options)
+            assert_equal(funded['changepos'], -1)
+            assert_equal(funded['fee'], exact_fee + excess)
+            assert_equal(sender.decodepsbt(funded['psbt'])['kernels'][0]['fee'], self.to_litoshis(funded['fee']))
+
+            processed = sender.walletprocesspsbt(funded['psbt'])
+            assert processed['complete']
+            tx_hex = sender.finalizepsbt(processed['psbt'])['hex']
+            txid = sender.sendrawtransaction(tx_hex, 0)
+            self.generate(sender, 1, sync_fun=self.sync_all)
+            assert_equal(sender.gettransaction(txid)['confirmations'], 1)
+            assert_equal(sender.gettransaction(txid)['fee'], -funded['fee'])
 
     def test_sendall_mixed_recipients(self, sender, receiver):
         self.log.info("sendall sweeps combined LTC and MWEB inputs to mixed recipients")
