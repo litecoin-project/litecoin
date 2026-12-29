@@ -37,19 +37,21 @@ const CBaseChainParams& BaseParams()
 }
 
 /**
- * Port numbers for incoming Tor connections (8334, 18334, 38334, 18445) have
- * been chosen arbitrarily to keep ranges of used ports tight.
+ * Port numbers for incoming Tor connections (9334, 19336, 39336, 19445) have
+ * been chosen arbitrarily to keep ranges of used ports tight. They must differ
+ * from the default P2P ports. Otherwise, on Linux, the onion bind to 127.0.0.1
+ * makes the later bind to 0.0.0.0 fail.
  */
 std::unique_ptr<CBaseChainParams> CreateBaseChainParams(const std::string& chain)
 {
     if (chain == CBaseChainParams::MAIN) {
-        return std::make_unique<CBaseChainParams>("", 9332, 9333);
+        return std::make_unique<CBaseChainParams>("", 9332, 9334);
     } else if (chain == CBaseChainParams::TESTNET) {
-        return std::make_unique<CBaseChainParams>("testnet4", 19332, 19335);
+        return std::make_unique<CBaseChainParams>("testnet4", 19332, 19336);
     } else if (chain == CBaseChainParams::SIGNET) {
-        return std::make_unique<CBaseChainParams>("signet", 39332, 39335);
+        return std::make_unique<CBaseChainParams>("signet", 39332, 39336);
     } else if (chain == CBaseChainParams::REGTEST) {
-        return std::make_unique<CBaseChainParams>("regtest", 19443, 19444);
+        return std::make_unique<CBaseChainParams>("regtest", 19443, 19445);
     }
     throw std::runtime_error(strprintf("%s: Unknown chain %s.", __func__, chain));
 }

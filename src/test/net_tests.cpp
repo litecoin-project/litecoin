@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <chainparamsbase.h>
 #include <clientversion.h>
 #include <compat/compat.h>
 #include <cstdint>
@@ -45,6 +46,18 @@ BOOST_AUTO_TEST_CASE(cnode_listen_port)
     BOOST_CHECK(gArgs.SoftSetArg("-port", ToString(altPort)));
     port = GetListenPort();
     BOOST_CHECK(port == altPort);
+}
+
+BOOST_AUTO_TEST_CASE(default_onion_port)
+{
+    // Without -bind, a node binds to 127.0.0.1:<onion port> and then to 0.0.0.0:<P2P port>.
+    // On Linux, the second bind fails if both ports are the same.
+    for (const std::string& chain : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET, CBaseChainParams::REGTEST}) {
+        const auto base_params{CreateBaseChainParams(chain)};
+        const auto params{CreateChainParams(*m_node.args, chain)};
+        BOOST_CHECK_NE(base_params->OnionServiceTargetPort(), params->GetDefaultPort());
+        BOOST_CHECK_NE(base_params->OnionServiceTargetPort(), base_params->RPCPort());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(cnode_simple_test)
