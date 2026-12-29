@@ -251,6 +251,11 @@ Synchronization, validation and storage
 - Networking supports I2P through `-i2psam`, CJDNS through `-cjdnsreachable`
   and NAT-PMP port mapping through `-natpmp`. Tor v2 onion services are no
   longer supported.
+- Incoming Tor connections now have their own default port, 9334 (testnet:
+  19336, signet: 39336, regtest: 19445), instead of sharing the P2P port. If
+  `HiddenServicePort` in your `torrc` points to `127.0.0.1:9333`, change it to
+  `127.0.0.1:9334`. Otherwise, the node still accepts these connections but
+  no longer recognizes them as Tor.
 - With `-i2pacceptincoming=0`, each successful outbound I2P connection uses a
   fresh address. If a connection attempt fails, the node can reuse the
   session. The node requests one tunnel in each direction for transient
