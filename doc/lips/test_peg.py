@@ -242,7 +242,7 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(connect(final, tip)[0], live)
 
     def test_continuous_support_boundary(self):
-        self.assertEqual(APPROVAL, R + 1 + 52_600)
+        self.assertEqual(APPROVAL, R + 1 + 34_560)
         before = View().advance(APPROVAL - 1)
         self.assertEqual(before.phase, "pending")
         self.assertEqual(before.advance(APPROVAL).phase, "authorized")

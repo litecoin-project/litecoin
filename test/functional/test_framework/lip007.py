@@ -19,8 +19,11 @@ from test_framework.messages import (CBlockHeader, COIN, COutPoint, CTransaction
 from test_framework.script import CScript, OP_RETURN, OP_TRUE
 from test_framework.util import assert_equal, assert_raises, assert_raises_rpc_error, p2p_port
 
-GENESIS = "d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e"
-RULES = "52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97"
+VOTING_WINDOW = 46080
+APPROVAL_SCORE = VOTING_WINDOW * 3 // 4
+PAYOUT_WINDOW = 8064
+GENESIS = "eafb96f7901eddbcb5bca63d2492db06b6eafc645dfe4e275708935aacb8caa9"
+RULES = "7ea739c3993e11da2d30ce8111c0663b5c72ac33bb4d293cccd84fdac24e3fe9"
 HEADER = struct.Struct("<HB32sI32sI32sQ32s32s32sqQ")
 
 
@@ -1255,7 +1258,8 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     if not (topup or drain or framework.options.multi_account_payout):
         return
 
-    framework.log.info("Collect the full 52,600 v3 support votes on both chains")
+    framework.log.info("Collect all %d v3 support votes on both chains", APPROVAL_SCORE)
+    approval_height = reference + 1 + APPROVAL_SCORE
     bid = bundle.hex()
     next_score = 2
     if topup:
@@ -1272,8 +1276,8 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
         next_score = 3
     if framework.options.retirement and not last_reward:
         next_score = exercise_retirement_votes(framework, scope, reference, support, owner)
-    for score in range(next_score, 52601):
-        if topup and score == 52598:
+    for score in range(next_score, APPROVAL_SCORE + 1):
+        if topup and score == APPROVAL_SCORE - 2:
             # Use a separate fork so the extra signed requests do not alter
             # the settlement path or the final payout's deposit-count test.
             from test_framework.lip007_offer_forks import check_offer_forks
@@ -1292,16 +1296,17 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
                 account = node.getlip007account(scope, tips, owner)
                 assert_equal((account["pending"], account["reserved"]), (pending, net + share))
                 assert_equal(account["spendable"] + account["immature"], balance - net - share - pending)
-        if topup and score == 52599:
+        if topup and score == APPROVAL_SCORE - 1:
             framework.log.info("Reject the exact payout in the block that would approve it")
-            early = framework.build_block(60690, message=support)
+            early = framework.build_block(approval_height, message=support)
             early.vtx.insert(1, expected)
             early.vtx[0].vout.pop()
             add_witness_commitment(early)
             for node in (source, other):
                 assert_equal(node.getblocktemplate({"mode": "proposal", "data": early.serialize().hex()}),
                              "bad-lip005-treasury")
-        if score % 10000 == 0 or score == 52599:
+        # Check half-window support and the signed 16-bit boundary on both nodes.
+        if score % 10000 == 0 or score in (VOTING_WINDOW // 2, 32767, 32768, APPROVAL_SCORE - 1):
             framework.log.info("Check pending score %d", score)
             for node in (source, other):
                 check(node, voted, score)
@@ -1310,8 +1315,8 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     tips = {**tips, "litecoin": voted.hash}
     for node in (source, other):
         status = node.getlip005bundle(registration, bid, voted.hash)
-        assert_equal(status["score"], 52600)
-        assert_equal(status["approvedheight"], reference + 52601)
+        assert_equal(status["score"], APPROVAL_SCORE)
+        assert_equal(status["approvedheight"], approval_height)
         assert_equal(node.getlip005registration(registration, voted.hash)["authorized"], bid)
         assert_equal(node.getlip007request(scope, tips, request.hex())["projected"]["phase"], "authorized")
         check_admission(node, scope, tips, "blocked")
@@ -1335,11 +1340,11 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     advance_sidechain()
     if framework.options.wallet_drain:
         check_litecoin_first_sync(framework, scope, owner, request, tips, "authorized")
-    payout_height = reference + 52602
+    payout_height = approval_height + 1
     if not drain:
         framework.log.info("Reach the final execution height and fork between expiry and payment")
-        payout_height += 8063
-        for height in range(reference + 52602, payout_height):
+        payout_height = approval_height + PAYOUT_WINDOW
+        for height in range(approval_height + 1, payout_height):
             last = framework.mine(height)
         authorized = {**tips, "litecoin": last.hash}
         exercise_expiry(framework, scope, owner, key, authorized, advance_sidechain, request, signed, bid, net, share)
@@ -1352,7 +1357,7 @@ def withdrawal_round(framework, scope, tips, owner, key, balance, net, share, *,
     remaining = balance - net - share
     assert_equal(payout["vaultbalanceafter"], remaining)
     if topup:
-        assert_equal(payout_height, 68754)
+        assert_equal(payout_height, 50714)
         assert_equal(remaining, 9_999_000_000)
         assert_equal(payout["vaultinput"], {"txid": treasury.hash, "vout": 0})
         assert_equal(payout["hex"], expected.serialize().hex())

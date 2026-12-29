@@ -9,8 +9,8 @@ import unittest
 
 
 LIFECYCLE_WINDOW = 8_064
-VOTING_WINDOW = 105_200
-THRESHOLD = 52_600
+VOTING_WINDOW = 46_080
+THRESHOLD = 34_560
 ABSTAIN = "abstain"
 OPPOSE = "oppose all"
 
@@ -250,6 +250,26 @@ class WithdrawalTests(unittest.TestCase):
             contest.connect(votes)
             self.assertEqual(contest.scores, dict(zip(("A", "B"), scores)))
 
+    def test_three_quarters_with_opposition(self):
+        self.assertEqual(THRESHOLD * 4, VOTING_WINDOW * 3)
+        # Approval and expiry follow Litecoin block heights, shown here at target spacing.
+        self.assertEqual(THRESHOLD * 150, 60 * 86_400)
+        self.assertEqual(VOTING_WINDOW * 150, 80 * 86_400)
+        contest = Contest(0)
+        contest.connect(proposals=("A",))
+        contest.repeat(VOTING_WINDOW // 2, ("A",))
+        self.assertIsNone(contest.winner)
+        contest.repeat(32_768 - VOTING_WINDOW // 2, ("A",))
+        self.assertEqual(contest.scores, {"A": 32_768})
+        contest.connect((OPPOSE,))
+        self.assertEqual(contest.scores, {"A": 32_767})
+        # Even 75% of the full window in support leaves one point short after opposition.
+        contest.repeat(THRESHOLD - 32_768, ("A",))
+        self.assertEqual(contest.scores, {"A": 34_559})
+        self.assertIsNone(contest.winner)
+        contest.connect(("A",))
+        self.assertEqual(contest.winner, "A")
+
     def test_rival_can_lose_before_approval(self):
         contest = Contest(0)
         contest.connect(proposals=("A",))
@@ -257,20 +277,21 @@ class WithdrawalTests(unittest.TestCase):
         for votes in [("A",), ("A",), ("B",), ("A", "B"), (OPPOSE,)]:
             contest.connect(votes)
         self.assertEqual(contest.scores, {"A": 0, "B": 0})
-        contest.repeat(52_595, ("A",))
-        self.assertEqual(contest.scores, {"A": 52_595, "B": 0})
+        contest.repeat(11_515, ("A",))
+        self.assertEqual(contest.scores, {"A": 11_515, "B": 0})
         contest.connect(("A",))
         self.assertEqual(contest.results, {"B": "rejected"})
-        self.assertEqual(contest.scores, {"A": 52_596})
-        contest.repeat(4, ("A",))
+        self.assertEqual(contest.scores, {"A": 11_516})
+        contest.repeat(THRESHOLD - 11_516, ("A",))
         self.assertEqual(contest.winner, "A")
 
     def test_approval_closes_rivals_and_blocks_new_proposals(self):
         contest = Contest(0)
         contest.connect(proposals=("A",))
+        contest.repeat(THRESHOLD - 2, ("A",))
+        # A rival proposed at the start would already be rejected as unreachable.
         contest.connect(("A",), proposals=("B",))
-        contest.repeat(52_598, ("A",))
-        self.assertEqual(contest.scores, {"A": 52_599, "B": 0})
+        self.assertEqual(contest.scores, {"A": 34_559, "B": 0})
         self.assertIsNone(contest.winner)
         contest.connect(("A",), proposals=("C",))
         self.assertEqual(contest.results, {"A": "approved", "B": "lost"})
@@ -281,7 +302,7 @@ class WithdrawalTests(unittest.TestCase):
     def test_early_rejection_and_stale_vote(self):
         contest = Contest(0)
         contest.connect(proposals=("A",))
-        contest.repeat(52_599)
+        contest.repeat(11_519)
         contest.connect(proposals=("B",))
         self.assertEqual(contest.scores, {"A": 0, "B": 0})
         contest.connect()
@@ -289,16 +310,25 @@ class WithdrawalTests(unittest.TestCase):
         contest.connect(("A", "B"))
         self.assertEqual(contest.scores, {"B": 1})
 
+    def test_unreachable_one_block_before_expiry(self):
+        contest = Contest(0)
+        contest.connect(proposals=("A",))
+        contest.repeat(11_519)
+        contest.repeat(34_559, ("A",))
+        self.assertEqual(contest.deadlines["A"] - contest.height, 2)
+        contest.connect((OPPOSE,))
+        self.assertEqual(contest.results["A"], "rejected")  # 34,558 with one vote left.
+
     def test_approval_before_expiry_on_last_vote(self):
         for votes, expected in [(("A",), "approved"), ((), "expired")]:
             with self.subTest(last_vote=votes):
                 contest = Contest(0)
                 contest.connect(proposals=("A",))
-                contest.repeat(52_600)
-                contest.repeat(52_599, ("A",))
-                self.assertEqual(contest.scores, {"A": 52_599})
+                contest.repeat(11_520)
+                contest.repeat(34_559, ("A",))
+                self.assertEqual(contest.scores, {"A": 34_559})
                 contest.connect(votes)
-                self.assertEqual(contest.height, 105_201)
+                self.assertEqual(contest.height, 46_081)
                 self.assertEqual(contest.results["A"], expected)
 
 

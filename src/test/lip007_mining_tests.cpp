@@ -8,7 +8,7 @@ namespace {
 using namespace lip007_test;
 
 struct JobFixture : ForkFixture {
-    const uint256 request_id{ParseHex("d1de1ccd57f21c4a1389c1b2341cc4844e642198f23ac2b82352b3c0c483e833")};
+    const uint256 request_id{ParseHex("5277d0cd6d168f3e5450a87cbfa93ad01775c8b3c9406788f23f95bfea9593aa")};
     const LitecoinSnapshot tip = At(CREDIT);
     Mining mining;
 
@@ -22,7 +22,7 @@ struct JobFixture : ForkFixture {
         const auto result = mining.SubmitTransaction(chain, tip, request);
         BOOST_REQUIRE(result.status == QueueStatus::QUEUED);
         BOOST_REQUIRE(result.txid && result.request == request_id);
-        BOOST_CHECK_EQUAL(HexStr(*result.txid), "12a1e596abadcabcf755df52ef30bdc2bf7ce5fd027a0e7c0dbb27f891780d65");
+        BOOST_CHECK_EQUAL(HexStr(*result.txid), "ff62b87df6d9ae9fb43da6d70c0eea0688774caafc85bbaf937841e74d40c68c");
     }
 };
 
@@ -199,6 +199,41 @@ BOOST_AUTO_TEST_CASE(queue_excludes_unconfirmed_transfers)
     BOOST_CHECK(!mining.Issue(chain, {}, 0, miner, 120));
 }
 
+BOOST_AUTO_TEST_CASE(queue_aggregate_fee_cap)
+{
+    // Give the second sender a separate deposit that matures alongside the
+    // fixture's 100 LTC. Both transfers must be valid before job selection.
+    auto funded = tip;
+    funded.history = [this](const uint256& reg, uint32_t height) {
+        auto block = tip.history(reg, height);
+        if (block && height > ACTIVATION) {
+            block->escrow += MAX_BLOCK_FEES;
+            if (height == ACTIVATION + 1) {
+                block->operations.emplace_back(DepositCredit{COutPoint{uint256{5}, 0}, miner, MAX_BLOCK_FEES});
+            }
+        }
+        return block;
+    };
+    auto funded_chain = Instance();
+    BOOST_REQUIRE(funded_chain.Refresh(funded) == ViewStatus::VALID);
+
+    const auto large = Sign(registration, 2, 0, MAX_BLOCK_FEES - 1, Send(owner, 1));
+    for (const CAmount fee : {1, 2}) {
+        Mining jobs;
+        const auto small = Sign(registration, 1, 0, fee, Send(miner, 1));
+        BOOST_REQUIRE(jobs.SubmitTransaction(funded_chain, funded, large).status == QueueStatus::QUEUED);
+        BOOST_REQUIRE(jobs.SubmitTransaction(funded_chain, funded, small).status == QueueStatus::QUEUED);
+        const auto job = jobs.Issue(funded_chain, funded, 0, miner, 120);
+        if (fee == 1) {
+            BOOST_REQUIRE(job);
+            BOOST_CHECK_EQUAL(ReadLE32(job->body.data()), 2U);
+            BOOST_CHECK_EQUAL(job->header.fees, MAX_BLOCK_FEES);
+        } else {
+            BOOST_CHECK(!job);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(native_jobs_retry_and_expiry)
 {
     Enqueue();
@@ -208,17 +243,21 @@ BOOST_AUTO_TEST_CASE(native_jobs_retry_and_expiry)
     BOOST_REQUIRE(job);
     BOOST_CHECK(job->header.previous == chain.Genesis() && job->header.reference == tip.hash);
     BOOST_CHECK_EQUAL(job->header.fees, 1000);
-    BOOST_CHECK_EQUAL(HexStr(job->header.GetID()), "3b8be69563583de7eedde4063ecf13d3e9cfee49f7acd4699759085bb754be72");
+    auto solved = job->header;
+    solved.nonce = 1; // Native fixture in vectors.json.
+    Bytes solution(8);
+    WriteLE64(solution.data(), solved.nonce);
+    BOOST_CHECK_EQUAL(HexStr(solved.GetID()), "88395f6b1a68c2468a9f24d1957f7cdf2193fee54c7deb6d8ac79d6d4bab2bad");
     BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(7), 60).status == SubmitStatus::INVALID);
-    const auto work = mining.SubmitWork(chain, tip, job->id, Bytes(8), 60);
-    BOOST_CHECK(work.status == SubmitStatus::ACCEPTED && work.child == job->header.GetID());
+    const auto work = mining.SubmitWork(chain, tip, job->id, solution, 60);
+    BOOST_CHECK(work.status == SubmitStatus::ACCEPTED && work.child == solved.GetID());
     BOOST_CHECK(!mining.Queued(owner));
-    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8), 60).status == SubmitStatus::DUPLICATE);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, solution, 60).status == SubmitStatus::DUPLICATE);
     BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8, 1), 60).status == SubmitStatus::STALE);
     BOOST_CHECK(mining.SubmitWork(chain, tip, uint256{123}, Bytes(8), 60).status == SubmitStatus::STALE);
     BOOST_CHECK_EQUAL(chain.Selected()->accounts.immature.size(), 1U);
     for (int i = 0; i < 64; ++i) BOOST_REQUIRE(mining.Issue(chain, tip, 0, miner, 120));
-    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, Bytes(8), 60).status == SubmitStatus::STALE);
+    BOOST_CHECK(mining.SubmitWork(chain, tip, job->id, solution, 60).status == SubmitStatus::STALE);
 }
 
 BOOST_AUTO_TEST_CASE(aux_jobs_verify_each_solution)
@@ -260,7 +299,7 @@ BOOST_AUTO_TEST_CASE(offers_approval_and_projected_settlement)
     const auto committed = mining.LookupRequest(chain.Selected()->accounts, request_id);
     BOOST_REQUIRE(committed.phase == RequestPhase::UNBUNDLED && committed.reservation);
     BOOST_CHECK(committed.reservation->block == auxiliary.header.GetID());
-    BOOST_CHECK_EQUAL(HexStr(committed.reservation->txid), "12a1e596abadcabcf755df52ef30bdc2bf7ce5fd027a0e7c0dbb27f891780d65");
+    BOOST_CHECK_EQUAL(HexStr(committed.reservation->txid), "ff62b87df6d9ae9fb43da6d70c0eea0688774caafc85bbaf937841e74d40c68c");
     lip005::State active;
     auto& reg = active.registrations[registration];
     reg.status = lip005::Status::ACTIVE;

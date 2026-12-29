@@ -29,6 +29,7 @@
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -205,6 +206,21 @@ void RequireHistoryBranch(ChainstateManager& chainman, const CBlockIndex* anchor
     }
 }
 
+lip005::Undo ReadHistoryUndo(ChainstateManager& chainman, const CBlockIndex& index)
+{
+    lip005::UndoRecord record;
+    {
+        LOCK(cs_main);
+        RequireHistoryBranch(chainman, &index);
+        if (!chainman.ActiveChainstate().CoinsTip().GetLIP005Undo(index.GetBlockHash(), record)) HistoryUnavailable();
+    }
+    if (record.height != index.nHeight || record.parent != index.pprev->GetBlockHash() ||
+        record.checksum != record.Checksum(index.GetBlockHash())) {
+        HistoryUnavailable();
+    }
+    return std::move(record.undo);
+}
+
 lip005::State HistoryStart(node::NodeContext& context, const CBlockIndex* parent)
 {
     auto& chainman = EnsureChainman(context);
@@ -230,16 +246,7 @@ lip005::State HistoryStart(node::NodeContext& context, const CBlockIndex* parent
     auto state = snapshot->state;
     for (; index != parent; index = index->pprev) {
         context.rpc_interruption_point();
-        lip005::UndoRecord record;
-        {
-            LOCK(cs_main);
-            RequireHistoryBranch(chainman, index);
-            if (!chainman.ActiveChainstate().CoinsTip().GetLIP005Undo(index->GetBlockHash(), record)) HistoryUnavailable();
-        }
-        if (record.height != index->nHeight || record.parent != index->pprev->GetBlockHash() ||
-            record.checksum != record.Checksum(index->GetBlockHash()) || !lip005::ApplyUndo(state, record.undo)) {
-            HistoryUnavailable();
-        }
+        if (!lip005::ApplyUndo(state, ReadHistoryUndo(chainman, *index))) HistoryUnavailable();
     }
     return state;
 }
@@ -467,6 +474,36 @@ RPCHelpMan getlip005events()
         }};
 }
 
+UniValue RegistrationResult(UniValue result, const lip005::RegistrationState& reg)
+{
+    result.pushKV("slot", reg.proposal.slot);
+    switch (reg.status) {
+    case lip005::Status::PROPOSED: result.pushKV("state", "proposed"); break;
+    case lip005::Status::ACTIVE: result.pushKV("state", "active"); break;
+    case lip005::Status::RETIRING: result.pushKV("state", "retiring"); break;
+    }
+    result.pushKV("proposal", HexStr(lip005::EncodeScript(reg.proposal)));
+    result.pushKV("origin", OriginToJSON(reg.origin));
+    result.pushKV("activation", reg.activation_height ? UniValue{reg.activation.GetHex()} : NullUniValue);
+    UniValue vote;
+    if (reg.vote) {
+        vote.setObject();
+        vote.pushKV("action", reg.status == lip005::Status::PROPOSED ? "activate" : "retire");
+        vote.pushKV("origin", OriginToJSON(reg.vote->origin));
+        vote.pushKV("approvals", reg.vote->approvals);
+        vote.pushKV("lastvote", reg.vote->origin.height + lip005::LIFECYCLE_WINDOW);
+        vote.pushKV("ackscript", HexStr(lip005::EncodeScript(lip005::Acknowledge{reg.vote->id})));
+    }
+    result.pushKV("vote", std::move(vote));
+    result.pushKV("vaultbalance", reg.escrow);
+    result.pushKV("outpoint", EscrowToJSON(reg.outpoint));
+    UniValue pending{UniValue::VARR};
+    for (const auto& bundle : reg.pending) pending.push_back(HexStr(bundle.id));
+    result.pushKV("pending", std::move(pending));
+    result.pushKV("authorized", reg.authorized ? UniValue{HexStr(reg.authorized->id)} : NullUniValue);
+    return result;
+}
+
 RPCHelpMan getlip005registration()
 {
     return RPCHelpMan{"getlip005registration",
@@ -500,32 +537,7 @@ RPCHelpMan getlip005registration()
             LOCK(cs_main);
             UniValue result = TipResult(chainman, &request.params[1]);
             const auto& reg = Registration(chainman, id);
-            result.pushKV("slot", reg.proposal.slot);
-            switch (reg.status) {
-            case lip005::Status::PROPOSED: result.pushKV("state", "proposed"); break;
-            case lip005::Status::ACTIVE: result.pushKV("state", "active"); break;
-            case lip005::Status::RETIRING: result.pushKV("state", "retiring"); break;
-            }
-            result.pushKV("proposal", HexStr(lip005::EncodeScript(reg.proposal)));
-            result.pushKV("origin", OriginToJSON(reg.origin));
-            result.pushKV("activation", reg.activation_height ? UniValue{reg.activation.GetHex()} : NullUniValue);
-            UniValue vote;
-            if (reg.vote) {
-                vote.setObject();
-                vote.pushKV("action", reg.status == lip005::Status::PROPOSED ? "activate" : "retire");
-                vote.pushKV("origin", OriginToJSON(reg.vote->origin));
-                vote.pushKV("approvals", reg.vote->approvals);
-                vote.pushKV("lastvote", reg.vote->origin.height + lip005::LIFECYCLE_WINDOW);
-                vote.pushKV("ackscript", HexStr(lip005::EncodeScript(lip005::Acknowledge{reg.vote->id})));
-            }
-            result.pushKV("vote", std::move(vote));
-            result.pushKV("vaultbalance", reg.escrow);
-            result.pushKV("outpoint", EscrowToJSON(reg.outpoint));
-            UniValue pending{UniValue::VARR};
-            for (const auto& bundle : reg.pending) pending.push_back(HexStr(bundle.id));
-            result.pushKV("pending", std::move(pending));
-            result.pushKV("authorized", reg.authorized ? UniValue{HexStr(reg.authorized->id)} : NullUniValue);
-            return result;
+            return RegistrationResult(std::move(result), reg);
         }};
 }
 

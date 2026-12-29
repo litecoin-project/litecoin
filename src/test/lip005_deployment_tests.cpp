@@ -86,7 +86,7 @@ BOOST_FIXTURE_TEST_CASE(lip007_network_profile_selection, BasicTestingSetup)
     const auto regtest = CreateChainParams(args, CBaseChainParams::REGTEST);
     const auto frozen = lip007::ConfiguredProfile(*regtest);
     BOOST_REQUIRE(frozen);
-    BOOST_CHECK_EQUAL(HexStr(frozen->genesis), "d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e");
+    BOOST_CHECK_EQUAL(HexStr(frozen->genesis), "eafb96f7901eddbcb5bca63d2492db06b6eafc645dfe4e275708935aacb8caa9");
     TrialParams trial{*regtest};
     trial.Configure(work);
     const auto custom = lip007::ConfiguredProfile(trial);

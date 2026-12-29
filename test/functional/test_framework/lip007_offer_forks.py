@@ -5,7 +5,7 @@
 
 import struct
 
-from test_framework.lip007 import check_admission, sign_transaction
+from test_framework.lip007 import APPROVAL_SCORE, PAYOUT_WINDOW, check_admission, sign_transaction
 from test_framework.lip007_boundaries import confirm_job
 from test_framework.messages import hash256
 from test_framework.script import CScript, OP_RETURN
@@ -19,7 +19,9 @@ def check_offer_forks(framework, scope, owner, key, winner, support, advance_sid
     destination = b"\x00\x20" + bytes.fromhex(owner)
     amounts = struct.pack("<QQ", 10000, 5)
     original = source.getlip007info(scope)["tips"]
-    assert_equal(source.getblockcount(), 60687)
+    approval_height = 8090 + APPROVAL_SCORE
+    deadline = approval_height + PAYOUT_WINDOW
+    assert_equal(source.getblockcount(), approval_height - 3)
 
     def invalidate(first):
         for node in framework.nodes:
@@ -41,25 +43,25 @@ def check_offer_forks(framework, scope, owner, key, winner, support, advance_sid
     def pay(approval):
         job = {"tip": approval.hash, "scripts": [], "payouts": [{"id": registration, "bundle": winner}]}
         payout = source.createlip005payout(registration, winner, approval.hash)
-        paid = framework.mine(60691, job=job)
+        paid = framework.mine(approval_height + 1, job=job)
         assert_equal(paid.vtx[1].hash, source.decoderawtransaction(payout["hex"])["txid"])
         return paid
 
     framework.log.info("Hold the sidechain tip fixed across a losing rival proposal and its omission")
     # Give this branch a distinct hash so invalidating it leaves the original
-    # settlement path available for the normal 52,599th vote and late payment.
-    base = framework.mine(60688, message=support, extra_message=CScript([OP_RETURN, b"offers"]))
-    rival, _, proposal = queue(60688, 1)
+    # settlement path available for the normal penultimate vote and late payment.
+    base = framework.mine(approval_height - 2, message=support, extra_message=CScript([OP_RETURN, b"offers"]))
+    rival, _, proposal = queue(approval_height - 2, 1)
     fixed = advance_sidechain(base.hash)
     reserved = source.getlip007account(scope, fixed, owner)["reserved"]
     assert_equal(reserved, 1_001_000_000 + 10005)
     for include in (False, True):
-        proposed = framework.mine(60689, message=support, extra_message=proposal if include else None)
+        proposed = framework.mine(approval_height - 1, message=support, extra_message=proposal if include else None)
         for node in framework.nodes:
             pair = {**fixed, "litecoin": proposed.hash}
             projected = node.getlip007request(scope, pair, rival)["projected"]
             assert_equal(projected["phase"], "pending" if include else "unbundled")
-        approval = framework.mine(60690, message=support)
+        approval = framework.mine(approval_height, message=support)
         for node in framework.nodes:
             assert_equal(node.getlip005registration(registration, approval.hash)["authorized"], winner)
             check_admission(node, scope, {**fixed, "litecoin": approval.hash}, "blocked")
@@ -79,29 +81,29 @@ def check_offer_forks(framework, scope, owner, key, winner, support, advance_sid
     # mempool as well as the sidechain branch that committed the rival.
     for node in framework.nodes:
         assert_equal(node.getlip007info(scope)["tips"], original)
-    base = framework.mine(60688, message=support, extra_message=CScript([OP_RETURN, b"authorization"]))
-    framework.mine(60689, message=support)
-    approval = framework.mine(60690, message=support)
-    q2, _, _ = queue(60690, 1)
+    base = framework.mine(approval_height - 2, message=support, extra_message=CScript([OP_RETURN, b"authorization"]))
+    framework.mine(approval_height - 1, message=support)
+    approval = framework.mine(approval_height, message=support)
+    q2, _, _ = queue(approval_height, 1)
     authorized = confirm_job(framework, scope, {**original, "litecoin": approval.hash}, owner)
     for node in framework.nodes:
         check_admission(node, scope, authorized, "blocked")
-        assert_equal(node.getlip007request(scope, authorized, q2)["lastadmission"], 68754)
+        assert_equal(node.getlip007request(scope, authorized, q2)["lastadmission"], deadline)
 
     # First follow the unpaid branch. Rebuild the payment separately so no
     # disconnected payout in the mempool can silently settle the unpaid fork.
-    first = framework.mine(60691, message=CScript([OP_RETURN, b"unpaid"]))
-    q3, signed, _ = queue(60691, 2)
+    first = framework.mine(approval_height + 1, message=CScript([OP_RETURN, b"unpaid"]))
+    q3, signed, _ = queue(approval_height + 1, 2)
     unpaid = confirm_job(framework, scope, {**authorized, "litecoin": first.hash}, owner)
     for node in framework.nodes:
         check_admission(node, scope, unpaid, "blocked")
-        assert_equal(node.getlip007request(scope, unpaid, q3)["lastadmission"], 68755)
-    for height in range(60692, 68755):
+        assert_equal(node.getlip007request(scope, unpaid, q3)["lastadmission"], deadline + 1)
+    for height in range(approval_height + 2, deadline + 1):
         block = framework.mine(height)
-        if height in (68753, 68754):
+        if height in (deadline - 1, deadline):
             pair = {**unpaid, "litecoin": block.hash}
             for node in framework.nodes:
-                if height == 68753:
+                if height == deadline - 1:
                     check_admission(node, scope, pair, "blocked")
                 else:
                     check_admission(node, scope, pair, "open", q3)

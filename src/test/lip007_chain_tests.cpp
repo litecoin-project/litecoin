@@ -95,14 +95,14 @@ BOOST_AUTO_TEST_CASE(order_independent_tie_and_heavier_fork)
 {
     const auto tip = At(CREDIT);
     const auto native = Mine(*chain.Lookup(chain.Genesis()), tip, 60, {request}, 1000);
-    BOOST_CHECK_EQUAL(HexStr(native.header.GetID()), "3b8be69563583de7eedde4063ecf13d3e9cfee49f7acd4699759085bb754be72");
+    BOOST_CHECK_EQUAL(HexStr(native.header.GetID()), "88395f6b1a68c2468a9f24d1957f7cdf2193fee54c7deb6d8ac79d6d4bab2bad");
     const auto raw = EncodeBlock(native);
     auto other = Instance();
     BOOST_CHECK(chain.Submit(raw, tip, 0) == SubmitStatus::ACCEPTED);
     BOOST_CHECK(chain.Submit(aux, tip, 0) == SubmitStatus::ACCEPTED);
     BOOST_CHECK(other.Submit(aux, tip, 0) == SubmitStatus::ACCEPTED);
     BOOST_CHECK(other.Submit(raw, tip, 0) == SubmitStatus::ACCEPTED);
-    // The native fixture wins in wire order, despite being larger as an integer.
+    // The native fixture wins the wire-order tie in either submission order.
     BOOST_REQUIRE(chain.Selected() && other.Selected());
     BOOST_CHECK(chain.Selected()->tip.id == native.header.GetID());
     BOOST_CHECK(other.Selected()->tip.id == chain.Selected()->tip.id);
@@ -112,7 +112,7 @@ BOOST_AUTO_TEST_CASE(order_independent_tie_and_heavier_fork)
     BOOST_CHECK(chain.Selected()->tip.chainwork == 4);
     BOOST_REQUIRE_EQUAL(chain.Selected()->accounts.immature.size(), 1U);
     BOOST_CHECK_EQUAL(HexStr(chain.Selected()->accounts.immature.begin()->first),
-                      "1c73192078a531eb44e7ec8924d286c55563c991b59ebbc5366905bbf9c22c10");
+                      "b96a8dc15c80d874db7cc7db5f94a399d96c7614ba555565b8b7cd92ebf4c5f3");
 }
 
 BOOST_AUTO_TEST_CASE(displaced_reference_rewinds_to_committed_parent)

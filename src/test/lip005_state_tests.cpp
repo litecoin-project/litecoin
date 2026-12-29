@@ -179,6 +179,30 @@ BOOST_AUTO_TEST_CASE(contextual_admission_and_voting)
     BOOST_CHECK_EQUAL(reg.pending[0].score, 0U);
 }
 
+BOOST_AUTO_TEST_CASE(v3_vault_out_score_boundaries)
+{
+    BOOST_CHECK_EQUAL(VOTING_WINDOW, 46080U);
+    BOOST_CHECK_EQUAL(APPROVAL_SCORE, 34560U);
+    const uint256 id = RegistrationId(NETWORK, PROFILE.slot, OPENING, 0);
+    State initial = Funded(id);
+    ApplyCoinbase(initial, NETWORK, uint256{8}, 8090, {Output(Withdrawal(id, 8089, 0))});
+    const auto support = Output(Vote{id, Choice::SUPPORT, initial.registrations.at(id).pending.at(0).id});
+
+    // Half the window, the signed 16-bit boundary and one vote short all remain pending.
+    for (const uint32_t score : {23040U, 32768U, 34559U}) {
+        State before = initial;
+        before.registrations.at(id).pending.at(0).score = score - 1;
+        State after = before;
+        ApplyCoinbase(after, NETWORK, uint256{9}, 8090 + score, {support});
+        const auto persisted = RoundTrip(after);
+        const auto& reg = persisted.registrations.at(id);
+        BOOST_CHECK(!reg.authorized);
+        BOOST_REQUIRE_EQUAL(reg.pending.size(), 1U);
+        BOOST_CHECK_EQUAL(reg.pending.front().score, score);
+        CheckUndo(before, persisted);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(authorization_and_same_block_reopening)
 {
     const uint256 id = RegistrationId(NETWORK, PROFILE.slot, OPENING, 0);
@@ -188,43 +212,45 @@ BOOST_AUTO_TEST_CASE(authorization_and_same_block_reopening)
     BOOST_REQUIRE_EQUAL(reg.pending.size(), 1U);
     const auto support = Output(Vote{id, Choice::SUPPORT, reg.pending.front().id});
     // Seed the last two voting blocks of an uninterrupted approval.
-    reg.pending.front().score = 52598;
-    const Bundle losing = Withdrawal(id, 60688, 1);
-    ApplyCoinbase(state, NETWORK, uint256{9}, 60689, {support, Output(losing)});
+    constexpr uint32_t approval{8090 + APPROVAL_SCORE};
+    constexpr uint32_t last_payout{approval + PAYOUT_WINDOW};
+    reg.pending.front().score = APPROVAL_SCORE - 2;
+    const Bundle losing = Withdrawal(id, approval - 2, 1);
+    ApplyCoinbase(state, NETWORK, uint256{9}, approval - 1, {support, Output(losing)});
     BOOST_REQUIRE_EQUAL(reg.pending.size(), 2U);
     const State prior = state;
-    const auto fresh = Output(Withdrawal(id, 60689, 2));
-    ApplyCoinbase(state, NETWORK, uint256{10}, 60690, {fresh, support});
+    const auto fresh = Output(Withdrawal(id, approval - 1, 2));
+    ApplyCoinbase(state, NETWORK, uint256{10}, approval, {fresh, support});
     BOOST_REQUIRE(reg.authorized.has_value());
     CheckUndo(prior, state);
     // Only the losing rival needs its payload stored. The winner remains in the view.
-    const Undo approval = MakeUndo(prior, state);
-    BOOST_REQUIRE(approval.changed.at(id).contest.has_value());
-    BOOST_CHECK_EQUAL(approval.changed.at(id).contest->removed.size(), 1U);
+    const Undo approval_undo = MakeUndo(prior, state);
+    BOOST_REQUIRE(approval_undo.changed.at(id).contest.has_value());
+    BOOST_CHECK_EQUAL(approval_undo.changed.at(id).contest->removed.size(), 1U);
     BOOST_CHECK(reg.pending.empty());
-    BOOST_CHECK_EQUAL(reg.closed.at(68752).count(losing.entries[0].id), 1U);
-    BOOST_CHECK(!CanPay(*reg.authorized, 60690));
-    BOOST_CHECK(CanPay(*reg.authorized, 60691));
-    BOOST_CHECK(CanPay(*reg.authorized, 68754));
-    BOOST_CHECK(!CanPay(*reg.authorized, 68755));
+    BOOST_CHECK_EQUAL(reg.closed.at(last_payout - 2).count(losing.entries[0].id), 1U);
+    BOOST_CHECK(!CanPay(*reg.authorized, approval));
+    BOOST_CHECK(CanPay(*reg.authorized, approval + 1));
+    BOOST_CHECK(CanPay(*reg.authorized, last_payout));
+    BOOST_CHECK(!CanPay(*reg.authorized, last_payout + 1));
 
     State paid = RoundTrip(state);
     auto& settled = paid.registrations.at(id);
     settled.escrow -= settled.authorized->payload->payout + settled.authorized->payload->fee;
     settled.outpoint = COutPoint(uint256{11}, 1);
-    ApplyCoinbase(paid, NETWORK, uint256{11}, 60691, {fresh}, {id});
+    ApplyCoinbase(paid, NETWORK, uint256{11}, approval + 1, {fresh}, {id});
     BOOST_CHECK(!settled.authorized && settled.pending.empty());
     CheckUndo(state, paid);
-    ApplyCoinbase(paid, NETWORK, uint256{12}, 60692, {Output(losing), fresh});
+    ApplyCoinbase(paid, NETWORK, uint256{12}, approval + 2, {Output(losing), fresh});
     BOOST_REQUIRE_EQUAL(settled.pending.size(), 1U);
     BOOST_CHECK_EQUAL(settled.pending[0].origin.index, 1U);
 
     const State authorized = state;
-    const auto last = Output(Withdrawal(id, 60691, 3));
-    ApplyCoinbase(state, NETWORK, uint256{13}, 68754, {last});
+    const auto last = Output(Withdrawal(id, approval + 1, 3));
+    ApplyCoinbase(state, NETWORK, uint256{13}, last_payout, {last});
     BOOST_CHECK(!reg.authorized && reg.pending.empty() && reg.closed.empty());
     CheckUndo(authorized, state);
-    ApplyCoinbase(state, NETWORK, uint256{14}, 68755, {fresh, last});
+    ApplyCoinbase(state, NETWORK, uint256{14}, last_payout + 1, {fresh, last});
     BOOST_REQUIRE_EQUAL(reg.pending.size(), 1U);
     BOOST_CHECK_EQUAL(reg.pending[0].origin.index, 1U);
 }
@@ -239,30 +265,32 @@ BOOST_AUTO_TEST_CASE(capacity_after_early_rejection_and_last_vote)
     }
     auto& pending = state.registrations.at(id).pending;
     BOOST_REQUIRE_EQUAL(pending.size(), 8U);
-    const auto next = Output(Withdrawal(id, 60690, 9));
+    // Only the oldest proposal needs a positive score at this height.
+    constexpr uint32_t cutoff{8090 + VOTING_WINDOW - APPROVAL_SCORE + 1};
+    const auto next = Output(Withdrawal(id, cutoff - 1, 9));
     pending.front().score = 1;
     State fork = state;
-    ApplyCoinbase(state, NETWORK, uint256{20}, 60691, {next});
+    ApplyCoinbase(state, NETWORK, uint256{20}, cutoff, {next});
     BOOST_CHECK_EQUAL(pending.back().origin.height, 8097U);
-    ApplyCoinbase(fork, NETWORK, uint256{20}, 60691, {next, Output(Vote{id, Choice::OPPOSE, std::nullopt})});
+    ApplyCoinbase(fork, NETWORK, uint256{20}, cutoff, {next, Output(Vote{id, Choice::OPPOSE, std::nullopt})});
     const auto& replacement = fork.registrations.at(id).pending;
     BOOST_REQUIRE_EQUAL(replacement.size(), 8U);
-    BOOST_CHECK_EQUAL(replacement.back().origin.height, 60691U);
+    BOOST_CHECK_EQUAL(replacement.back().origin.height, cutoff);
 
     // At the last possible vote, support wins before expiry.
     pending.resize(1);
     pending.front().score = APPROVAL_SCORE - 1;
     const auto final_vote = Output(Vote{id, Choice::SUPPORT, pending.front().id});
-    const auto fresh = Output(Withdrawal(id, 113289, 10));
+    const auto fresh = Output(Withdrawal(id, 54169, 10));
     State expired = state;
-    ApplyCoinbase(state, NETWORK, uint256{21}, 113290, {fresh, final_vote});
+    ApplyCoinbase(state, NETWORK, uint256{21}, 54170, {fresh, final_vote});
     BOOST_CHECK(state.registrations.at(id).authorized.has_value());
     BOOST_CHECK(pending.empty());
-    ApplyCoinbase(expired, NETWORK, uint256{22}, 113290, {fresh});
+    ApplyCoinbase(expired, NETWORK, uint256{22}, 54170, {fresh});
     const auto& reopened = expired.registrations.at(id);
     BOOST_CHECK(!reopened.authorized);
     BOOST_REQUIRE_EQUAL(reopened.pending.size(), 1U);
-    BOOST_CHECK_EQUAL(reopened.pending.front().origin.height, 113290U);
+    BOOST_CHECK_EQUAL(reopened.pending.front().origin.height, 54170U);
 }
 
 BOOST_AUTO_TEST_CASE(saturated_registrations_score_only_undo)

@@ -41,8 +41,8 @@ PARAMS = {"networkgenesis": bytes(range(32)).hex(), "algorithm": 1, "aux": True,
 class ProfileTest(unittest.TestCase):
     def test_manifest_and_registration(self):
         profile = parse_profile(PARAMS)
-        self.assertEqual(profile.rules, "3c00c5081cd4676fe2600cf37633ffcd1a5eaaa8b674d3b6a03ea0ec13aa5c40")
-        self.assertEqual(profile.genesis, "c0fbf5d54a12837a95d76db8af24dda68215d63c5ebda719cb637627ed1584cc")
+        self.assertEqual(profile.rules, "4a283aaa409c0410a077dc2fc3982e2e3278ca4b9412146efd0abf3f848b3d96")
+        self.assertEqual(profile.genesis, "66b28499e30ef3dbba5cdce72056845588537d84b187db35fdae58300f73f38d")
         for name in ("A", "x" * 32):
             expected = pool.script(1, bytes([255, len(name)]) + name.encode("ascii")
                                    + bytes.fromhex(profile.genesis + profile.rules) + b"\x01\x00\x01")
@@ -89,13 +89,13 @@ class ProfileTest(unittest.TestCase):
 class PoolTest(unittest.TestCase):
     def setUp(self):
         self.info = {"height": 8089, "bestblock": TIP, "nextactive": True, "slots": [None] * 256,
-                     "parameters": {"approvalscore": 52600, "maxpending": 8, "maxcoinbasebytes": 65536}}
+                     "parameters": {"approvalscore": 34560, "maxpending": 8, "maxcoinbasebytes": 65536}}
         self.info["slots"][7] = REG
         self.reg = {"state": "active", "proposal": LIFE["registration_script"], "vote": None,
                     "vaultbalance": 10**10, "pending": [], "authorized": None}
         self.coinbase = {"vin": [{"coinbase": "00", "txinwitness": ["00" * 32]}],
                          "vout": [{"scriptPubKey": {"hex": COMMITMENT}}]}
-        self.bundle = {"score": 52599, "lastvote": 113290, "approvedheight": 60690, "lastpayout": 68754}
+        self.bundle = {"score": 34559, "lastvote": 54170, "approvedheight": 42650, "lastpayout": 50714}
         self.side = "44" * 32
         terms = bytes.fromhex(WITHDRAWAL["bundle_script"])[74:-16]
         self.candidate = {"request": REQUEST, "terms": terms.hex(), "phase": "unbundled",
@@ -350,7 +350,7 @@ class PoolTest(unittest.TestCase):
         self.reg["pending"] = []  # Rejected or expired, without an authorization.
         self.assertIsNone(self.selected(**choices))
         self.reg["authorized"] = BUNDLE
-        self.info.update(height=60690, bestblock=OTHER)
+        self.info.update(height=42650, bestblock=OTHER)
         self.assertIsNone(self.selected(vote=BUNDLE))
         self.assertIsNone(self.selected(payout=OTHER))
         view = pool.plan(policy(**choices), self.rpc)
@@ -365,16 +365,16 @@ class PoolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Payout transaction"):
             pool.compare(view, paid, self.rpc)
         self.reg["authorized"] = None
-        self.info.update(height=60691, bestblock="66" * 32)
+        self.info.update(height=42651, bestblock="66" * 32)
         self.assertIsNone(self.selected(**choices))
         self.reg["authorized"] = BUNDLE  # Disconnect payment.
-        self.info.update(height=60690, bestblock=OTHER)
+        self.info.update(height=42650, bestblock=OTHER)
         self.assertEqual(pool.plan(policy(**choices), self.rpc), view)
-        self.info["height"] = 68753
+        self.info["height"] = 50713
         self.assertTrue(self.selected(**choices)["payouts"])
         self.info["height"] += 1
         self.assertIsNone(self.selected(**choices))
-        self.info.update(height=60689, bestblock=TIP)
+        self.info.update(height=42649, bestblock=TIP)
         self.reg.update(pending=[BUNDLE], authorized=None)  # Disconnect approval.
         self.assertEqual(self.selected(**choices)["scripts"], [WITHDRAWAL["support_script"]])
         self.info["slots"][7] = OTHER
@@ -414,6 +414,15 @@ class PoolTest(unittest.TestCase):
         self.info["slots"][7] = None
         self.assertTrue(pool.plan(opening, self.rpc)["register"])
 
+    def test_early_rejection_with_one_quarter_of_window_elapsed(self):
+        # After 11,520 blocks, one support point leaves exactly one spare vote.
+        self.info["height"] = 8090 + 11520
+        self.bundle.update(score=1, approvedheight=None, lastpayout=None)
+        self.info["parameters"]["maxpending"] = 1
+        self.assertFalse(pool.capacity(self.rpc, REG, [BUNDLE], "abstain", self.info))
+        self.assertFalse(pool.capacity(self.rpc, REG, [BUNDLE], BUNDLE, self.info))
+        self.assertTrue(pool.capacity(self.rpc, REG, [BUNDLE], "oppose", self.info))
+
     def test_request_paging_capacity_and_order(self):
         self.page["items"] = [{"request": f"{i:064x}"} for i in range(64)] + [self.candidate]
         self.reg.update(state="retiring", pending=[BUNDLE])
@@ -423,7 +432,7 @@ class PoolTest(unittest.TestCase):
                          [WITHDRAWAL["oppose_script"], WITHDRAWAL["bundle_script"]])
         self.reg["pending"] = [f"{i:064x}" for i in range(8)]
         self.assertIsNone(self.selected(requests=[REQUEST]))
-        self.bundle.update(lastvote=8091, score=52598)
+        self.bundle.update(lastvote=8091, score=34558)
         self.assertEqual(self.selected(requests=[REQUEST])["scripts"], [WITHDRAWAL["bundle_script"]])
         self.page["items"] = []
         self.assertIsNone(self.selected(requests=[REQUEST]))

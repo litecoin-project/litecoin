@@ -19,15 +19,15 @@ namespace {
 using namespace lip007;
 using Status = AccountStatus;
 
-constexpr uint32_t ACTIVATION{8065}, CREDIT{8089}, DEADLINE{16153}, APPROVAL{60690}, PAYMENT{60691};
+constexpr uint32_t ACTIVATION{8065}, CREDIT{8089}, DEADLINE{16153}, APPROVAL{42650}, PAYMENT{42651};
 constexpr CAmount INITIAL{100 * COIN}, DEBIT{1'001'000'000};
 
 // Synthetic Litecoin links except at references frozen by vectors.json.
 uint256 Reference(uint32_t height)
 {
-    if (height == CREDIT) return uint256{ParseHex("958219cecbc72f2a8613b424a3e5bcc164380b0d7c338b152b9c7fcfaf9c22f9")};
-    if (height == PAYMENT) return uint256{ParseHex("d8dadf916758a036943411f00ded396c7e854de65050b7f00c90ec50e04100c5")};
-    if (height == DEADLINE) return uint256{ParseHex("f08d663bc8bb3f776de344c258611b72bc63014b107c3e486481587b569e386a")};
+    if (height == CREDIT) return uint256{ParseHex("84fa9ffdbc8954d962fa2ba00daaf601faaa01d309dea758409efd3e65c62d5e")};
+    if (height == PAYMENT) return uint256{ParseHex("ff2c5f7a0dce2feb7594702c3b7956b5818df43f48b8a908431372426fd24d18")};
+    if (height == DEADLINE) return uint256{ParseHex("744f99cf911e6a38540202f1388e06cdef1742e01a5c54af7cff1d6b44593b8b")};
     uint256 hash;
     WriteLE32(hash.begin(), height);
     return hash;
@@ -38,25 +38,25 @@ using lip007_test::Send;
 
 struct AccountFixture : BasicTestingSetup {
     const uint256 network{ParseHex("f916c456fc51df627885d7d674ed02dc88a225adb3f02ad13eb4938ff3270853")};
-    const uint256 reg{ParseHex("1db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577")};
+    const uint256 reg{ParseHex("33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07")};
     const uint256 owner{ParseHex("1863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262")};
     const uint256 miner{ParseHex("b2bdf88daa94f78127b885d6e96e04c2a438d04e2c3d7dcb335c561caeca2467")};
-    const uint256 request_id{ParseHex("d1de1ccd57f21c4a1389c1b2341cc4844e642198f23ac2b82352b3c0c483e833")};
-    const uint256 bundle_id{ParseHex("a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b")};
-    const COutPoint deposit{uint256{ParseHex("a22e77146e3ff0566bc81f8c55312aabc03cb8406c5be11842ce723897380f5c")}, 0};
+    const uint256 request_id{ParseHex("5277d0cd6d168f3e5450a87cbfa93ad01775c8b3c9406788f23f95bfea9593aa")};
+    const uint256 bundle_id{ParseHex("cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e")};
+    const COutPoint deposit{uint256{ParseHex("34e5d3e331aa8208ec14bd0204463889d2de4a31c3f299a80e58933bad93955e")}, 0};
     const Bytes request = ParseHex(
-        "011db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e79985770279be667ef9dcbbac55a06295ce870b07029bfcdb2dce"
-        "28d959f2815b16f817980000000000000000e80300000000000085004c49503501071db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c"
-        "082c2c255147e79985771863143c14c5166804bd19203356da136c985678cd4d27a1b8c63296049032620000000000000000991f00002200"
-        "20e19dcba1a5f40b4fe87866d5c275544c26d624e3e54af613b7cb74857ca9356400ca9a3b0000000040420f000000000046304402201eae"
-        "299b0765e8eea4aa356149df88325eebd5ad5e444c8cf9ad557d545d6919022003069e9abab53fcee328399bad9e702568b5abfc27a50095"
-        "ace06d4fb40f5abf");
+        "0133015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e070279be667ef9dcbbac55a06295ce870b07029bfcdb2dce"
+        "28d959f2815b16f817980000000000000000e80300000000000085004c495035010733015f2b58bd61f3400730de1c4e12ca74757d9c6e72"
+        "741b1e5077e4ee630e071863143c14c5166804bd19203356da136c985678cd4d27a1b8c63296049032620000000000000000991f00002200"
+        "20e19dcba1a5f40b4fe87866d5c275544c26d624e3e54af613b7cb74857ca9356400ca9a3b0000000040420f0000000000473045022100d5"
+        "7701a65cca7203e276dcbed8b77feda69ee26166a6893aba2bef86003028cd02204373f1372a8b7e8d2a6f6385646e09709f183c93510a92"
+        "4619a7a4c7f1dc4364");
     const Bytes cancel = ParseHex(
-        "011db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e79985770279be667ef9dcbbac55a06295ce870b07029bfcdb2dce"
-        "28d959f2815b16f817980100000000000000000000000000000046004c49503501081db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c"
-        "082c2c255147e7998577d1de1ccd57f21c4a1389c1b2341cc4844e642198f23ac2b82352b3c0c483e833473045022100d0d535084a22345d"
-        "861cd1640ff3ae3931cc08f582f743581c6bbdb9ff9bdd120220044905e705fc6d8cff7670b4f2691a2311bcbc471dd18313bda468d80526"
-        "277c");
+        "0133015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e070279be667ef9dcbbac55a06295ce870b07029bfcdb2dce"
+        "28d959f2815b16f817980100000000000000000000000000000046004c495035010833015f2b58bd61f3400730de1c4e12ca74757d9c6e72"
+        "741b1e5077e4ee630e075277d0cd6d168f3e5450a87cbfa93ad01775c8b3c9406788f23f95bfea9593aa46304402202e2d1dc2fd29f34fc7"
+        "7a89c206b3a531a62f66d46b16f2f933653f725518658f0220474bb043de37ae9bd3abfa5835530d866be7795bb3036f2c4e8450cf8c9b9a"
+        "c6");
 
     lip005::State activation;
     AccountState genesis;
@@ -67,10 +67,10 @@ struct AccountFixture : BasicTestingSetup {
     {
         auto& registration = activation.registrations[reg];
         registration.proposal = lip005::Register{7, "Regtest",
-            uint256{ParseHex("d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e")},
-            uint256{ParseHex("52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97")}, 1, true};
+            uint256{ParseHex("eafb96f7901eddbcb5bca63d2492db06b6eafc645dfe4e275708935aacb8caa9")},
+            uint256{ParseHex("7ea739c3993e11da2d30ce8111c0663b5c72ac33bb4d293cccd84fdac24e3fe9")}, 1, true};
         registration.status = lip005::Status::ACTIVE;
-        registration.origin = {uint256{ParseHex("9e5adff48121c5ff038ed3d00ae338fc0de6376ebe764fea7db1c306d6f02666")}, 1, 1};
+        registration.origin = {uint256{ParseHex("b237f9f0699d5955ffc2f79dddaa00ae862aecfd4bed9a50ac1a3cd1ded00207")}, 1, 1};
         registration.activation = Reference(ACTIVATION);
         registration.activation_height = ACTIVATION;
         const auto spec = ProfileSpec::Regtest(network);
@@ -132,6 +132,14 @@ struct AccountFixture : BasicTestingSetup {
         return block;
     }
 
+    Block FirstRequest(uint8_t mode = 0) const
+    {
+        auto first = Child(genesis, CREDIT, {request}, 1000);
+        first.header.mode = mode;
+        first.header.nonce = mode == 0 ? 1 : 0; // Native and AuxPoW fixtures in vectors.json.
+        return first;
+    }
+
     AccountState Connect(const AccountState& parent, const Block& block, const PegReader& reader) const
     {
         AccountState next;
@@ -155,9 +163,9 @@ BOOST_AUTO_TEST_CASE(production_manifest_and_bounds)
         " lip005=1 lip007=1 accounts=v3 algorithm=1 aux=1 time=1000"
         " target=0001000000000000000000000000000000000000000000000000000000000000"
         " limit=ff0f000000000000000000000000000000000000000000000000000000000000"
-        " spacing=12 epoch=2 maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full");
-    BOOST_CHECK_EQUAL(HexStr(spec->rules), "3c00c5081cd4676fe2600cf37633ffcd1a5eaaa8b674d3b6a03ea0ec13aa5c40");
-    BOOST_CHECK_EQUAL(HexStr(spec->genesis), "c0fbf5d54a12837a95d76db8af24dda68215d63c5ebda719cb637627ed1584cc");
+        " spacing=12 epoch=2 maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full vault-out=34560/46080");
+    BOOST_CHECK_EQUAL(HexStr(spec->rules), "4a283aaa409c0410a077dc2fc3982e2e3278ca4b9412146efd0abf3f848b3d96");
+    BOOST_CHECK_EQUAL(HexStr(spec->genesis), "66b28499e30ef3dbba5cdce72056845588537d84b187db35fdae58300f73f38d");
     const auto other = ProfileSpec::Production(network, params);
     BOOST_REQUIRE(other);
     BOOST_CHECK(other->rules != spec->rules && other->genesis != spec->genesis);
@@ -211,7 +219,7 @@ BOOST_AUTO_TEST_CASE(registration_and_signed_envelope)
     BOOST_CHECK(!GenesisState(ProfileSpec::Regtest(network), reg, activation));
     const auto tx = DecodeTransaction(request, reg);
     BOOST_REQUIRE(tx);
-    BOOST_CHECK_EQUAL(HexStr(tx->id), "12a1e596abadcabcf755df52ef30bdc2bf7ce5fd027a0e7c0dbb27f891780d65");
+    BOOST_CHECK_EQUAL(HexStr(tx->id), "ff62b87df6d9ae9fb43da6d70c0eea0688774caafc85bbaf937841e74d40c68c");
     BOOST_CHECK(tx->owner == owner && tx->fee == 1000 && tx->sequence == 0);
     BOOST_CHECK(!DecodeTransaction(request, uint256{42}));
     for (size_t n = 0; n < request.size(); ++n) {
@@ -354,13 +362,15 @@ BOOST_AUTO_TEST_CASE(deposit_maturity_history_and_projection)
 
 BOOST_AUTO_TEST_CASE(request_cancel_release_and_deadline)
 {
-    const auto first = Connect(genesis, Child(genesis, CREDIT, {request}, 1000), history);
-    BOOST_CHECK_EQUAL(HexStr(first.id), "3b8be69563583de7eedde4063ecf13d3e9cfee49f7acd4699759085bb754be72");
+    const auto first = Connect(genesis, FirstRequest(), history);
+    BOOST_CHECK_EQUAL(HexStr(first.id), "88395f6b1a68c2468a9f24d1957f7cdf2193fee54c7deb6d8ac79d6d4bab2bad");
     BOOST_CHECK_EQUAL(first.accounts.at(owner).spendable, INITIAL - DEBIT - 1000);
     BOOST_CHECK(first.accounts.at(owner).last_nonce == 0);
     BOOST_CHECK_EQUAL(first.accounts.at(owner).sequence, 1U);
-    const auto cancelled = Connect(first, Child(first, CREDIT, {cancel}), {});
-    BOOST_CHECK_EQUAL(HexStr(cancelled.id), "3ce3a209641873ee928ef78ac5ba525547ea9c265e5efe47a49eff3f7bc459b1");
+    auto cancellation = Child(first, CREDIT, {cancel});
+    cancellation.header.nonce = 3;
+    const auto cancelled = Connect(first, cancellation, {});
+    BOOST_CHECK_EQUAL(HexStr(cancelled.id), "159700fa876118e17783a8774614dc71645b13d253c6f40fb8a8e0611ec3bef8");
     BOOST_CHECK(!first.reservations.at(request_id).cancelled);
     BOOST_CHECK(cancelled.reservations.at(request_id).cancelled);
     BOOST_CHECK_EQUAL(cancelled.accounts.at(owner).sequence, 2U);
@@ -371,9 +381,9 @@ BOOST_AUTO_TEST_CASE(request_cancel_release_and_deadline)
     BOOST_CHECK(ConnectAccounts(first, Child(first, CREDIT + 1, {cancel}), approved, bad) == Status::INVALID);
     BOOST_CHECK(ConnectAccounts(first, Child(first, DEADLINE, {cancel}), history, bad) == Status::INVALID);
     auto release = Child(cancelled, DEADLINE);
-    release.header.nonce = 1;
+    release.header.nonce = 3;
     const auto released = Connect(cancelled, release, history);
-    BOOST_CHECK_EQUAL(HexStr(released.id), "a104ee0dfd0b15b4863b65d174775b358b59267ad1299ddd73a90f25d0648755");
+    BOOST_CHECK_EQUAL(HexStr(released.id), "123bf96fe89d1c77c383e103d6e3aaaf612ab09a9db099535f93c4d0a39e94e9");
     BOOST_CHECK(released.reservations.empty());
     BOOST_CHECK(!released.closed.at(request_id).paid && released.closed.at(request_id).request.cancelled);
     BOOST_CHECK(released.closed.at(request_id).request.block == first.id);
@@ -430,13 +440,12 @@ BOOST_AUTO_TEST_CASE(sequential_actions_and_atomic_failures)
 BOOST_AUTO_TEST_CASE(fee_only_maturity_and_retiring_exit)
 {
     for (unsigned char mode : {0, 1}) {
-        auto first = Child(genesis, CREDIT, {request}, 1000);
-        first.header.mode = mode;
+        const auto first = FirstRequest(mode);
         auto state = Connect(genesis, first, history);
         BOOST_REQUIRE_EQUAL(state.immature.size(), 1U);
         const auto& [id, reward] = *state.immature.begin();
-        BOOST_CHECK_EQUAL(HexStr(id), mode ? "1c73192078a531eb44e7ec8924d286c55563c991b59ebbc5366905bbf9c22c10"
-                                          : "3e8e659b45ecb558ff47dd43e6edbeaf6db2cdf91ee3e1471f1f48e70acf582f");
+        BOOST_CHECK_EQUAL(HexStr(id), mode ? "b96a8dc15c80d874db7cc7db5f94a399d96c7614ba555565b8b7cd92ebf4c5f3"
+                                          : "e89c75130047798640c79ab209686e60de9e07ff368feacafaa2da0c9f743b86");
         BOOST_CHECK(reward.miner == miner && reward.maturity == 101 && reward.amount == 1000);
         while (state.height < 99) state = Connect(state, Child(state, CREDIT), {});
         const auto spend = Sign(reg, 2, 0, 0, Send(owner, 1000));
@@ -464,15 +473,15 @@ BOOST_AUTO_TEST_CASE(fee_only_maturity_and_retiring_exit)
 
 BOOST_AUTO_TEST_CASE(historical_projection_authorization_and_payment)
 {
-    auto first = Connect(genesis, Child(genesis, CREDIT, {request}, 1000), history);
+    auto first = Connect(genesis, FirstRequest(), history);
     Block aux = Child(first, CREDIT);
     aux.header.mode = 1;
     const auto second = Connect(first, aux, {});
-    BOOST_CHECK_EQUAL(HexStr(second.id), "3b2abb794779abf7282512be78734ebad45c26dfa965f5d24d8a2daf7ce062da");
+    BOOST_CHECK_EQUAL(HexStr(second.id), "f5e5a5bf55d43f241bc3d84254563df5dc154f2dbd36eb7159ca5260f82b1f03");
     auto payout = Child(second, PAYMENT);
-    payout.header.nonce = 2;
+    payout.header.nonce = 1;
     const auto final = Connect(second, payout, paid);
-    BOOST_CHECK_EQUAL(HexStr(final.id), "01fc4160b56661ea5331d4bba1e4069bf78eaa143595a05fa1d2eb17c4781632");
+    BOOST_CHECK_EQUAL(HexStr(final.id), "4424d6f0e931c6254bebd1db4ed9dbe92e966a957e2590f01d5fe8ee11f36fb4");
     BOOST_CHECK_EQUAL(final.escrow, INITIAL - DEBIT);
     BOOST_CHECK(final.reservations.empty() && second.reservations.count(request_id));
     BOOST_CHECK(final.closed.at(request_id).paid && final.closed.at(request_id).request.block == first.id);
@@ -504,7 +513,7 @@ BOOST_AUTO_TEST_CASE(historical_projection_authorization_and_payment)
 
 BOOST_AUTO_TEST_CASE(rivals_and_shared_reservations)
 {
-    const auto first = Connect(genesis, Child(genesis, CREDIT, {request}, 1000), history);
+    const auto first = Connect(genesis, FirstRequest(), history);
     auto alternative = bundle->entries[0].terms;
     ++alternative.net; // Same owner and nonce, different request.
     auto rival = std::make_shared<lip005::Bundle>();

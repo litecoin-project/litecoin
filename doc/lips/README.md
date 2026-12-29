@@ -263,14 +263,14 @@ A Litecoin miner proposes a [Vault-out bundle](lip-005.md#vault-out-bundles) for
 
 | Proposed LIP005 rule | Effect |
 |---|---|
-| Voting window | The 105,200 Litecoin blocks following the proposal, about 183 days |
+| Voting window | The 46,080 Litecoin blocks following the proposal, about 80 days |
 | Support one bundle | Add one to its score and subtract one from each rival, with a floor of zero |
 | Oppose all bundles | Subtract one from each score, with a floor of zero |
 | Abstain or omit the vote | Scores stay unchanged and the window advances |
-| Approval | The first bundle to reach 52,600 points wins. All its rivals lose. |
+| Approval | The first bundle to reach 34,560 points (75% of the window) wins. All its rivals lose. |
 | Execution | The winning bundle can pay out once in the next 8,064 blocks, about 14 days. |
 
-Each proposal starts at zero. Miners cast one [Vault-out vote](lip-005.md#miner-voting) per registration per block, separately from activation and retirement votes. Duplicate votes count once. Conflicting valid choices count as an abstention. With uninterrupted support, a bundle wins in about 91 days. A proposal that can no longer reach the threshold is rejected early. The last eligible vote counts before expiry.
+Each proposal starts at zero. Miners cast one [Vault-out vote](lip-005.md#miner-voting) per registration per block, separately from activation and retirement votes. Duplicate votes count once. Conflicting valid choices count as an abstention. With uninterrupted support, a bundle wins in about 60 days. With abstentions alone in the remaining blocks, 75% support suffices. Opposition can require more support. A proposal that can no longer reach the threshold is rejected early. The last eligible vote counts before expiry.
 
 Only one bundle per registration can await payment. A shared request stays reserved if it appears in the winner. When the last eligible bundle for an unpaid request fails or its authorization expires, the full reservation is released. A retry requires a new request and a fresh vote. [Settlement](lip-005.md#settlement-expiry-and-retries) pays every recipient in full or the entire transaction fails.
 
@@ -286,11 +286,11 @@ Suppose A covers requests 1 and 2, while B covers requests 2 and 3. The shared r
 | Support B once | 1 | 1 |
 | Include support for both in one block | 1 | 1 |
 | Oppose all | 0 | 0 |
-| Support A for 52,595 consecutive blocks | 52,595 | 0 |
-| Support A once more | 52,596 | Rejected early |
-| Support A for four more blocks | Approved | Already rejected |
+| Support A for 11,515 consecutive blocks | 11,515 | 0 |
+| Support A once more | 11,516 | Rejected early |
+| Support A for 23,044 more blocks | Approved | Already rejected |
 
-After B's 52,601st voting block, B has zero points and only 52,599 votes left. Request 3 is released then. Requests 1 and 2 stay reserved. Disconnecting just A's approval returns A to 52,599 points. Restoring B and the third reservation requires rolling back through B's earlier rejection as well.
+After B's 11,521st voting block, B has zero points and only 34,559 votes left. Request 3 is released then. Requests 1 and 2 stay reserved. Disconnecting just A's approval returns A to 34,559 points. Restoring B and the third reservation requires rolling back through B's earlier rejection as well.
 
 ### Cross-chain reorganizations
 
@@ -362,7 +362,7 @@ These are draft v1 values. The [LIP005 wire format](lip-005.md#version-1-wire-fo
 | Vault-in | 1–16 funding inputs, up to 64 Vault-ins per registration per block, 24 confirmations including the Vault-in block |
 | Request admission | Reference at or after the registration's deciding block. Propose from reference + 1 through + 8,064. |
 | Bundles per registration | One new per block, up to eight pending, 1–64 requests each (up to 8,183 payload bytes), one authorization |
-| Vault-out vote | Score 52,600 within 105,200 blocks, minimum score zero |
+| Vault-out vote | Score 34,560 within 46,080 blocks (75%), minimum score zero |
 | Payout | Approval height + 1 through + 8,064, exact authorized fee |
 | Litecoin messages | Up to 8,192 bytes per payload and 65,536 counted coinbase script bytes per block |
 | Sidechain block | 227-byte header, up to 4,000,000 bytes including proof, up to 10,000 transactions of at most 100,000 bytes each |

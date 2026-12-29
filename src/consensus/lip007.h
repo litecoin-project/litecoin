@@ -34,6 +34,11 @@ constexpr size_t MAX_COINBASE_BYTES{65'536};
 constexpr size_t MAX_BRANCH_DEPTH{32};
 constexpr uint64_t MAX_FUTURE_SECONDS{7200};
 
+// Plausibility cap on the aggregate miner fees of one block. Each queued
+// transaction may carry up to MAX_MONEY on its own, so the aggregate needs a
+// tighter bound to keep miner payouts and block IDs sane under queue spam.
+constexpr CAmount MAX_BLOCK_FEES{MAX_MONEY / MAX_TRANSACTIONS};
+
 struct Header {
     uint16_t version{1};
     uint8_t mode{0};

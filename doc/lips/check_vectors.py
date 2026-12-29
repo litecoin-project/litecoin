@@ -14,10 +14,11 @@ from test_framework.key import ECKey  # noqa: E402
 
 MANIFEST = (b"LIP-regtest-v3 lip005=1 lip007=1 scrypt aux=1 time=0 target=2^255-1 limit=2^255-1 "
             b"spacing=60 epoch=60 maturity=100 request=owner-sequence minref=deciding-block "
-            b"nonce=branch closure=empty history=full")
+            b"nonce=branch closure=empty history=full vault-out=34560/46080")
 NETWORK = bytes.fromhex("530827f38f93b43ed12af0b3ad25a288dc02ed74d6d7857862df51fc56c416f9")[::-1]
 TARGET = 2**255 - 1
 COIN = 100_000_000
+SETTLEMENT_HEIGHT = 8_090 + 34_560 + 1  # First payable block after continuous support.
 ZERO = bytes(32)
 FINAL = b"\xff" * 4
 
@@ -149,7 +150,7 @@ def blocks(reg, genesis, references, request, cancel, miner, fee):
         header, _ = solve(header_prefix(0, height, previous, body, 0, ltc_height), 8)
         return header + body, hash256(b"LIP7/id" + header)
 
-    settlement, settlement_id = advance(3, child_id, 60691)
+    settlement, settlement_id = advance(3, child_id, SETTLEMENT_HEIGHT)
     cancelled, cancel_id = advance(2, first_id, 8089, cancel)
     released, release_id = advance(3, cancel_id, 16153)
     return {
@@ -218,7 +219,7 @@ def fixtures():
         outputs = [output(amount, destination), output(escrow - net - share, treasury)]
         return tx(deposit_id + u32(0), b"", outputs)
 
-    references = {8089: reference, 60691: context(b"settlement"), 16153: context(b"release")}
+    references = {8089: reference, SETTLEMENT_HEIGHT: context(b"settlement"), 16153: context(b"release")}
     mining, bad_work, truncated = blocks(reg, genesis, references, request, cancel, miner, side_fee)
     combined = mining["combined_block"]
     return {
@@ -228,7 +229,7 @@ def fixtures():
             "manifest": MANIFEST.decode(),
             "registration_block": opening,
             "reference_block": reference,
-            "settlement_reference": references[60691],
+            "settlement_reference": references[SETTLEMENT_HEIGHT],
             "release_reference": references[16153],
             "bundle_block": proposal,
             "retirement_block": retirement,

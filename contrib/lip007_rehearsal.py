@@ -20,14 +20,13 @@ from lip005_rehearsal import (
 from lip007_replay import write_capture
 from lip007_work import solve_native, solve_parent, validate_max_tries
 from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
-from test_framework.lip007 import GENESIS, HEADER, RULES as PROFILE_RULES
+from test_framework.lip007 import APPROVAL_SCORE, GENESIS, HEADER, RULES as PROFILE_RULES, VOTING_WINDOW
 from test_framework.messages import COIN, MWEBBlock, from_hex, hash256
 from test_framework.script import CScript, OP_RETURN
 from test_framework.util import assert_equal, assert_raises_rpc_error, wait_until_helper
 
 WINDOW = 8064
 ACKS = 4033
-SCORE = 52600
 # Only the canonical script is static. Every run derives its own IDs from mined blocks.
 VECTORS = Path(__file__).resolve().parents[1] / "doc/lips/vectors.json"
 PROFILE = json.loads(VECTORS.read_text(encoding="utf-8"))["lifecycle"]
@@ -511,18 +510,21 @@ def vote(nodes, root, report, *, relay=False):
     height = report["proposal_height"]
     assert_equal(synced(nodes, scope), report["proposal_tips"])
     assert_equal(nodes[0].getbestblockhash(), report["proposal_hash"])
-    assert_equal(nodes[0].getlip005info()["parameters"]["approvalscore"], SCORE)
+    for rpc in nodes:
+        params = rpc.getlip005info()["parameters"]
+        assert_equal((params["approvalscore"], params["votingwindow"]), (APPROVAL_SCORE, VOTING_WINDOW))
     report["scores"] = []
     # In the peer test only the producer receives submitblock. Alternate
     # producers after the other node has independently caught up.
     producer, observer = nodes
-    for score in range(1, SCORE + 1):
+    checkpoints = (1, 100, 1000, VOTING_WINDOW // 2, 32767, 32768, APPROVAL_SCORE - 1, APPROVAL_SCORE)
+    for score in range(1, APPROVAL_SCORE + 1):
         tip = mine((producer,) if relay else nodes, support)
-        if score in (1, 100, 1000, SCORE - 1, SCORE) or score % 5000 == 0:
+        if score in checkpoints or score % 5000 == 0:
             if relay:
                 wait_until_helper(lambda: observer.getbestblockhash() == tip, timeout=240)
                 producer, observer = observer, producer
-            authorized = score == SCORE
+            authorized = score == APPROVAL_SCORE
             for rpc in nodes:
                 assert_equal((rpc.getbestblockhash(), rpc.getblockcount()), (tip, height + score))
                 bundle = rpc.getlip005bundle(reg, bid, tip)

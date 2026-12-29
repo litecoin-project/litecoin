@@ -53,6 +53,7 @@ class MWEBMiningTest(LitecoinTestFramework):
         assert_equal(first_hogex.vin[0].prevout.hash, int(first_pegin_txid, 16))
         self.sync_all()
 
+        self.test_generateblock(node)
         self.test_noncanonical_kernel_features_rejected(node)
 
         node.generatetoaddress(1, node.get_deterministic_priv_key().address, invalid_call=False)
@@ -95,6 +96,23 @@ class MWEBMiningTest(LitecoinTestFramework):
 
         self.log.info("Mine after MWEB mempool spend becomes stale across a reorg")
         self.mine_after_stale_mweb_spend_reorg()
+
+    def test_generateblock(self, node):
+        self.log.info("Keep HogEx last in empty and explicitly ordered generateblock templates")
+        address = node.getnewaddress()
+        first = node.sendtoaddress(node.getnewaddress(), 1)
+        second = node.sendtoaddress(node.getnewaddress(), 1)
+        raw = node.getrawtransaction(second)
+        prev_hogex = node.getblock(node.getbestblockhash())["tx"][-1]
+        for selected, expected in [([], []), ([first, raw], [first, second])]:
+            block_hash = self.generateblock(node, address, selected)["hash"]
+            block = node.getblock(block_hash, 2)
+            assert_equal(block["mweb"]["height"], block["height"])
+            assert_equal([tx["txid"] for tx in block["tx"][1:-1]], expected)
+            assert get_hogex_tx(node, block_hash) is not None
+            hogex = block["tx"][-1]
+            assert_equal(hogex["vin"][0]["txid"], prev_hogex)
+            prev_hogex = hogex["txid"]
 
     def test_noncanonical_kernel_features_rejected(self, node):
         self.log.info("Reject a block with an empty pegout feature")

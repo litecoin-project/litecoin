@@ -210,14 +210,14 @@ class WireTests(unittest.TestCase):
         for height, accepted in [(8_089, False), (8_090, True), (16_153, True), (16_154, False)]:
             result = admit_requests(self.reg, [entry], activation=8_065, height=height)
             self.assertEqual(result, {entry} if accepted else None)
-        # A late rival loses at 60,690. The winner settles at 60,691.
+        # A late rival loses at 42,650. The winner settles at 42,651.
         # The losing ID is still in its admission window at the next contest.
-        loser = self.signed_entry(2, 0, reference=60_688)
-        self.assertEqual(admit_requests(self.reg, [loser], activation=8_065, height=60_689), {loser})
+        loser = self.signed_entry(2, 0, reference=42_648)
+        self.assertEqual(admit_requests(self.reg, [loser], activation=8_065, height=42_649), {loser})
         closed = {loser[0]}
-        self.assertIsNone(admit_requests(self.reg, [loser], activation=8_065, height=60_692, closed=closed))
-        other = self.signed_entry(2, 0, reference=60_691)
-        self.assertEqual(admit_requests(self.reg, [other], activation=8_065, height=60_692, closed=closed), {other})
+        self.assertIsNone(admit_requests(self.reg, [loser], activation=8_065, height=42_652, closed=closed))
+        other = self.signed_entry(2, 0, reference=42_651)
+        self.assertEqual(admit_requests(self.reg, [other], activation=8_065, height=42_652, closed=closed), {other})
 
     def test_nonce_across_contests_on_different_branches(self):
         first = check_request(self.tx, self.reg)

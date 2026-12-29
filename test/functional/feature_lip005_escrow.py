@@ -21,8 +21,8 @@ from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 START = 1700000000
-GENESIS = bytes.fromhex("d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e")
-RULES = bytes.fromhex("52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97")
+GENESIS = bytes.fromhex("eafb96f7901eddbcb5bca63d2492db06b6eafc645dfe4e275708935aacb8caa9")
+RULES = bytes.fromhex("7ea739c3993e11da2d30ce8111c0663b5c72ac33bb4d293cccd84fdac24e3fe9")
 
 
 class LIP005EscrowTest(LitecoinTestFramework):

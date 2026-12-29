@@ -25,24 +25,27 @@ namespace {
 using namespace lip005;
 
 // All identifiers and scripts below use the wire byte order in doc/lips/vectors.json.
-const uint256 ID{ParseHex("1db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577")};
+const uint256 ID{ParseHex("33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07")};
 const uint256 RECIPIENT{ParseHex("1863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262")};
 const uint256 NETWORK{ParseHex("f916c456fc51df627885d7d674ed02dc88a225adb3f02ad13eb4938ff3270853")};
 const uint256 FUNDING_TXID{std::vector<unsigned char>(32, 5)};
 const CScript P2WSH = CScript() << OP_0 << ParseHex("4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260");
 const CScript P2WPKH = CScript() << OP_0 << std::vector<unsigned char>(20, 1);
 constexpr CAmount DEBIT{10 * COIN + COIN / 100};
-const uint256 BUNDLE_BLOCK{ParseHex("f4b9182f5e6a2825da1450792643bf0d04e1a50de09b0622dc23cac8fe92f47d")};
+constexpr uint32_t APPROVAL_HEIGHT{42650}; // Proposal at 8,090 followed by 34,560 support votes.
+constexpr uint32_t FIRST_PAYOUT{APPROVAL_HEIGHT + 1};
+constexpr uint32_t LAST_PAYOUT{APPROVAL_HEIGHT + PAYOUT_WINDOW};
+const uint256 BUNDLE_BLOCK{ParseHex("e69eb0742692902f5f3430f1a1b2e7359ed2645ef2320458c3d622ff0b9b41b2")};
 
 uint256 BlockId(uint32_t height)
 {
     // Use the fixture hashes at the reference heights and distinct synthetic
     // blocks elsewhere. This test drives the peg view, without mining headers.
     switch (height) {
-    case 1: return uint256{ParseHex("9e5adff48121c5ff038ed3d00ae338fc0de6376ebe764fea7db1c306d6f02666")};
-    case 8089: return uint256{ParseHex("958219cecbc72f2a8613b424a3e5bcc164380b0d7c338b152b9c7fcfaf9c22f9")};
+    case 1: return uint256{ParseHex("b237f9f0699d5955ffc2f79dddaa00ae862aecfd4bed9a50ac1a3cd1ded00207")};
+    case 8089: return uint256{ParseHex("84fa9ffdbc8954d962fa2ba00daaf601faaa01d309dea758409efd3e65c62d5e")};
     case 8090: return BUNDLE_BLOCK;
-    case 60691: return uint256{ParseHex("d8dadf916758a036943411f00ded396c7e854de65050b7f00c90ec50e04100c5")};
+    case FIRST_PAYOUT: return uint256{ParseHex("ff2c5f7a0dce2feb7594702c3b7956b5818df43f48b8a908431372426fd24d18")};
     default: return (HashWriter{} << height).GetHash();
     }
 }
@@ -94,10 +97,10 @@ struct TreasurySetup : BasicTestingSetup {
         auto& reg = state.registrations.at(ID);
         BOOST_REQUIRE_EQUAL(reg.pending.size(), 1U);
         auto& bundle = reg.pending.front();
-        BOOST_CHECK_EQUAL(HexStr(bundle.id), "a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b");
+        BOOST_CHECK_EQUAL(HexStr(bundle.id), "cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e");
         bundle.score = APPROVAL_SCORE - 1;
         const Vote vote{ID, Choice::SUPPORT, bundle.id};
-        ApplyCoinbase(state, NETWORK, uint256{6}, 60690, {CTxOut(0, EncodeScript(vote))});
+        ApplyCoinbase(state, NETWORK, uint256{6}, APPROVAL_HEIGHT, {CTxOut(0, EncodeScript(vote))});
         BOOST_REQUIRE(reg.authorized.has_value());
     }
 };
@@ -108,8 +111,8 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
 {
     State lifecycle;
     const Register proposal{7, "Regtest",
-        uint256{ParseHex("d7a9d7fffaab69d7089426c1c8c69500c532714adf7b262ec62cecf575dc8c3e")},
-        uint256{ParseHex("52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97")}, 1, true};
+        uint256{ParseHex("eafb96f7901eddbcb5bca63d2492db06b6eafc645dfe4e275708935aacb8caa9")},
+        uint256{ParseHex("7ea739c3993e11da2d30ce8111c0663b5c72ac33bb4d293cccd84fdac24e3fe9")}, 1, true};
     const CTxOut reward{1, P2WSH};
     ApplyCoinbase(lifecycle, NETWORK, BlockId(1), 1, {reward, CTxOut(0, EncodeScript(proposal))});
     BOOST_REQUIRE(lifecycle.registrations.count(ID));
@@ -126,8 +129,8 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
 
     const CTransaction deposit{MakeDeposit(0, 100 * COIN)};
     BOOST_CHECK_EQUAL(EncodeHexTx(deposit),
-        "0200000000010105050505050505050505050505050505050505050505050505050505050505050000000000ffffffff0200e40b540200000024b7201db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e799857775510000000000000000486a464c49503501041db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e79985771863143c14c5166804bd19203356da136c985678cd4d27a1b8c632960490326201015100000000");
-    BOOST_CHECK_EQUAL(HexStr(deposit.GetHash()), "a22e77146e3ff0566bc81f8c55312aabc03cb8406c5be11842ce723897380f5c");
+        "0200000000010105050505050505050505050505050505050505050505050505050505050505050000000000ffffffff0200e40b540200000024b72033015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e0775510000000000000000486a464c495035010433015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e071863143c14c5166804bd19203356da136c985678cd4d27a1b8c632960490326201015100000000");
+    BOOST_CHECK_EQUAL(HexStr(deposit.GetHash()), "34e5d3e331aa8208ec14bd0204463889d2de4a31c3f299a80e58933bad93955e");
     BlockView first(lifecycle, 8066);
     std::optional<uint256> operation;
     BOOST_REQUIRE(first.Apply(deposit, &inputs, &operation));
@@ -141,24 +144,24 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
     BOOST_CHECK(!CheckTreasuries(funded, inputs));
     inputs.AddCoin(reg.outpoint, Coin(deposit.vout[0], 8066, false), false);
     BOOST_CHECK(CheckTreasuries(funded, inputs));
-    BOOST_CHECK(!CreatePayout(ID, reg, 60691));
+    BOOST_CHECK(!CreatePayout(ID, reg, FIRST_PAYOUT));
 
     for (uint32_t h = 8067; h <= 8089; ++h) ApplyCoinbase(funded, NETWORK, BlockId(h), h, quiet);
     ApplyCoinbase(funded, NETWORK, BlockId(8090), 8090, {reward, Proposal(8089)});
     BOOST_REQUIRE_EQUAL(reg.pending.size(), 1U);
     const State admitted = funded;
     const uint256 bundle_id = reg.pending.front().id;
-    BOOST_CHECK_EQUAL(HexStr(bundle_id), "a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b");
+    BOOST_CHECK_EQUAL(HexStr(bundle_id), "cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e");
     const std::vector<CTxOut> support{reward, CTxOut(0, EncodeScript(Vote{ID, Choice::SUPPORT, bundle_id}))};
     BOOST_CHECK_EQUAL(HexStr(support.back().scriptPubKey),
-        "6a474c49503501061db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e799857701a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b");
+        "6a474c495035010633015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e0701cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e");
 
     // Keep the actual serialized journal through every single-score change.
     // Two IDs, one uint32 and eight one-byte lengths/presence flags.
     constexpr size_t SCORE_UNDO_BYTES{76};
     CDataStream journal{SER_DISK, 0};
-    journal.reserve(52599 * SCORE_UNDO_BYTES);
-    for (uint32_t h = 8091; h <= 60689; ++h) {
+    journal.reserve(34559 * SCORE_UNDO_BYTES);
+    for (uint32_t h = 8091; h < APPROVAL_HEIGHT; ++h) {
         const State parent = funded;
         ApplyCoinbase(funded, NETWORK, BlockId(h), h, support);
         if (reg.authorized || reg.pending.size() != 1 || reg.pending[0].score != h - 8090) {
@@ -166,30 +169,30 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
         }
         journal << MakeUndo(parent, funded);
     }
-    BOOST_REQUIRE_EQUAL(journal.size(), 52599 * SCORE_UNDO_BYTES);
+    BOOST_REQUIRE_EQUAL(journal.size(), 34559 * SCORE_UNDO_BYTES);
     const State before_approval = funded;
-    BOOST_CHECK(!CreatePayout(ID, reg, 60690));
-    ApplyCoinbase(funded, NETWORK, BlockId(60690), 60690, support);
+    BOOST_CHECK(!CreatePayout(ID, reg, APPROVAL_HEIGHT));
+    ApplyCoinbase(funded, NETWORK, BlockId(APPROVAL_HEIGHT), APPROVAL_HEIGHT, support);
     BOOST_REQUIRE(reg.authorized);
     BOOST_CHECK(reg.pending.empty());
     BOOST_CHECK(reg.authorized->id == bundle_id);
-    BOOST_CHECK_EQUAL(reg.authorized->score, 52600U);
-    BOOST_CHECK_EQUAL(reg.authorized->approved_height, 60690U);
-    BOOST_CHECK(!CreatePayout(ID, reg, 60690));
-    BOOST_CHECK(CreatePayout(ID, reg, 68754).has_value());
-    BOOST_CHECK(!CreatePayout(ID, reg, 68755));
-    const auto tx = CreatePayout(ID, reg, 60691);
+    BOOST_CHECK_EQUAL(reg.authorized->score, 34560U);
+    BOOST_CHECK_EQUAL(reg.authorized->approved_height, APPROVAL_HEIGHT);
+    BOOST_CHECK(!CreatePayout(ID, reg, APPROVAL_HEIGHT));
+    BOOST_CHECK(CreatePayout(ID, reg, LAST_PAYOUT).has_value());
+    BOOST_CHECK(!CreatePayout(ID, reg, LAST_PAYOUT + 1));
+    const auto tx = CreatePayout(ID, reg, FIRST_PAYOUT);
     BOOST_REQUIRE(tx.has_value());
     const CTransaction payout{*tx};
     BOOST_CHECK_EQUAL(EncodeHexTx(payout),
-        "0200000001a22e77146e3ff0566bc81f8c55312aabc03cb8406c5be11842ce723897380f5c0000000000ffffffff0200ca9a3b00000000220020e19dcba1a5f40b4fe87866d5c275544c26d624e3e54af613b7cb74857ca93564c0d761180200000024b7201db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577755100000000");
-    BOOST_CHECK_EQUAL(HexStr(payout.GetHash()), "5188ec478ed8295596be1d6b2af0493df55e1a0f09220cfbc9c76e99275e7c71");
+        "020000000134e5d3e331aa8208ec14bd0204463889d2de4a31c3f299a80e58933bad93955e0000000000ffffffff0200ca9a3b00000000220020e19dcba1a5f40b4fe87866d5c275544c26d624e3e54af613b7cb74857ca93564c0d761180200000024b72033015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07755100000000");
+    BOOST_CHECK_EQUAL(HexStr(payout.GetHash()), "eabc2024bca6e2cde56b5e8be004676822a756a27fe570f5def022baf445186c");
 
-    BlockView settlement(funded, 60691);
+    BlockView settlement(funded, FIRST_PAYOUT);
     BOOST_REQUIRE(settlement.Apply(payout, &inputs, &operation));
     BOOST_CHECK(operation == ID);
     std::vector<uint32_t> accepted;
-    const State paid = std::move(settlement).Finish(NETWORK, BlockId(60691), {reward, Proposal(60690)}, &accepted);
+    const State paid = std::move(settlement).Finish(NETWORK, BlockId(FIRST_PAYOUT), {reward, Proposal(APPROVAL_HEIGHT)}, &accepted);
     BOOST_REQUIRE(inputs.SpendCoin(reg.outpoint));
     BOOST_CHECK(accepted.empty()); // Authorization at block start excludes a replacement proposal.
     const auto& result = paid.registrations.at(ID);
@@ -198,11 +201,11 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
     BOOST_CHECK(!result.authorized && result.pending.empty());
     BOOST_CHECK(reg.authorized.has_value());
     BOOST_CHECK_EQUAL(reg.escrow - payout.GetValueOut(), COIN / 100);
-    inputs.AddCoin(result.outpoint, Coin(CTxOut(result.escrow - 1, TreasuryScript(ID)), 60691, false), false);
+    inputs.AddCoin(result.outpoint, Coin(CTxOut(result.escrow - 1, TreasuryScript(ID)), FIRST_PAYOUT, false), false);
     BOOST_CHECK(!CheckTreasuries(paid, inputs));
-    inputs.AddCoin(result.outpoint, Coin(CTxOut(result.escrow, TreasuryScript(uint256{9})), 60691, false), true);
+    inputs.AddCoin(result.outpoint, Coin(CTxOut(result.escrow, TreasuryScript(uint256{9})), FIRST_PAYOUT, false), true);
     BOOST_CHECK(!CheckTreasuries(paid, inputs));
-    inputs.AddCoin(result.outpoint, Coin(payout.vout[1], 60691, false), true);
+    inputs.AddCoin(result.outpoint, Coin(payout.vout[1], FIRST_PAYOUT, false), true);
     BOOST_CHECK(CheckTreasuries(paid, inputs));
 
     // Disconnect the payout and restore its authorization, then disconnect
@@ -217,7 +220,7 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
     inputs.AddCoin(reg.outpoint, Coin(deposit.vout[0], 8066, false), false);
     BOOST_CHECK(CheckTreasuries(restored, inputs));
     BOOST_CHECK((HashWriter{} << restored).GetHash() == (HashWriter{} << funded).GetHash());
-    BOOST_CHECK(BlockView(restored, 60691).Apply(payout, &inputs));
+    BOOST_CHECK(BlockView(restored, FIRST_PAYOUT).Apply(payout, &inputs));
     structural >> undo;
     BOOST_REQUIRE(structural.empty());
     BOOST_REQUIRE(ApplyUndo(restored, undo));
@@ -235,21 +238,21 @@ BOOST_AUTO_TEST_CASE(v3_deposit_and_payout)
     BOOST_CHECK((HashWriter{} << restored).GetHash() == (HashWriter{} << admitted).GetHash());
 
     // An alternative branch withholds the deciding vote until the final
-    // voting block, 8,090 + 105,200. One more abstention must expire it.
+    // voting block, 8,090 + 46,080. One more abstention must expire it.
     State delayed = before_approval;
     const auto alternate = [](uint32_t h) { return (HashWriter{} << uint8_t{1} << h).GetHash(); };
-    for (uint32_t h = 60690; h < 113290; ++h) ApplyCoinbase(delayed, NETWORK, alternate(h), h, quiet);
-    BOOST_REQUIRE_EQUAL(delayed.registrations.at(ID).pending.at(0).score, 52599U);
+    for (uint32_t h = APPROVAL_HEIGHT; h < 54170; ++h) ApplyCoinbase(delayed, NETWORK, alternate(h), h, quiet);
+    BOOST_REQUIRE_EQUAL(delayed.registrations.at(ID).pending.at(0).score, 34559U);
     State expired = delayed;
-    ApplyCoinbase(expired, NETWORK, alternate(113290), 113290, quiet);
+    ApplyCoinbase(expired, NETWORK, alternate(54170), 54170, quiet);
     BOOST_CHECK(expired.registrations.at(ID).pending.empty());
     BOOST_CHECK(!expired.registrations.at(ID).authorized);
-    ApplyCoinbase(delayed, NETWORK, BlockId(113290), 113290, support);
+    ApplyCoinbase(delayed, NETWORK, BlockId(54170), 54170, support);
     const auto& last = delayed.registrations.at(ID);
     BOOST_REQUIRE(last.authorized);
-    BOOST_CHECK_EQUAL(last.authorized->approved_height, 113290U);
-    BOOST_CHECK(!CreatePayout(ID, last, 113290));
-    BOOST_CHECK(CreatePayout(ID, last, 113291).has_value());
+    BOOST_CHECK_EQUAL(last.authorized->approved_height, 54170U);
+    BOOST_CHECK(!CreatePayout(ID, last, 54170));
+    BOOST_CHECK(CreatePayout(ID, last, 54171).has_value());
 }
 
 BOOST_AUTO_TEST_CASE(deposit_template_and_registration)
@@ -307,21 +310,21 @@ BOOST_AUTO_TEST_CASE(unauthorized_and_ordered_spends)
     ordinary.vin.emplace_back(reg.outpoint);
     ordinary.vout.emplace_back(COIN, P2WPKH);
     std::optional<uint256> operation{ID};
-    BOOST_CHECK(BlockView(State{}, 60691).Apply(CTransaction{ordinary}, &inputs, &operation));
+    BOOST_CHECK(BlockView(State{}, FIRST_PAYOUT).Apply(CTransaction{ordinary}, &inputs, &operation));
     BOOST_CHECK(!operation); // Untracked preactivation lookalike.
-    BOOST_CHECK(!BlockView(active, 60691).Apply(CTransaction{ordinary}, &inputs));
+    BOOST_CHECK(!BlockView(active, FIRST_PAYOUT).Apply(CTransaction{ordinary}, &inputs));
 
     const State unauthorized = active;
     Authorize(active);
-    const auto payout = CreatePayout(ID, reg, 60691);
+    const auto payout = CreatePayout(ID, reg, FIRST_PAYOUT);
     BOOST_REQUIRE(payout.has_value());
     const CTransaction original{*payout};
-    BOOST_CHECK(!BlockView(unauthorized, 60691).Apply(original, &inputs));
-    BOOST_CHECK(!BlockView(active, 60690).Apply(original, &inputs));
-    BOOST_CHECK(!BlockView(active, 68755).Apply(original, &inputs));
-    BOOST_CHECK(BlockView(active, 68754).Apply(original, &inputs));
+    BOOST_CHECK(!BlockView(unauthorized, FIRST_PAYOUT).Apply(original, &inputs));
+    BOOST_CHECK(!BlockView(active, APPROVAL_HEIGHT).Apply(original, &inputs));
+    BOOST_CHECK(!BlockView(active, LAST_PAYOUT + 1).Apply(original, &inputs));
+    BOOST_CHECK(BlockView(active, LAST_PAYOUT).Apply(original, &inputs));
 
-    BlockView view(active, 60691);
+    BlockView view(active, FIRST_PAYOUT);
     auto accepts = [&](auto change) {
         auto tx = *payout;
         change(tx);
@@ -368,14 +371,14 @@ BOOST_AUTO_TEST_CASE(payout_during_retirement_vote)
     reg.outpoint = COutPoint(uint256{10}, 0);
     reg.escrow = 100 * COIN;
     Authorize(active);
-    ApplyCoinbase(active, NETWORK, BlockId(60691), 60691, {CTxOut(0, EncodeScript(Retire{ID}))});
+    ApplyCoinbase(active, NETWORK, BlockId(FIRST_PAYOUT), FIRST_PAYOUT, {CTxOut(0, EncodeScript(Retire{ID}))});
     BOOST_REQUIRE(reg.vote);
     const auto vote = reg.vote->id;
-    const auto payout = CreatePayout(ID, reg, 60692);
+    const auto payout = CreatePayout(ID, reg, FIRST_PAYOUT + 1);
     BOOST_REQUIRE(payout);
-    BlockView view(active, 60692);
+    BlockView view(active, FIRST_PAYOUT + 1);
     BOOST_REQUIRE(view.Apply(CTransaction{*payout}, &inputs));
-    const auto after = std::move(view).Finish(NETWORK, BlockId(60692), {CTxOut(0, EncodeScript(Acknowledge{vote}))});
+    const auto after = std::move(view).Finish(NETWORK, BlockId(FIRST_PAYOUT + 1), {CTxOut(0, EncodeScript(Acknowledge{vote}))});
     const auto& paid = after.registrations.at(ID);
     BOOST_REQUIRE(paid.vote);
     BOOST_CHECK(paid.vote->id == vote);
@@ -391,16 +394,16 @@ BOOST_AUTO_TEST_CASE(empty_treasury_and_per_registration_deposit_limit)
     reg.outpoint = COutPoint(uint256{10}, 0);
     reg.escrow = DEBIT;
     Authorize(active);
-    const auto payout = CreatePayout(ID, reg, 60691);
+    const auto payout = CreatePayout(ID, reg, FIRST_PAYOUT);
     BOOST_REQUIRE(payout.has_value());
     BOOST_REQUIRE_EQUAL(payout->vout.size(), 1U);
     auto zero = *payout;
     zero.vout.emplace_back(0, TreasuryScript(ID));
-    BOOST_CHECK(!BlockView(active, 60691).Apply(CTransaction{zero}, &inputs));
+    BOOST_CHECK(!BlockView(active, FIRST_PAYOUT).Apply(CTransaction{zero}, &inputs));
 
     auto retiring = active;
     retiring.registrations.at(ID).status = Status::RETIRING;
-    BlockView closing(retiring, 60691);
+    BlockView closing(retiring, FIRST_PAYOUT);
     BOOST_REQUIRE(closing.Apply(CTransaction{*payout}, &inputs));
     BOOST_CHECK(std::move(closing).Finish(NETWORK, uint256{11}, {}).registrations.empty());
 
@@ -408,7 +411,7 @@ BOOST_AUTO_TEST_CASE(empty_treasury_and_per_registration_deposit_limit)
     auto& second = active.registrations[other];
     second.status = Status::ACTIVE;
     second.proposal = Register{8, "Second", uint256{10}, uint256{4}, 1, false};
-    BlockView view(active, 60691);
+    BlockView view(active, FIRST_PAYOUT);
     BOOST_REQUIRE(view.Apply(CTransaction{*payout}, &inputs));
     COutPoint previous;
     for (uint32_t i = 1; i <= 64; ++i) {
@@ -423,7 +426,7 @@ BOOST_AUTO_TEST_CASE(empty_treasury_and_per_registration_deposit_limit)
     BOOST_CHECK_EQUAL(after.registrations.at(ID).escrow, 64 * COIN);
     BOOST_CHECK_EQUAL(after.registrations.at(other).escrow, COIN);
     BOOST_CHECK(!after.registrations.at(ID).authorized);
-    BOOST_CHECK(BlockView(after, 60692).Apply(excess, &inputs));
+    BOOST_CHECK(BlockView(after, FIRST_PAYOUT + 1).Apply(excess, &inputs));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

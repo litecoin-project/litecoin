@@ -104,7 +104,7 @@ PSBTKernel FeeDisplayKernel(CAmount fee, std::optional<CAmount> pegin = {}, cons
 BOOST_AUTO_TEST_CASE(lip005_treasury)
 {
     // No deployment or funded peg is needed to describe the script.
-    const std::string id{"1db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577"};
+    const std::string id{"33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07"};
     const std::string hex = "b720" + id + "7551";
     const auto decoded = CallRPC("decodescript " + hex);
     BOOST_CHECK_EQUAL(decoded["type"].get_str(), "drivechain");

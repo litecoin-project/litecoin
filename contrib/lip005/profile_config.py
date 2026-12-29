@@ -73,7 +73,8 @@ class Profile(NamedTuple):
         return (f"LIP-production-v1 network={self.networkgenesis} lip005=1 lip007=1 accounts=v3"
                 f" algorithm={self.algorithm} aux={int(self.aux)} time={self.genesis_time}"
                 f" target={self.initial_target} limit={self.limit} spacing={self.spacing} epoch={self.epoch}"
-                " maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full")
+                " maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full"
+                " vault-out=34560/46080")
 
     @property
     def rules(self):

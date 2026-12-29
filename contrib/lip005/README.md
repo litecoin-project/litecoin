@@ -74,10 +74,10 @@ Edit the JSON file. Keep the generated `networkgenesis` and use registration IDs
 {
   "networkgenesis": "f916c456fc51df627885d7d674ed02dc88a225adb3f02ad13eb4938ff3270853",
   "registrations": {
-    "1db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577": {
-      "requests": ["d1de1ccd57f21c4a1389c1b2341cc4844e642198f23ac2b82352b3c0c483e833"],
-      "vote": "a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b",
-      "payout": "a8955f6b06291adaca2acab24cdf56274645c3d3013720c0aa532b969aa5834b"
+    "33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07": {
+      "requests": ["5277d0cd6d168f3e5450a87cbfa93ad01775c8b3c9406788f23f95bfea9593aa"],
+      "vote": "cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e",
+      "payout": "cca6873273f349db4828ad398d18074c3241b472ace53adb2011c30ba0fd2c3e"
     }
   }
 }

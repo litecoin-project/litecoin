@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <dbwrapper.h>
@@ -308,8 +309,10 @@ public:
           m_db{std::make_unique<CDBWrapper>(m_path_root / "mweb_activation_db", 1 << 15)},
           m_miner{m_path_root / "mweb_activation_miner"}
     {
-        m_chain.reserve(432);
-        for (int height = 0; height < 432; ++height) {
+        const auto& consensus = m_node.chainman->GetConsensus();
+        const int window = consensus.nMinerConfirmationWindow;
+        m_chain.reserve(3 * window);
+        for (int height = 0; height < 3 * window; ++height) {
             auto index = std::make_unique<CBlockIndex>();
             index->nHeight = height;
             index->pprev = m_chain.empty() ? nullptr : m_chain.back().get();
@@ -331,7 +334,7 @@ public:
     CBlock BuildFirstMWEBBlock(const std::vector<test::Tx>& transactions = {})
     {
         return BuildCanonicalBlock(
-            m_miner.MineBlock(432, transactions),
+            m_miner.MineBlock(PreviousBlock()->nHeight + 1, transactions),
             std::nullopt,
             /*previous_mweb_amount=*/0);
     }

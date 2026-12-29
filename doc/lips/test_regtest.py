@@ -12,7 +12,7 @@ import check_vectors as wire
 from test_accounts import Accounts
 from test_mining import HEADER, LIMIT, hash256, verify_native
 from test_peg import View
-from test_voting import Lifecycle, continuous_approval
+from test_voting import THRESHOLD, VOTING_WINDOW, Lifecycle, continuous_approval
 from test_wallet import Deposit, decode_treasury
 from test_wire import check_request, decode_action
 
@@ -28,10 +28,11 @@ class RegtestSetup(unittest.TestCase):
         manifest = data["context"]["manifest"].encode("ascii")
         self.assertEqual(data["profile"], "LIP-regtest-v3")
         self.assertEqual(manifest.split()[0].decode("ascii"), data["profile"])
+        self.assertIn(f"vault-out={THRESHOLD}/{VOTING_WINDOW}".encode("ascii"), manifest.split())
         self.assertIn(manifest.decode("ascii"), profile.splitlines())
         rules = hash256(b"LIP5/rules" + manifest)
         # Pin the wire ID independently of fixture regeneration.
-        self.assertEqual(rules.hex(), "52c16d6f14cbe2c3dafc2b3b60ef175498e01e52303bd4fc9b2e24ad2e519c97")
+        self.assertEqual(rules.hex(), "7ea739c3993e11da2d30ce8111c0663b5c72ac33bb4d293cccd84fdac24e3fe9")
         genesis = hash256(b"LIP7/genesis" + rules)
         for field, value in (("rules", rules), ("genesis", genesis)):
             self.assertEqual(data["lifecycle"][field], value.hex())
@@ -61,7 +62,7 @@ class RegtestSetup(unittest.TestCase):
     def test_full_window_clock(self):
         def first_future_block(step):
             times = deque([1_296_688_602], maxlen=11)  # Litecoin regtest genesis
-            for height in range(1, 68_755):
+            for height in range(1, 50_715):
                 now = 1_700_000_000 + step * height
                 timestamp = max(now, sorted(times)[len(times) // 2] + 1)
                 if timestamp > now + 7_200:
@@ -206,7 +207,7 @@ class CommittedPaths(unittest.TestCase):
         return fields[5]
 
     def test_settlement_and_disconnect(self):
-        self.assertEqual(self.approval, 60_690)
+        self.assertEqual(self.approval, 42_650)
         second = self.first.connect(self.blocks["aux_block"][:HEADER.size])
         self.assertEqual(second.reference, self.start)
         self.assertEqual(second.reserved, self.first.reserved)
@@ -245,7 +246,7 @@ class CommittedPaths(unittest.TestCase):
         included = self.parent.advance(height, proposal_height=height)
         self.assertEqual((included.phase, included.reserved), ("pending", self.amount))
         self.assertEqual(included.advance(self.approval).phase, "pending")
-        self.assertEqual(included.advance(height + 52_600).phase, "authorized")
+        self.assertEqual(included.advance(height + 34_560).phase, "authorized")
 
 
 if __name__ == "__main__":

@@ -375,7 +375,7 @@ class SidechainInterfaces(unittest.TestCase):
         self.assertEqual(node.getlip007info(scope)["litecoinlag"], 0)
         # A live authorization for a different request has no matching reservation.
         missing = View(height=8_089, request_height=8_089, reserved=0)
-        approved = missing.advance(60_690)
+        approved = missing.advance(42_650)
         displaced = wire.hash256(b"unmatched authorization")
         for syncing in (False, True):
             node.refresh(first, displaced, litecoin_height=approved.height,
@@ -384,12 +384,12 @@ class SidechainInterfaces(unittest.TestCase):
             self.assertFalse(info["eligible"])
             self.assertEqual(info["syncing"], syncing)
             self.assertEqual(info["tips"], {"litecoin": displaced, "sidechain": None})
-            self.assertEqual(info["heights"], {"litecoin": 60_690, "sidechain": None})
+            self.assertEqual(info["heights"], {"litecoin": 42_650, "sidechain": None})
             self.assertEqual(info["state"], "active")
             self.assertIsNone(info["reference"])
             self.assertIsNone(info["litecoinlag"])
             self.assertEqual(node.getlip007account(scope, prior, self.owner), -28)
-            self.assertEqual(node.listlip007requests(scope, prior, Contest(60_690)), -28)
+            self.assertEqual(node.listlip007requests(scope, prior, Contest(42_650)), -28)
             self.assertEqual(node.status(scope, node.tips), -28)
         replacement = wire.hash256(b"replacement at 8090")
         candidate = deepcopy(first)
@@ -722,12 +722,12 @@ class SidechainInterfaces(unittest.TestCase):
                           "reserved": reserved, "cancelled": True})
 
     def test_authorization_blocks_offers_including_payment_and_expiry(self):
-        # Q1 is approved at 60,690. Unrelated Q2 and Q3 have later reservations.
+        # Q1 is approved at 42,650. Unrelated Q2 and Q3 have later reservations.
         state = self.funded.connect(self.blocks["native"], [self.request])
         q2, q3 = wire.hash256(b"Q2"), wire.hash256(b"Q3")
-        approved = View(height=8_089, request_height=8_089).advance(60_690)
+        approved = View(height=8_089, request_height=8_089).advance(42_650)
         state.reference = approved.height
-        state.reserved[q2] = Reservation(self.owner, 10_005, 68_754)
+        state.reserved[q2] = Reservation(self.owner, 10_005, 50_714)
 
         def contest_at(view):
             contest = Contest(view.height)
@@ -737,13 +737,13 @@ class SidechainInterfaces(unittest.TestCase):
 
         self.assertEqual(offers(state, contest_at(approved)), {"admission": "blocked", "items": []})
         state.reference += 1
-        state.reserved[q3] = Reservation(self.owner, 10_005, 68_755)
-        paid = approved.advance(60_691, payout=60_691)
+        state.reserved[q3] = Reservation(self.owner, 10_005, 50_715)
+        paid = approved.advance(42_651, payout=42_651)
         self.assertEqual(offers(state, contest_at(paid)), {"admission": "open", "items": sorted([q2, q3])})
-        for tip in (60_691, 68_753):
+        for tip in (42_651, 50_713):
             live = contest_at(approved.advance(tip))
             self.assertEqual(offers(state, live), {"admission": "blocked", "items": []})
-        reopened = contest_at(approved.advance(68_754))
+        reopened = contest_at(approved.advance(50_714))
         self.assertEqual(offers(state, reopened), {"admission": "open", "items": [q3]})
         self.assertEqual(offers(state, reopened, lifecycle="retiring")["items"], [q3])
         for lifecycle in ("proposed", "retired"):
@@ -849,7 +849,7 @@ class SidechainInterfaces(unittest.TestCase):
         self.assertFalse(first.reserved[self.q].covered)
 
     def test_offer_rpc_losing_rival_closes_before_deadline(self):
-        # The first request will win at 60,690. Commit a fresh request just
+        # The first request will win at 42,650. Commit a fresh request just
         # before that vote, then compare two Litecoin forks after payment.
         node = Instance(self.identity)
         scope = self.identity.scope
@@ -857,7 +857,7 @@ class SidechainInterfaces(unittest.TestCase):
         contest = Contest(8_089)
         contest.connect(proposals=("first",))
         contest.repeat(THRESHOLD - 2, ("first",))
-        self.assertEqual(contest.height, 60_688)
+        self.assertEqual(contest.height, 42_648)
         terms = (REQUEST.pack(self.owner, 1, contest.height, 34) + b"\x00\x20"
                  + self.miner + pack("<QQ", 10_000, 5))
         reg = self.identity.registration

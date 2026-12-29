@@ -193,6 +193,51 @@ BOOST_AUTO_TEST_CASE(history_records_approval_rival_failure_and_expiry)
     BOOST_CHECK_EQUAL(expired["blocks"][0]["vaultbalance"].getInt<int>(), 5000);
 }
 
+BOOST_AUTO_TEST_CASE(history_closure_and_immediate_slot_reuse)
+{
+    // At the end of the first empty retiring block the old ID is released.
+    // Reopen with the very same script to ensure only the origin separates them.
+    reg.status = lip005::Status::RETIRING;
+    Install();
+    auto& manager = *m_node.chainman;
+    MineBlock(m_node, p2wpkh);
+    const auto closure = WITH_LOCK(cs_main, return manager.ActiveTip()->GetBlockHash());
+    lip005::UndoRecord undo;
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(manager.ActiveChainstate().CoinsTip().GetLIP005Undo(closure, undo));
+    }
+    BOOST_REQUIRE(undo.checksum == undo.Checksum(closure));
+    BOOST_REQUIRE(undo.undo.removed.count(id));
+    BOOST_CHECK(undo.undo.removed.at(id).status == lip005::Status::RETIRING);
+    BOOST_CHECK(undo.undo.removed.at(id).activation == reg.activation);
+    BOOST_CHECK(Call("getlip005info", {})["slots"][reg.proposal.slot].isNull());
+
+    node::LIP005Job job;
+    job.tip = closure;
+    job.scripts.push_back(lip005::EncodeScript(reg.proposal));
+    node::BlockAssembler assembler{manager.ActiveChainstate(), m_node.mempool.get()};
+    auto block = std::make_shared<CBlock>(assembler.CreateNewBlock(p2wpkh, &job)->block);
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    while (!CheckProofOfWork(block->GetPoWHash(), block->nBits, manager.GetConsensus())) ++block->nNonce;
+    BOOST_REQUIRE(manager.ProcessNewBlock(block, true, true, nullptr));
+    const auto successor = Call("getlip005info", {})["slots"][reg.proposal.slot].get_str();
+    BOOST_REQUIRE_NE(successor, HexStr(id));
+    const auto old_page = Call("getlip005events", {HexStr(id), tip});
+    BOOST_REQUIRE_EQUAL(old_page["blocks"].size(), 2U);
+    BOOST_CHECK_EQUAL(old_page["blocks"][0]["blockhash"].get_str(), closure.GetHex());
+    BOOST_CHECK_EQUAL(old_page["cursor"].get_str(), block->GetHash().GetHex());
+    for (const auto& row : old_page["blocks"].getValues()) {
+        BOOST_CHECK_EQUAL(row["phase"].get_str(), "absent");
+        BOOST_CHECK_EQUAL(row["vaultbalance"].getInt<int>(), 0);
+        BOOST_CHECK(row["events"].empty());
+    }
+    const auto new_page = Call("getlip005events", {successor, tip});
+    BOOST_REQUIRE_EQUAL(new_page["blocks"].size(), 2U);
+    BOOST_CHECK_EQUAL(new_page["blocks"][0]["phase"].get_str(), "absent");
+    BOOST_CHECK_EQUAL(new_page["blocks"][1]["phase"].get_str(), "proposed");
+}
+
 BOOST_AUTO_TEST_CASE(deposit_and_top_up)
 {
     const COutPoint first{uint256{15}, 1}, second{uint256{14}, 2}, immature{uint256{16}, 0}, pegout{uint256{17}, 0};
@@ -398,7 +443,7 @@ BOOST_AUTO_TEST_CASE(bundle_coverage_and_payout)
     BOOST_CHECK_EQUAL(pending["origin"]["blockhash"].get_str(), origin.block.GetHex());
     BOOST_CHECK_EQUAL(pending["heightproposed"].getInt<int>(), 10);
     BOOST_CHECK_EQUAL(pending["score"].getInt<int>(), 12);
-    BOOST_CHECK_EQUAL(pending["lastvote"].getInt<int>(), 105210);
+    BOOST_CHECK_EQUAL(pending["lastvote"].getInt<int>(), 46090);
     BOOST_CHECK(pending["approvedheight"].isNull());
     BOOST_CHECK(pending["lastpayout"].isNull());
     BOOST_CHECK_EQUAL(pending["payout"].getInt<int>(), 4900);

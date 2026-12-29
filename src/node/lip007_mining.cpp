@@ -250,7 +250,9 @@ std::optional<Job> Mining::Issue(const Chain& chain, const LitecoinSnapshot& sna
     // and the largest possible auxiliary proof fit the block budget.
     for (const auto& [owner, entry] : m_queue) {
         if (candidate.transactions.size() == MAX_TRANSACTIONS) break;
-        if (entry.tx.fee > MAX_MONEY - h.fees) return std::nullopt;
+        // Cap the aggregate fee at a plausible level for the block size, not
+        // merely against MAX_MONEY overflow (vulnerability 01).
+        if (entry.tx.fee > MAX_BLOCK_FEES - h.fees) return std::nullopt;
         h.fees += entry.tx.fee;
         candidate.transactions.push_back(entry.bytes);
     }

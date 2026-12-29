@@ -24,8 +24,10 @@ A release needs both a configured LIP005 deployment and a valid [network profile
 The [profile builder](../../src/consensus/lip007_accounts.cpp) produces the following candidate manifest as one ASCII line with single spaces and no trailing newline. Replace the placeholders with lowercase, 32-byte wire-order hex for the Litecoin genesis hash and both targets, and unsigned decimal for the other fields. Algorithm 1 selects Scrypt and 2 selects SHA256d. Set `aux` to 0 or 1. Only Scrypt permits 1. Time and spacing are in seconds and the epoch length is in blocks.
 
 ```text
-LIP-production-v1 network=<networkgenesis> lip005=1 lip007=1 accounts=v3 algorithm=<algorithm> aux=<aux> time=<genesis_time> target=<initial_target> limit=<limit> spacing=<spacing> epoch=<epoch> maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full
+LIP-production-v1 network=<networkgenesis> lip005=1 lip007=1 accounts=v3 algorithm=<algorithm> aux=<aux> time=<genesis_time> target=<initial_target> limit=<limit> spacing=<spacing> epoch=<epoch> maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full vault-out=34560/46080
 ```
+
+The Vault-out field commits to the LIP005 approval score and voting window. Recompute the profile digest, genesis and registration for any rehearsal that used the earlier manifest. Public deployment stays disabled.
 
 Compute `rules = H("LIP5/rules" + manifest)` and `genesis = H("LIP7/genesis" + rules)` using the [LIP005 encoding](lip-005.md#identifiers). The account encoding keeps the v3 tags `LIP7/regtest/sign` and `LIP7/regtest/tx`. Transactions include the full registration ID.
 
@@ -259,7 +261,7 @@ The script verifies the following conditions. After it exits successfully, `resu
 
 - The 1 LTC Vault-in is pending at 23 confirmations and spendable at 24.
 - The native PoW and AuxPoW miners collect 100% of their respective transaction fees of 25,000 and 30,000 litoshis. Each reward becomes spendable after 100 sidechain blocks. Each miner spends the reward and receives it back before requesting a withdrawal.
-- One bundle covers the depositor and both miners. It remains pending at 52,599 votes and becomes authorized at 52,600. The three wallet outputs total 99,997,000 litoshis. The Litecoin miner receives 3,000 litoshis and the vault is empty.
+- One bundle covers the depositor and both miners. It remains pending at 34,559 votes and becomes authorized at 34,560. The three wallet outputs total 99,997,000 litoshis. The Litecoin miner receives 3,000 litoshis and the vault is empty.
 - `payout_rollback` and `payout_restart` confirm that both nodes restored the same paid requests and the wallet credited each output once.
 
 ### Competing activation histories after funding
@@ -300,7 +302,7 @@ Each run follows the same registration schedule as the end-to-end rehearsal and 
 
 1. Alternate native PoW and AuxPoW with two transfers per fee-paying block for 120 blocks. Compare both job targets at every height, including retargets at 61, 121 and 181 for the frozen profile or at each configured epoch boundary for a candidate. Replaying selected blocks must leave balances unchanged. After maturity the native miner holds 600,000 litoshis and the AuxPoW miner holds 1,200,000.
 2. Download the Litecoin history and 223 LIP007 blocks over the two peer connections. Relay transactions in both directions. The observer adds 1 LTC to the existing 1 LTC vault. Stop the observer while the primary adds three Litecoin blocks and two sidechain blocks, then check that both tips converge.
-3. Alternate the node mining the bundle votes. At 52,600 approvals, compare the payout templates. Three wallets receive 599,000, 1,199,000 and 10,000,000 litoshis. The Litecoin miner receives 12,000 and the replacement vault retains 188,190,000.
+3. Alternate the node mining the bundle votes. At 34,560 points, compare the payout templates. Three wallets receive 599,000, 1,199,000 and 10,000,000 litoshis. The Litecoin miner receives 12,000 and the replacement vault retains 188,190,000.
 4. Disconnect and reconnect the payout. Each miner wallet then spends only its own output with a 2,000-litoshi fee. Verify the third output, the remaining accounts and the maturity of the fees earned during peer relay.
 5. Restart both nodes offline, check the persisted tips and balances, run `verifychain 4 0` on each and compare UTXO digests. A completed `result.json` has both `offline_restart` and `verifychain` set to true.
 
@@ -373,7 +375,7 @@ With 16,156 generated Litecoin blocks and 1,114 selected sidechain blocks, both 
 
 The local checks covered 162 selected C++ cases, 127 reference-model tests, 31 pool and qualification tests, all 19 extended functional cases and RPC help. The ordinary binary's isolated genesis preflight reported disabled LIP005 on all public configurations. A separate replay run exercised the account-boundary test with its pre-shutdown capture enabled. The source distribution check compared the changed files with the extracted archive.
 
-The private runs used a synthetic Scrypt profile with AuxPoW under BIP9 and a native-only SHA256d profile under BIP8, each with 50-block epochs. Both restored a funded registration after switching between competing activation histories. The pool client pinned the active registration and requested a real template from each private binary. Both schedules required 4,033 registration approvals and 52,600 bundle votes. These are private test results.
+The private runs used a synthetic Scrypt profile with AuxPoW under BIP9 and a native-only SHA256d profile under BIP8, each with 50-block epochs. Both restored a funded registration after switching between competing activation histories. The pool client pinned the active registration and requested a real template from each private binary. Both schedules used 4,033 registration approvals and the previous 52,600-point bundle threshold. These historical results predate the 75% rule and its 46,080-block window. Repeat the rehearsals with the revised manifest and fresh registrations before using them as evidence for this revision.
 
 A second pairing used two-block epochs, Scrypt with AuxPoW under BIP8 and native SHA256d under BIP9. The peer run checked 111 retargets through child 223. Both paid the withdrawals, disconnected and restored the payout and restarted successfully. In separate delayed runs on both schedules, physical pruning advanced through block 40,293 while preserving the decision at 40,320. After restart, both nodes rolled back the decision and restored the same funded state. Whole-file boundaries can differ across runs.
 

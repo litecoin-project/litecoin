@@ -30,7 +30,7 @@ BOOST_AUTO_TEST_CASE(dest_default_is_no_dest)
 
 BOOST_AUTO_TEST_CASE(lip005_treasury)
 {
-    const uint256 id{ParseHex("1db1b6df9e4b6e318c599f310b125fe56b2fd07c9b3c082c2c255147e7998577")};
+    const uint256 id{ParseHex("33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07")};
     const CScript script = lip005::TreasuryScript(id);
     std::vector<std::vector<unsigned char>> solutions;
     TxoutType type;

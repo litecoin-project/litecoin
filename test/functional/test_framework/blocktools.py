@@ -112,11 +112,11 @@ def add_witness_commitment(block, nonce=0):
     block.rehash()
 
 
-def script_BIP34_coinbase_height(height):
+def script_BIP34_coinbase_height(height, *, padding=OP_1):
     if height <= 16:
         res = CScriptOp.encode_op_n(height)
-        # Append dummy to increase scriptSig size above 2 (see bad-cb-length consensus rule)
-        return CScript([res, OP_1])
+        # Pad the coinbase scriptSig to the two-byte minimum.
+        return CScript([res, padding])
     return CScript([CScriptNum(height)])
 
 

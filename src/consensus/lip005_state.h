@@ -23,8 +23,8 @@ namespace lip005 {
 constexpr uint64_t LIFECYCLE_WINDOW{8064};
 constexpr uint32_t LIFECYCLE_THRESHOLD{4033};
 constexpr uint64_t ADMISSION_WINDOW{8064};
-constexpr uint64_t VOTING_WINDOW{105200};
-constexpr uint32_t APPROVAL_SCORE{52600};
+constexpr uint64_t VOTING_WINDOW{46080};
+constexpr uint32_t APPROVAL_SCORE{34560}; // 75% of the voting window, measured as a score.
 constexpr uint64_t PAYOUT_WINDOW{8064};
 constexpr size_t MAX_PENDING{8};
 

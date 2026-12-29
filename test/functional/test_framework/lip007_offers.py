@@ -6,7 +6,7 @@
 import struct
 
 from test_framework.key import ECKey
-from test_framework.lip007 import sign_transaction, solve
+from test_framework.lip007 import APPROVAL_SCORE, VOTING_WINDOW, sign_transaction, solve
 from test_framework.messages import hash256, sha256
 from test_framework.script import CScript, OP_CHECKSIG, OP_RETURN
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -165,10 +165,11 @@ def exercise_offers(framework, scope, tips, owner, key):
         framework.mine(start + offset, message=script, extra_message=support if offset == 1 else None)
     check_page("blocked", [])
 
-    # At score one, with 52,600 voting blocks left, only opposition
-    # makes the oldest proposal unable to reach the threshold.
+    # After 11,520 blocks, 34,560 votes remain. Only opposition can
+    # eliminate the oldest proposal on the next block at score one.
+    boundary = VOTING_WINDOW - APPROVAL_SCORE
     framework.log.info("Advance the eight proposals to the early rejection boundary")
-    for offset in range(8, 52601):
+    for offset in range(8, boundary + 1):
         framework.mine(start + offset)
     assert_equal(source.getlip005bundle(registration, oldest, source.getbestblockhash())["score"], 1)
     early = requests(3)
@@ -178,20 +179,21 @@ def exercise_offers(framework, scope, tips, owner, key):
     # Abstain once then give the oldest all remaining support. The other
     # seven expire early. Refill the slots before the last voting block.
     framework.log.info("Keep the oldest proposal alive until the last possible vote")
-    framework.mine(start + 52601, message=abstain)
-    for offset in range(52602, 105193):
+    framework.mine(start + boundary + 1, message=abstain)
+    refill = VOTING_WINDOW - 7
+    for offset in range(boundary + 2, refill):
         framework.mine(start + offset, message=support)
     final = requests(10)
     check_page("open", final)
-    for offset, script in enumerate(list(final.values())[:7], 105193):
+    for offset, script in enumerate(list(final.values())[:7], refill):
         framework.mine(start + offset, message=support, extra_message=script)
     left = list(final)[7:]
     tip = source.getbestblockhash()
     bundle = source.getlip005bundle(registration, oldest, tip)
-    assert_equal(bundle["score"], 52599)
+    assert_equal(bundle["score"], APPROVAL_SCORE - 1)
     assert_equal(bundle["lastvote"], source.getblockcount() + 1)
     check_page("conditional", left)
     check_templates(final[left[0]], [abstain, oppose])
-    approved = framework.mine(start + 105200, message=support)
+    approved = framework.mine(start + VOTING_WINDOW, message=support)
     assert_equal(source.getlip005registration(registration, approved.hash)["authorized"], oldest)
     check_page("blocked", [])

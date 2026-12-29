@@ -7,7 +7,7 @@ import struct
 
 from test_framework.lip005_payout_mining import check_payout_mining, fund_sigop_spends
 from test_framework.lip005_pool import check_pool_reorg
-from test_framework.lip007 import check_pool_template
+from test_framework.lip007 import APPROVAL_SCORE, check_pool_template
 from test_framework.messages import COIN, hash256
 from test_framework.script import CScript, OP_RETURN
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -71,10 +71,10 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
         for reg in registrations:
             assert_equal(node.getlip005bundle(reg, bundles[reg], proposed.hash)["score"], 0)
 
-    framework.log.info("Collect all 52,600 votes for both withdrawals in parallel")
-    for score in range(1, 52601):
+    framework.log.info("Collect all %d votes for both withdrawals in parallel", APPROVAL_SCORE)
+    for score in range(1, APPROVAL_SCORE + 1):
         approved = framework.mine(8090 + score, coinbase_scripts=votes)
-        if score in (1, 52599, 52600) or score % 10000 == 0:
+        if score in (1, APPROVAL_SCORE - 1, APPROVAL_SCORE) or score % 10000 == 0:
             for node in framework.nodes:
                 for reg in registrations:
                     assert_equal(node.getlip005bundle(reg, bundles[reg], approved.hash)["score"], score)
@@ -139,7 +139,7 @@ def check_multi_payouts(framework, first, second, owner, funding_id):
             assert_equal(state["authorized"], None)
             assert_equal(state["vaultbalance"], payouts[reg]["vaultbalanceafter"])
             assert_equal(state["outpoint"], {"txid": txids[reg], "vout": 1})
-            approval, payment = node.getlip005events(reg, node.getblockhash(60689))["blocks"]
+            approval, payment = node.getlip005events(reg, node.getblockhash(8090 + APPROVAL_SCORE - 1))["blocks"]
             assert_equal(approval["events"], [{"type": "approved", "bundle": bundles[reg]}])
             assert_equal(payment["events"], [{"type": "paid", "bundle": bundles[reg], "amount": amounts[reg],
                                               "fee": fees[reg], "txid": txids[reg]}])

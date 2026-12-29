@@ -27,14 +27,20 @@ ProfileSpec::ProfileSpec(const uint256& net, const ProfileParams& config, std::s
 {
 }
 
+// Commit both profiles to the same vault-out rule used by Litecoin validation.
+static std::string VaultOutRule()
+{
+    return " vault-out=" + std::to_string(lip005::APPROVAL_SCORE) + "/" + std::to_string(lip005::VOTING_WINDOW);
+}
+
 ProfileSpec ProfileSpec::Regtest(const uint256& network)
 {
     const auto limit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-    // Preserve the published v3 bytes, including their original target notation.
+    // Keep the regtest v3 target notation.
     return ProfileSpec{network, {1, true, 0, limit, limit, 60, 60},
         "LIP-regtest-v3 lip005=1 lip007=1 scrypt aux=1 time=0 target=2^255-1 limit=2^255-1 "
         "spacing=60 epoch=60 maturity=100 request=owner-sequence minref=deciding-block "
-        "nonce=branch closure=empty history=full"};
+        "nonce=branch closure=empty history=full" + VaultOutRule()};
 }
 
 std::optional<ProfileSpec> ProfileSpec::Production(const uint256& network, const ProfileParams& p)
@@ -54,7 +60,7 @@ std::optional<ProfileSpec> ProfileSpec::Production(const uint256& network, const
         " aux=" + std::to_string(p.aux) + " time=" + std::to_string(p.genesis_time) +
         " target=" + HexStr(p.initial_target) + " limit=" + HexStr(p.limit) +
         " spacing=" + std::to_string(p.spacing) + " epoch=" + std::to_string(p.epoch) +
-        " maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full"};
+        " maturity=100 request=owner-sequence minref=deciding-block nonce=branch closure=empty history=full" + VaultOutRule()};
 }
 
 bool ProfileSpec::Matches(const lip005::Register& proposal) const
