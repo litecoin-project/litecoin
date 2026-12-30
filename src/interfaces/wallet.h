@@ -152,12 +152,14 @@ public:
     virtual void listLockedCoins(std::vector<AnyOutputID>& outputs) = 0;
 
     //! Create transaction and return final amounts in the original recipient order.
+    //! unsigned_tx is the same transaction before signing, for use in a PSBT.
     virtual util::Result<CTransactionRef> createTransaction(const std::vector<wallet::CRecipient>& recipients,
         const wallet::CCoinControl& coin_control,
         bool sign,
         wallet::ChangePosition& change_pos,
         CAmount& fee,
-        std::vector<CAmount>& recipient_amounts) = 0;
+        std::vector<CAmount>& recipient_amounts,
+        CMutableTransaction& unsigned_tx) = 0;
 
     //! Commit transaction.
     virtual void commitTransaction(CTransactionRef tx,

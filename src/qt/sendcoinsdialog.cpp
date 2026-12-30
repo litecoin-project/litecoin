@@ -548,8 +548,7 @@ void SendCoinsDialog::sendButtonClicked([[maybe_unused]] bool checked)
     bool send_failure = false;
     if (retval == QMessageBox::Save) {
         // "Create Unsigned" clicked
-        CMutableTransaction mtx = CMutableTransaction{*(m_current_transaction->getWtx())};
-        PartiallySignedTransaction psbtx(mtx);
+        PartiallySignedTransaction psbtx(m_current_transaction->getUnsignedTx());
         bool complete = false;
         // Fill without signing
         TransactionError err = model->wallet().fillPSBT(SIGHASH_ALL, /*sign=*/false, /*bip32derivs=*/true, /*n_signed=*/nullptr, psbtx, complete);

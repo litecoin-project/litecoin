@@ -809,6 +809,61 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
     QVERIFY(broadcast_button->isEnabled());
 }
 
+// "Create Unsigned" must copy a PSBT without signatures, also when the transaction has MWEB inputs or outputs.
+void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, ClientModel& client_model, const PlatformStyle* platform_style)
+{
+    // Make a new coin the only MWEB coin that can be selected.
+    const auto destination = wallet.GetNewDestination(OutputType::MWEB, "");
+    QVERIFY(destination);
+    const mw::Output output = mw::Output::Create(nullptr, SecretKey::Random(), SecretKey::Random(), std::get<StealthAddress>(*destination), 2 * COIN, {});
+    {
+        LOCK(wallet.cs_wallet);
+        for (const auto& coin : wallet::AvailableCoins(wallet).All()) {
+            if (coin.IsMWEB()) QVERIFY(wallet.LockCoin(coin.GetID()));
+        }
+        QVERIFY(wallet.GetMWWallet()->RewindOutput(output));
+        QVERIFY(wallet.AddToWallet(MakeTransactionRef(), MWEB::WalletTxInfo::Received(output.GetOutputID()),
+            wallet::TxStateConfirmed{wallet.GetLastBlockHash(), wallet.GetLastBlockHeight(), 0}));
+        wallet.MarkDirty();
+    }
+    QVERIFY(client_model.getOptionsModel()->setOption(OptionsModel::EnablePSBTControls, true));
+
+    for (const bool mweb_input : {true, false}) {
+        if (!mweb_input) QVERIFY(WITH_LOCK(wallet.cs_wallet, return wallet.LockCoin(output.GetOutputID())));
+
+        SendCoinsDialog dialog(platform_style);
+        dialog.setModel(&wallet_model);
+        auto* entry = dialog.findChild<SendCoinsEntry*>();
+        QVERIFY(entry);
+        entry->findChild<QValidatedLineEdit*>("payTo")->setText(QString::fromStdString(EncodeDestination(StealthAddress::Random())));
+        entry->findChild<BitcoinAmountField*>("payAmount")->setValue(COIN);
+
+        // Press "Create Unsigned", and then "Discard" when asked to save the PSBT.
+        QTimer timer;
+        QObject::connect(&timer, &QTimer::timeout, [] {
+            for (QWidget* widget : QApplication::topLevelWidgets()) {
+                auto* box = qobject_cast<QMessageBox*>(widget);
+                if (!box || !box->isVisible()) continue;
+                QAbstractButton* button = box->button(box->inherits("SendConfirmationDialog") ? QMessageBox::Save : QMessageBox::Discard);
+                button->setEnabled(true);
+                button->click();
+            }
+        });
+        timer.start(0);
+        QVERIFY(QMetaObject::invokeMethod(&dialog, "sendButtonClicked", Q_ARG(bool, false)));
+        timer.stop();
+
+        PartiallySignedTransaction psbt;
+        std::string error;
+        QVERIFY2(DecodeBase64PSBT(psbt, QApplication::clipboard()->text().toStdString(), error), error.c_str());
+        QCOMPARE(psbt.inputs.size(), size_t{1});
+        QCOMPARE(psbt.inputs[0].IsMWEB(), mweb_input);
+        QVERIFY(!PSBTInputSigned(psbt.inputs[0]));
+        QVERIFY(psbt.ContainsMWEBComponents());
+    }
+    QVERIFY(client_model.getOptionsModel()->setOption(OptionsModel::EnablePSBTControls, false));
+}
+
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.
 //
 // Test widgets can be debugged interactively calling show() on them and
@@ -1004,6 +1059,7 @@ void TestGUI(interfaces::Node& node)
     TestPSBTOperations(clientModel, platformStyle.get());
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
+    TestSendCoinsCreateUnsigned(walletModel, *wallet, clientModel, platformStyle.get());
 }
 
 } // namespace

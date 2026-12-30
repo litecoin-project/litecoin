@@ -229,6 +229,9 @@ util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::opti
         return util::Error{m_change.error};
     }
 
+    // Signing the MWEB components can't be undone, so keep a copy for PSBTs.
+    CMutableTransaction unsigned_tx{m_tx};
+
     // Sign the transaction
     if (sign) {
         auto add_mweb_tx_error = SignMWEBTx();
@@ -282,7 +285,7 @@ util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::opti
               feeCalc.est.fail.start, feeCalc.est.fail.end,
               (feeCalc.est.fail.totalConfirmed + feeCalc.est.fail.inMempool + feeCalc.est.fail.leftMempool) > 0.0 ? 100 * feeCalc.est.fail.withinTarget / (feeCalc.est.fail.totalConfirmed + feeCalc.est.fail.inMempool + feeCalc.est.fail.leftMempool) : 0.0,
               feeCalc.est.fail.withinTarget, feeCalc.est.fail.totalConfirmed, feeCalc.est.fail.inMempool, feeCalc.est.fail.leftMempool);
-    return CreatedTransactionResult(m_tx, fee_paid, m_change.GetPosition(), feeCalc, std::move(recipient_amounts));
+    return CreatedTransactionResult(m_tx, std::move(unsigned_tx), fee_paid, m_change.GetPosition(), feeCalc, std::move(recipient_amounts));
 }
 
 std::vector<CAmount> TxBuilder::GetRecipientAmounts() const

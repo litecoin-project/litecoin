@@ -317,7 +317,8 @@ public:
         bool sign,
         ChangePosition& change_pos,
         CAmount& fee,
-        std::vector<CAmount>& recipient_amounts) override
+        std::vector<CAmount>& recipient_amounts,
+        CMutableTransaction& unsigned_tx) override
     {
         LOCK(m_wallet->cs_wallet);
         const bool use_requested_ltc_change_pos =
@@ -329,6 +330,7 @@ public:
         fee = txr.fee;
         change_pos = txr.change_pos;
         recipient_amounts = txr.recipient_amounts;
+        unsigned_tx = txr.unsigned_tx;
 
         return MakeTransactionRef(txr.tx);
     }

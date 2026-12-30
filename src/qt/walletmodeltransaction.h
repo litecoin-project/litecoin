@@ -26,6 +26,9 @@ public:
     CTransactionRef& getWtx();
     void setWtx(const CTransactionRef&);
 
+    //! The same transaction before signing, for use in a PSBT.
+    CMutableTransaction& getUnsignedTx();
+
     unsigned int getTransactionSize();
 
     void setTransactionFee(const CAmount& newFee);
@@ -38,6 +41,7 @@ public:
 private:
     QList<SendCoinsRecipient> recipients;
     CTransactionRef wtx;
+    CMutableTransaction unsigned_tx;
     CAmount fee;
 };
 
