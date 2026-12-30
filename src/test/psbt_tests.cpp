@@ -4,6 +4,7 @@
 
 #include <psbt.h>
 
+#include <hash.h>
 #include <key.h>
 #include <mw/crypto/KeyDerivation.h>
 #include <primitives/transaction.h>
@@ -19,8 +20,11 @@
 #include <univalue.h>
 #include <util/strencodings.h>
 
+#include <test_framework/TxBuilder.h>
+
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -1323,6 +1327,45 @@ BOOST_AUTO_TEST_CASE(psbt_input_get_utxo)
         input.prev_txid = uint256::ONE;
         input.prev_out = 0;
         BOOST_CHECK(!input.GetUTXO(utxo));
+    }
+}
+
+// Other wallets hash the previous transaction to check its txid, so it can't have MWEB data in it.
+BOOST_AUTO_TEST_CASE(non_witness_utxo_is_written_without_mweb)
+{
+    CMutableTransaction hogex;
+    hogex.vin.emplace_back(COutPoint{uint256::ONE, 0});
+    hogex.vout.emplace_back(4 * COIN, CScript() << OP_TRUE);
+    hogex.m_hogEx = true;
+
+    CMutableTransaction pegin{hogex};
+    pegin.m_hogEx = false;
+    pegin.mweb_tx = mw::MutableTx::From(*test::Tx::CreatePegIn(10 * COIN).GetTransaction());
+
+    for (const CMutableTransaction& mtx : {hogex, pegin}) {
+        const CTransactionRef prev_tx{MakeTransactionRef(mtx)};
+        for (const uint32_t version : {0, 2}) {
+            CMutableTransaction spend;
+            spend.vin.emplace_back(COutPoint{prev_tx->GetHash(), 0});
+            spend.vout.emplace_back(3 * COIN, CScript() << OP_TRUE);
+            PartiallySignedTransaction psbt{spend, version};
+            psbt.inputs[0].non_witness_utxo = prev_tx;
+
+            CDataStream standard(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB);
+            standard << *prev_tx;
+            BOOST_CHECK_EQUAL(Hash(standard), prev_tx->GetHash());
+
+            CDataStream written(SER_NETWORK, PROTOCOL_VERSION);
+            written << psbt;
+            const std::vector<unsigned char> bytes{ToBytes(written)};
+            const std::vector<unsigned char> expected{ToBytes(standard)};
+            BOOST_CHECK(std::search(bytes.begin(), bytes.end(), expected.begin(), expected.end()) != bytes.end());
+
+            PartiallySignedTransaction read;
+            written >> read;
+            BOOST_REQUIRE(read.inputs.at(0).non_witness_utxo);
+            BOOST_CHECK_EQUAL(read.inputs[0].non_witness_utxo->GetHash(), prev_tx->GetHash());
+        }
     }
 }
 
