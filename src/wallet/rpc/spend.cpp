@@ -1561,6 +1561,10 @@ RPCHelpMan sendall()
                     if (exit_only && output.IsMWEB()) {
                         continue;
                     }
+                    // Spending an MWEB coin of 0 gains nothing, and can turn a plain LTC transaction into a pegout.
+                    if (output.IsMWEB() && output.GetValue() == 0) {
+                        continue;
+                    }
                     if (!output.IsMWEB()) {
                         CHECK_NONFATAL(output.GetInputBytes() > 0);
                     }
