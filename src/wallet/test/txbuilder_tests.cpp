@@ -1481,6 +1481,30 @@ BOOST_AUTO_TEST_CASE(MixedInputsRejectDustPegin)
         "The transaction amount is too small to send after the fee has been deducted");
 }
 
+// MWEB outputs have no dust limit, but an amount of 0 is rejected, also when only the fee makes it 0.
+BOOST_AUTO_TEST_CASE(MWEBRecipientRejectsZeroAmount)
+{
+    AddTx({{NewDestination(OutputType::MWEB), 5 * COIN, false}}, {}, std::nullopt);
+    const auto recipient = NewDestination(OutputType::MWEB);
+
+    const auto zero = CreateTransaction(m_wallet, {{recipient, 0, false}}, /*change_pos=*/-1, CCoinControl{}, std::nullopt, std::nullopt, /*sign=*/false);
+    BOOST_REQUIRE(!zero);
+    BOOST_CHECK_EQUAL(util::ErrorString(zero).original, "Transaction amount too small");
+
+    const auto one_coin = BuildTx({{recipient, COIN, true}}, std::nullopt, /*sign=*/false);
+    BOOST_REQUIRE(one_coin);
+
+    const auto only_fee = BuildTx({{recipient, one_coin->fee, true}}, std::nullopt, /*sign=*/false);
+    BOOST_REQUIRE(!only_fee);
+    BOOST_CHECK_EQUAL(
+        util::ErrorString(only_fee).original,
+        "The transaction amount is too small to send after the fee has been deducted");
+
+    const auto one_litoshi = BuildTx({{recipient, one_coin->fee + 1, true}}, std::nullopt, /*sign=*/false);
+    BOOST_REQUIRE_MESSAGE(one_litoshi, util::ErrorString(one_litoshi).original);
+    BOOST_CHECK_EQUAL(one_litoshi->recipient_amounts.at(0), 1);
+}
+
 // Mixed inputs that leave a spendable peg-in above the dust boundary build successfully.
 BOOST_AUTO_TEST_CASE(MixedInputsBuildSmallValidPegin)
 {
