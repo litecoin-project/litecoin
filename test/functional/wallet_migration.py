@@ -8,9 +8,14 @@ import glob
 import os
 import random
 from decimal import Decimal
-from test_framework.address import script_to_p2sh
+from test_framework.address import (
+    key_to_p2pkh,
+    key_to_p2wpkh,
+    script_to_p2sh,
+)
 from test_framework.authproxy import JSONRPCException
 from test_framework.descriptors import descsum_create
+from test_framework.key import ECKey
 from test_framework.messages import COIN, CTransaction, CTxOut
 from test_framework.script_util import key_to_p2pkh_script, script_to_p2sh_script, script_to_p2wsh_script
 from test_framework.test_framework import LitecoinTestFramework
@@ -678,6 +683,31 @@ class WalletMigrationTest(LitecoinTestFramework):
         assert_equal(wallet_wo.getbalances()['mine']['trusted'], 5)
 
 
+    def test_uncompressed_multisig(self):
+        self.log.info("Test migration of a multisig with an uncompressed key")
+        wallet = self.create_legacy_wallet("uncompressed_multisig")
+        key = ECKey()
+        key.generate(compressed=False)
+        pubkey = key.get_pubkey().get_bytes().hex()
+        multisig = wallet.addmultisigaddress(2, [pubkey, wallet.getaddressinfo(wallet.getnewaddress())["pubkey"]], "", "legacy")
+
+        # SegWit doesn't allow uncompressed keys, but the wallet can still watch the address
+        p2wpkh_address = key_to_p2wpkh(pubkey)
+        wallet.importpubkey(pubkey)
+        wallet.importaddress(p2wpkh_address)
+        old_info = wallet.getaddressinfo(multisig["address"])
+
+        info = wallet.migratewallet()
+
+        # The multisig can only be used as P2SH
+        solvables = self.nodes[0].get_wallet_rpc(info["solvables_name"])
+        assert_equal(len(solvables.listdescriptors()["descriptors"]), 1)
+        assert_equal(solvables.getaddressinfo(multisig["address"])["desc"], old_info["desc"])
+        watchonly = self.nodes[0].get_wallet_rpc(info["watchonly_name"])
+        for address in [key_to_p2pkh(pubkey), p2wpkh_address]:
+            assert_equal(watchonly.getaddressinfo(address)["ismine"], True)
+
+
     def run_test(self):
         # TODO: Test the actual records in the wallet for these tests too. The behavior may be correct, but the data written may not be what we actually want
         self.test_mweb()
@@ -690,6 +720,7 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_encrypted()
         self.test_failed_migration()
         self.test_migrate_raw_p2sh()
+        self.test_uncompressed_multisig()
 
 if __name__ == '__main__':
     WalletMigrationTest().main()
