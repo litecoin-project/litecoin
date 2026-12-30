@@ -185,6 +185,9 @@ Partially signed transactions
   checks that amounts balance, peg-ins match their kernels and input data
   agrees with known coins. It refuses to complete a partially signed MWEB
   component.
+- The wallet refuses to sign a PSBT with an MWEB fee above `-maxtxfee`.
+  Whatever the outputs of an MWEB draft leave over becomes its fee, so a
+  missing change output could otherwise go to the miners unnoticed.
 - PSBT parsing rejects `non_witness_utxo` on MWEB inputs and checks
   previous-output indexes before use.
 - **Review externally signed peg-ins carefully.** The creator of a peg-in

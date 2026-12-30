@@ -13,6 +13,7 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <numeric>
 
 namespace wallet {
 namespace {
@@ -235,6 +236,14 @@ TransactionError PSBTFiller::FillInternal(PartiallySignedTransaction& psbtx, boo
         if (const std::optional<util::Error> error = CheckBeforeSigning(psbtx)) {
             m_wallet.WalletLogPrintf("FillPSBT: %s\n", error->message.original);
             return TransactionError::INVALID_PSBT;
+        }
+
+        // Whatever a draft's outputs leave over becomes its MWEB fee, so a
+        // forgotten change output would go to the miners.
+        const CAmount mweb_fee = std::accumulate(psbtx.kernels.begin(), psbtx.kernels.end(), CAmount{0},
+            [](CAmount sum, const PSBTKernel& kernel) { return sum + kernel.fee.value_or(0); });
+        if (mweb_fee > m_wallet.m_default_max_tx_fee && !psbtx.IsComplete()) {
+            return TransactionError::MAX_FEE_EXCEEDED;
         }
     }
 
