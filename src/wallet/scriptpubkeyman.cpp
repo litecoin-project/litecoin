@@ -2053,7 +2053,10 @@ std::optional<MigrationData> LegacyScriptPubKeyMan::MigrateToDescriptor(const st
         const auto& it = mapKeyMetadata.find(keyid);
         if (it != mapKeyMetadata.end()) {
             const CKeyMetadata& meta = it->second;
-            if (meta.hdKeypath == "s" || meta.hdKeypath == "m") {
+            // Seeds refer to themselves. The path alone is not enough, because importmulti also
+            // sets it to "m" for a key of our HD chain if the descriptor has no key origin info.
+            const bool refers_to_seed = !meta.hd_seed_id.IsNull() && meta.hd_seed_id != keyid;
+            if (!refers_to_seed && (meta.hdKeypath == "s" || meta.hdKeypath == "m")) {
                 keyid_it++;
                 continue;
             }

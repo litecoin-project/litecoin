@@ -293,6 +293,31 @@ class WalletMigrationTest(LitecoinTestFramework):
             watchonly.gettransaction(txid)
             assert_equal(watchonly.getbalances()["mine"]["trusted"], 10)
 
+    def test_watched_multisig_with_own_key(self):
+        self.log.info("Test migration of a wallet that watches a multisig with one of its own keys")
+        wallet = self.create_legacy_wallet("own_key_multisig")
+        default = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+
+        own_address = wallet.getnewaddress()
+        own_pubkey = wallet.getaddressinfo(own_address)["pubkey"]
+        multisig = default.createmultisig(2, [own_pubkey, get_generate_key().pubkey, get_generate_key().pubkey], "bech32")
+        res = wallet.importmulti([{"desc": multisig["descriptor"], "timestamp": "now", "watchonly": True}])
+        assert_equal(res[0]["success"], True)
+        default.sendtoaddress(own_address, 1)
+        default.sendtoaddress(multisig["address"], 10)
+        self.generate(self.nodes[0], 1)
+
+        # The key stays in the wallet, the multisig moves to the watchonly wallet
+        info = wallet.migratewallet()
+        assert_equal(wallet.getaddressinfo(own_address)["ismine"], True)
+        assert_equal(wallet.getaddressinfo(multisig["address"])["ismine"], False)
+        assert_equal(wallet.getbalances()["mine"]["trusted"], 1)
+        wallet.sendtoaddress(default.getnewaddress(), 0.5)
+        watchonly = self.nodes[0].get_wallet_rpc(info["watchonly_name"])
+        assert_equal(watchonly.getaddressinfo(own_address)["ismine"], False)
+        assert_equal(watchonly.getaddressinfo(multisig["address"])["ismine"], True)
+        assert_equal(watchonly.getbalances()["mine"]["trusted"], 10)
+
     def test_other_watchonly(self):
         default = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
 
@@ -634,6 +659,7 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_basic()
         self.test_multisig()
         self.test_watched_segwit_multisig()
+        self.test_watched_multisig_with_own_key()
         self.test_other_watchonly()
         self.test_no_privkeys()
         self.test_pk_coinbases()
