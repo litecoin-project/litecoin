@@ -6,6 +6,7 @@
 
 from decimal import Decimal
 
+from test_framework.address import base58_to_byte, byte_to_base58
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -73,6 +74,7 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
         assert_equal(node0_received[0]["confirmations"], 6)
 
         self.test_nothing_to_send(node1, node0)
+        self.test_recipient_formats(node0, node1)
         self.test_zero_amounts(node0, node1)
 
     def test_nothing_to_send(self, sender, receiver):
@@ -88,10 +90,45 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
                     options=options,
                 )
 
-    def test_zero_amounts(self, sender, receiver):
-        self.log.info("Payments of 0 to an MWEB address are refused")
+    def coin_inputs(self, wallet):
+        """Return one LTC coin and one MWEB coin of the wallet, as inputs."""
+        coins = wallet.listunspent()
+        ltc = next(coin for coin in coins if 'mweb_out' not in coin)
+        mweb = next(coin for coin in coins if 'mweb_out' in coin)
+        return {'txid': ltc['txid'], 'vout': ltc['vout']}, {'mweb_out': mweb['mweb_out']}
+
+    def test_recipient_formats(self, sender, receiver):
+        self.log.info("sendall accepts recipients in every format, with LTC inputs, MWEB inputs and both")
         sender.sendtoaddress(sender.getnewaddress(address_type='mweb'), 1)
         self.generate(sender, 1)
+        ltc_input, mweb_input = self.coin_inputs(sender)
+
+        ltc = receiver.getnewaddress(address_type='bech32')
+        mweb = receiver.getnewaddress(address_type='mweb')
+        p2sh = receiver.getnewaddress(address_type='p2sh-segwit')
+        script_hash, version = base58_to_byte(p2sh)
+        assert_equal(version, 58)
+        old_p2sh = byte_to_base58(script_hash, 196)
+        assert_equal(sender.validateaddress(old_p2sh)['address'], p2sh)
+
+        for inputs in ([ltc_input], [mweb_input], [ltc_input, mweb_input]):
+            for recipients in (
+                [ltc.upper()],
+                [mweb.upper()],
+                [old_p2sh],
+                [ltc.upper(), {mweb: 0.1}],
+                [mweb, {ltc.upper(): 0.1}, {old_p2sh: 0.2}],
+                [{'data': '0102'}, ltc],
+                [mweb, {'data': '0102'}],
+            ):
+                result = sender.sendall(recipients=recipients, options={'inputs': inputs, 'add_to_wallet': False})
+                accepted = sender.testmempoolaccept([result['hex']])[0]
+                assert_equal(accepted['allowed'], True)
+                # Everything but the fee was paid out
+                assert accepted['fees']['base'] < Decimal('0.0002')
+
+    def test_zero_amounts(self, sender, receiver):
+        self.log.info("Payments of 0 to an MWEB address are refused")
         fee = Decimal('0.00003900')
         address = receiver.getnewaddress(address_type='mweb')
         assert_raises_rpc_error(-6, "Transaction amount too small", sender.sendtoaddress, address, 0)

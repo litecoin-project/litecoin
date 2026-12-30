@@ -102,26 +102,19 @@ static int GetRPCChangePos(const CMutableTransaction& tx, const ChangePosition& 
     return static_cast<int>(position);
 }
 
-static std::string GetRecipientAddress(const CRecipient& recipient)
+static std::vector<CRecipient> BuildSendAllRecipients(const std::vector<CRecipient>& recipients, const std::set<CTxDestination>& destinations_without_amount, const CAmount total_input_value)
 {
-    if (recipient.IsMWEB()) {
-        return EncodeDestination(recipient.GetMWEBAddress());
-    }
+    // Data outputs have no destination, and always keep their amount of 0.
+    const auto has_amount = [&](const CRecipient& recipient) {
+        CTxDestination dest;
+        return !recipient.receiver.ExtractDestination(dest) || destinations_without_amount.count(dest) == 0;
+    };
 
-    CTxDestination dest;
-    const bool extracted = ExtractDestination(recipient.GetScript(), dest);
-    assert(extracted);
-
-    return EncodeDestination(dest);
-}
-
-static std::vector<CRecipient> BuildSendAllRecipients(const std::vector<CRecipient>& recipients, const std::set<std::string>& addresses_without_amount, const CAmount total_input_value)
-{
     CAmount specified_output_amounts{0};
     size_t num_unspecified{0};
 
     for (const CRecipient& recipient : recipients) {
-        if (addresses_without_amount.count(GetRecipientAddress(recipient)) == 0) {
+        if (has_amount(recipient)) {
             specified_output_amounts += recipient.nAmount;
         } else {
             ++num_unspecified;
@@ -132,7 +125,9 @@ static std::vector<CRecipient> BuildSendAllRecipients(const std::vector<CRecipie
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Assigned more value to outputs than available funds.");
     }
 
-    assert(num_unspecified > 0);
+    if (num_unspecified == 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide at least one address without a specified amount");
+    }
 
     const CAmount remainder = total_input_value - specified_output_amounts;
     const CAmount amount_per_unspecified = remainder / static_cast<CAmount>(num_unspecified);
@@ -141,7 +136,7 @@ static std::vector<CRecipient> BuildSendAllRecipients(const std::vector<CRecipie
     std::vector<CRecipient> sendall_recipients = recipients;
     bool gave_remainder_to_first{false};
     for (CRecipient& recipient : sendall_recipients) {
-        if (addresses_without_amount.count(GetRecipientAddress(recipient)) == 0) {
+        if (has_amount(recipient)) {
             continue;
         }
 
@@ -1501,7 +1496,7 @@ RPCHelpMan sendall()
             PreventOutdatedOptions(options);
 
 
-            std::set<std::string> addresses_without_amount;
+            std::set<CTxDestination> destinations_without_amount;
             UniValue recipient_key_value_pairs(UniValue::VARR);
             const UniValue& recipients{request.params[0]};
             for (unsigned int i = 0; i < recipients.size(); ++i) {
@@ -1510,13 +1505,13 @@ RPCHelpMan sendall()
                     UniValue rkvp(UniValue::VOBJ);
                     rkvp.pushKV(recipient.get_str(), 0);
                     recipient_key_value_pairs.push_back(rkvp);
-                    addresses_without_amount.insert(recipient.get_str());
+                    destinations_without_amount.insert(DecodeDestination(recipient.get_str()));
                 } else {
                     recipient_key_value_pairs.push_back(recipient);
                 }
             }
 
-            if (addresses_without_amount.size() == 0) {
+            if (destinations_without_amount.size() == 0) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide at least one address without a specified amount");
             }
 
@@ -1610,7 +1605,7 @@ RPCHelpMan sendall()
 
                 auto create_result = CreateTransaction(
                     *pwallet,
-                    BuildSendAllRecipients(recipients_to_send, addresses_without_amount, total_input_value),
+                    BuildSendAllRecipients(recipients_to_send, destinations_without_amount, total_input_value),
                     /*change_pos=*/-1,
                     sendall_coin_control,
                     draft.tx.nVersion,
@@ -1706,17 +1701,16 @@ RPCHelpMan sendall()
                 throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient funds for fees after creating specified outputs.");
             }
 
-            const CAmount per_output_without_amount{remainder / (long)addresses_without_amount.size()};
+            const CAmount per_output_without_amount{remainder / (long)destinations_without_amount.size()};
 
             bool gave_remaining_to_first{false};
             for (CTxOut& out : draft.tx.vout) {
                 CTxDestination dest;
                 ExtractDestination(out.scriptPubKey, dest);
-                std::string addr{EncodeDestination(dest)};
-                if (addresses_without_amount.count(addr) > 0) {
+                if (destinations_without_amount.count(dest) > 0) {
                     out.nValue = per_output_without_amount;
                     if (!gave_remaining_to_first) {
-                        out.nValue += remainder % addresses_without_amount.size();
+                        out.nValue += remainder % destinations_without_amount.size();
                         gave_remaining_to_first = true;
                     }
                     if (IsDust(out, pwallet->chain().relayDustFee())) {
@@ -1726,7 +1720,7 @@ RPCHelpMan sendall()
                 } else {
                     if (IsDust(out, pwallet->chain().relayDustFee())) {
                         // Specified output amount is dust
-                        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Specified output amount to %s is below dust threshold.", addr));
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Specified output amount to %s is below dust threshold.", EncodeDestination(dest)));
                     }
                 }
             }
