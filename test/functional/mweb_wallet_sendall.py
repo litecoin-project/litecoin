@@ -72,7 +72,21 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
         assert_equal(node0_received[0]["amount"], expected_pegout_amount)
         assert_equal(node0_received[0]["confirmations"], 6)
 
+        self.test_nothing_to_send(node1, node0)
         self.test_zero_amounts(node0, node1)
+
+    def test_nothing_to_send(self, sender, receiver):
+        self.log.info("sendall without spendable coins fails cleanly for MWEB and LTC addresses")
+        assert_equal(sender.getbalances()["mine"]["trusted"], 0)
+        for address_type in ['mweb', 'bech32']:
+            for options in [{}, {'send_max': True}]:
+                assert_raises_rpc_error(
+                    -6,
+                    "Total value of UTXO pool too low to pay for transaction",
+                    sender.sendall,
+                    recipients=[receiver.getnewaddress(address_type=address_type)],
+                    options=options,
+                )
 
     def test_zero_amounts(self, sender, receiver):
         self.log.info("Payments of 0 to an MWEB address are refused")
