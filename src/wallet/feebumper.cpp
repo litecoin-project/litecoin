@@ -148,7 +148,7 @@ bool TransactionCanBeBumped(const CWallet& wallet, const uint256& txid)
 {
     LOCK(wallet.cs_wallet);
     const CWalletTx* wtx = wallet.GetWalletTx(txid);
-    if (wtx == nullptr) return false;
+    if (wtx == nullptr || wtx->tx->HasMWEBTx()) return false;
 
     std::vector<bilingual_str> errors_dummy;
     feebumper::Result res = PreconditionChecks(wallet, *wtx, /* require_mine=*/ true, errors_dummy);
@@ -169,6 +169,11 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
         return Result::INVALID_ADDRESS_OR_KEY;
     }
     const CWalletTx& wtx = it->second;
+
+    if (wtx.tx->HasMWEBTx()) {
+        errors.push_back(Untranslated("Increasing the fee of an MWEB transaction is not supported"));
+        return Result::WALLET_ERROR;
+    }
 
     // Retrieve all of the UTXOs and add them to coin control
     // While we're here, calculate the input amount
@@ -242,6 +247,7 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
     for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::TX_OUTPUTS)) {
         GenericAddress dest_addr;
         if (!wallet.ExtractOutputAddress(wtx, output_id, dest_addr)) {
+            errors.push_back(Untranslated("Unable to determine the address of an output"));
             return Result::INVALID_ADDRESS_OR_KEY;
         }
 
