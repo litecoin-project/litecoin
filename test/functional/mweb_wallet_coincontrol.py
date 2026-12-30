@@ -45,6 +45,7 @@ class MWEBWalletCoinControlTest(LitecoinTestFramework):
         self.test_mixed_inputs(funding_node, wallet_node, coins)
         self.test_createpsbt(funding_node, wallet_node, coins[:3])
         self.test_spent_input(funding_node, wallet_node, coins[-1])
+        self.test_block_only_inputs(funding_node, wallet_node)
 
     # Reject both forms of legacy seed rotation, preserve wallet state across restart,
     # and verify that an existing MWEB output still signs and confirms a spend.
@@ -442,6 +443,27 @@ class MWEBWalletCoinControlTest(LitecoinTestFramework):
             None,
             {'inputs': [coin['input']]},
         )
+
+    def test_block_only_inputs(self, funding_node, wallet):
+        self.log.info("sendall accepts MWEB coins that the wallet has only seen in a block")
+        addresses = [wallet.getnewaddress(address_type='mweb') for _ in range(2)]
+        wallet.unloadwallet(self.default_wallet_name)
+        txids = [funding_node.sendtoaddress(address, 1) for address in addresses]
+        self.generate(funding_node, 1)
+        wallet.loadwallet(self.default_wallet_name)
+
+        for address, recipient_type in zip(addresses, ['mweb', 'bech32']):
+            utxo = wallet.listunspent(addresses=[address])[0]
+            assert utxo['txid'] not in txids  # The wallet doesn't know the full transaction
+            result = wallet.sendall(
+                recipients=[funding_node.getnewaddress(address_type=recipient_type)],
+                options={'fee_rate': 10, 'inputs': [{'mweb_out': utxo['mweb_out']}]},
+            )
+            assert result['complete']
+            assert_equal(wallet.listunspent(addresses=[address]), [])
+            self.sync_mempools()
+            self.generate(funding_node, 1)
+            assert_equal(wallet.gettransaction(result['txid'])['confirmations'], 1)
 
     def test_createpsbt(self, funding_node, wallet, coins):
         self.log.info("createpsbt creates an ID-only MWEB input for the updater role")
