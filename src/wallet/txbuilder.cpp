@@ -428,12 +428,56 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
         candidate_types = {TxType::LTC_TO_LTC, TxType::PEGOUT, TxType::PEGIN_PEGOUT};
     }
 
+    // Without change, LTC inputs don't need the MWEB, even with an MWEB change address. So select them
+    // for the lower fee of a normal transaction. No more than max_excess may be left over, and the inputs
+    // may not be worth more than max_value, because everything that isn't sent is fee.
+    auto select_without_change = [&](const CAmount max_excess, const CAmount max_value) -> std::optional<SelectionResult> {
+        LOCK(m_wallet.cs_wallet);
+        const CAmount nTarget = CalcSelectionTarget(TxType::LTC_TO_LTC);
+        if (nTarget == 0 && !m_coin_control.HasSelected()) return {};
+
+        CoinSelectionParams selection_params{m_selection_params};
+        selection_params.m_tx_type = TxType::LTC_TO_LTC;
+        selection_params.m_change_params = ChangeParams{};
+        selection_params.m_change_params.m_change_fee = max_excess;
+        selection_params.m_change_params.m_cost_of_change = max_excess;
+
+        CoinsResult available_coins_mut = available_coins;
+        std::optional<SelectionResult> result = SelectCoins(m_wallet, available_coins_mut, nTarget, m_coin_control, selection_params);
+        if (!result.has_value() || result->GetChange(0, max_excess) > 0 || result->GetSelectedValue() > max_value) return {};
+
+        m_selection_params.m_tx_type = selection_params.m_tx_type;
+        m_selection_params.m_change_params = selection_params.m_change_params;
+        return result;
+    };
+
     for (const TxType tx_type : candidate_types) {
         if (std::optional<SelectionResult> result = select_by_type(tx_type)) {
+            const ChangeParams& change_params = m_selection_params.m_change_params;
+            if (tx_type == TxType::PEGIN_PEGOUT && !has_mweb_recipient && !SelectionHasMWEBInput(*result) &&
+                result->GetChange(change_params.min_viable_change, change_params.m_change_fee) == 0) {
+                // There is no change to put into the MWEB, so make a normal transaction.
+                m_selection_params.m_tx_type = TxType::LTC_TO_LTC;
+                if (!m_selection_params.m_subtract_fee_outputs) {
+                    // These inputs were selected for the higher MWEB fee, so select again and use the cheaper result.
+                    const CAmount excess = result->GetSelectedEffectiveValue() - CalcSelectionTarget(TxType::LTC_TO_LTC);
+                    if (std::optional<SelectionResult> cheaper_result = select_without_change(excess, result->GetSelectedValue())) {
+                        return *cheaper_result;
+                    }
+                }
+            }
             return *result;
         }
         if (nothing_to_select) {
             return util::Error{_("Transaction requires one destination of non-0 value, a non-0 feerate, or a pre-selected input")};
+        }
+    }
+
+    if (!has_mweb_recipient && m_change.script_or_address.IsMWEB() && !m_selection_params.m_subtract_fee_outputs) {
+        // There isn't enough for the MWEB fee, but maybe for the lower fee of a normal transaction.
+        const CAmount mweb_fee = CalcSelectionTarget(TxType::PEGIN_PEGOUT) - CalcSelectionTarget(TxType::LTC_TO_LTC);
+        if (std::optional<SelectionResult> result = select_without_change(mweb_fee, MAX_MONEY)) {
+            return *result;
         }
     }
 

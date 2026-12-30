@@ -44,6 +44,7 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         self.test_selective_fee_subtraction(sender, receiver, ltc_coins[0])
         self.test_mixed_fee_subtraction(sender, receiver, ltc_coins[0])
         custom_change = self.test_custom_mweb_change(sender, receiver, ltc_coins[1])
+        self.test_custom_mweb_change_not_needed(sender, receiver)
         self.test_mixed_send_from_mweb(sender, receiver, custom_change)
         self.test_sendmany_mweb_recipients(sender, receiver)
         self.test_uneconomic_mweb_change(sender, receiver)
@@ -184,6 +185,74 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         assert_equal(change[0]['amount'], change_amount)
         assert 'mweb_out' in change[0]
         return change[0]
+
+    def test_custom_mweb_change_not_needed(self, sender, receiver):
+        self.log.info("An MWEB change address isn't used if normal coins leave no change")
+        coin = next(coin for coin in sender.listunspent() if 'vout' in coin)
+        recipient = receiver.getnewaddress(address_type='bech32')
+        options = {
+            'add_inputs': False,
+            'fee_rate': 10,
+            'inputs': [{'txid': coin['txid'], 'vout': coin['vout']}],
+        }
+        change_address = sender.getnewaddress(address_type='mweb')
+        for amount, subtract_fee in [
+            (coin['amount'], [0]),
+            (coin['amount'] - Decimal('0.00003'), []),  # too little for a change output
+            (coin['amount'] - Decimal('0.000015'), []),  # enough for the fee, but not for the MWEB fee
+        ]:
+            payment = {**options, 'add_to_wallet': False, 'psbt': True, 'subtract_fee_from_outputs': subtract_fee}
+            default_change = sender.send(outputs={recipient: amount}, options=payment)
+            mweb_change = sender.send(outputs={recipient: amount}, options={**payment, 'change_address': change_address})
+            assert mweb_change['complete']
+            decoded = sender.decodepsbt(mweb_change['psbt'])
+            assert_equal(decoded['kernels'], [])
+            assert_equal(len(decoded['outputs']), 1)
+            assert_equal(decoded['fee'], sender.decodepsbt(default_change['psbt'])['fee'])
+            assert_equal(sender.testmempoolaccept([mweb_change['hex']])[0]['allowed'], True)
+
+        funded = sender.walletcreatefundedpsbt(
+            [{'txid': coin['txid'], 'vout': coin['vout']}],
+            {recipient: coin['amount']},
+            0,
+            {'add_inputs': False, 'changeAddress': change_address, 'fee_rate': 10, 'subtractFeeFromOutputs': [0]},
+        )
+        assert_equal(funded['changepos'], -1)
+        assert sender.walletprocesspsbt(funded['psbt'])['complete']
+
+        self.log.info("The coins are picked for the fee of a normal transaction")
+        funder = sender.get_wallet_rpc(self.default_wallet_name)
+        sender.createwallet('two_coins')
+        wallet = sender.get_wallet_rpc('two_coins')
+        fee = Decimal('0.000011')  # 110 vbytes
+        for coin_amount in [1 + fee, Decimal('1.00003')]:
+            funder.sendtoaddress(address=wallet.getnewaddress(address_type='bech32'), amount=coin_amount, fee_rate=10)
+        self.generate(sender, 1)
+        for change_type in ['bech32', 'mweb']:
+            payment = wallet.send(outputs={recipient: 1}, options={
+                'add_to_wallet': False,
+                'change_address': wallet.getnewaddress(address_type=change_type),
+                'fee_rate': 10,
+                'psbt': True,
+            })
+            assert_equal(wallet.decodepsbt(payment['psbt'])['fee'], fee)
+        wallet.unloadwallet()
+
+        self.log.info("Coins that cost more in total aren't used")
+        sender.createwallet('three_coins')
+        wallet = sender.get_wallet_rpc('three_coins')
+        # The two small coins would leave less over, but the second input costs more than that
+        for coin_amount in [Decimal('1.000024'), Decimal('0.5'), Decimal('0.5000278')]:
+            funder.sendtoaddress(address=wallet.getnewaddress(address_type='bech32'), amount=coin_amount, fee_rate=10)
+        self.generate(sender, 1)
+        payment = wallet.send(outputs={recipient: 1}, options={
+            'add_to_wallet': False,
+            'change_address': wallet.getnewaddress(address_type='mweb'),
+            'fee_rate': 10,
+            'psbt': True,
+        })
+        assert_equal(wallet.decodepsbt(payment['psbt'])['fee'], Decimal('0.000024'))
+        wallet.unloadwallet()
 
     def test_mixed_send_from_mweb(self, sender, receiver, change):
         self.log.info("send pays mixed recipients from one selected MWEB input")
