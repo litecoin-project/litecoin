@@ -872,18 +872,15 @@ void TestPSBTPeginThroughForeignKernel(WalletModel& wallet_model, CWallet& walle
     QVERIFY(broadcast_button->isEnabled());
 }
 
-// "Create Unsigned" must copy a PSBT without signatures, also when the transaction has MWEB inputs or outputs.
+// "Create Unsigned" must copy a PSBT without signatures, with or without MWEB inputs and outputs.
 void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, ClientModel& client_model, const PlatformStyle* platform_style)
 {
-    // Make a new coin the only MWEB coin that can be selected.
+    // Add a new MWEB coin.
     const auto destination = wallet.GetNewDestination(OutputType::MWEB, "");
     QVERIFY(destination);
     const mw::Output output = mw::Output::Create(nullptr, SecretKey::Random(), SecretKey::Random(), std::get<StealthAddress>(*destination), 2 * COIN, {});
     {
         LOCK(wallet.cs_wallet);
-        for (const auto& coin : wallet::AvailableCoins(wallet).All()) {
-            if (coin.IsMWEB()) QVERIFY(wallet.LockCoin(coin.GetID()));
-        }
         QVERIFY(wallet.GetMWWallet()->RewindOutput(output));
         QVERIFY(wallet.AddToWallet(MakeTransactionRef(), MWEB::WalletTxInfo::Received(output.GetOutputID()),
             wallet::TxStateConfirmed{wallet.GetLastBlockHash(), wallet.GetLastBlockHeight(), 0}));
@@ -891,14 +888,23 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
     }
     QVERIFY(client_model.getOptionsModel()->setOption(OptionsModel::EnablePSBTControls, true));
 
-    for (const bool mweb_input : {true, false}) {
-        if (!mweb_input) QVERIFY(WITH_LOCK(wallet.cs_wallet, return wallet.LockCoin(output.GetOutputID())));
+    for (const auto& [mweb_input, mweb_output] : {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}, std::pair{false, false}}) {
+        {
+            // Either the new MWEB coin or the normal coins can be selected.
+            LOCK(wallet.cs_wallet);
+            wallet.UnlockAllCoins();
+            for (const auto& coin : wallet::AvailableCoins(wallet).All()) {
+                const bool selectable{mweb_input ? coin.GetID() == AnyOutputID{output.GetOutputID()} : !coin.IsMWEB()};
+                if (!selectable) QVERIFY(wallet.LockCoin(coin.GetID()));
+            }
+        }
 
         SendCoinsDialog dialog(platform_style);
         dialog.setModel(&wallet_model);
         auto* entry = dialog.findChild<SendCoinsEntry*>();
         QVERIFY(entry);
-        entry->findChild<QValidatedLineEdit*>("payTo")->setText(QString::fromStdString(EncodeDestination(StealthAddress::Random())));
+        const CTxDestination recipient{mweb_output ? CTxDestination{StealthAddress::Random()} : CTxDestination{PKHash{}}};
+        entry->findChild<QValidatedLineEdit*>("payTo")->setText(QString::fromStdString(EncodeDestination(recipient)));
         entry->findChild<BitcoinAmountField*>("payAmount")->setValue(COIN);
 
         // Press "Create Unsigned", and then "Discard" when asked to save the PSBT.
@@ -924,7 +930,10 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
         QCOMPARE(psbt.inputs.size(), size_t{1});
         QCOMPARE(psbt.inputs[0].IsMWEB(), mweb_input);
         QVERIFY(!PSBTInputSigned(psbt.inputs[0]));
-        QVERIFY(psbt.ContainsMWEBComponents());
+        const bool uses_mweb{mweb_input || mweb_output};
+        QCOMPARE(psbt.ContainsMWEBComponents(), uses_mweb);
+        // Other wallets can only read version 0.
+        QCOMPARE(psbt.GetPSBTVersion(), uint32_t{uses_mweb ? 2U : 0U});
 
         // MWEB inputs have the wallet's view key.
         QCOMPARE(psbt.HasMWEBViewKey(), mweb_input);

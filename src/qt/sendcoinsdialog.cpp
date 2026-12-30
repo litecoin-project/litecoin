@@ -552,7 +552,9 @@ void SendCoinsDialog::sendButtonClicked([[maybe_unused]] bool checked)
     bool send_failure = false;
     if (retval == QMessageBox::Save) {
         // "Create Unsigned" clicked
-        PartiallySignedTransaction psbtx(m_current_transaction->getUnsignedTx());
+        const CMutableTransaction mtx{m_current_transaction->getUnsignedTx()};
+        // Other wallets only read version 0, but MWEB needs version 2.
+        PartiallySignedTransaction psbtx(mtx, mtx.mweb_tx.IsNull() ? 0 : 2);
         bool complete = false;
         // Fill without signing
         TransactionError err = model->wallet().fillPSBT(SIGHASH_ALL, /*sign=*/false, /*bip32derivs=*/true, /*n_signed=*/nullptr, psbtx, complete);

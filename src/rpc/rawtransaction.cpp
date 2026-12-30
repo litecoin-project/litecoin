@@ -1927,7 +1927,8 @@ static RPCHelpMan converttopsbt()
 {
     return RPCHelpMan{"converttopsbt",
                 "\nConverts a network serialized transaction to a PSBT. This should be used only with createrawtransaction and fundrawtransaction\n"
-                "createpsbt and walletcreatefundedpsbt should be used for new applications.\n",
+                "createpsbt and walletcreatefundedpsbt should be used for new applications.\n"
+                "The PSBT has version 0, or version 2 if the transaction has MWEB data.\n",
                 {
                     {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The hex string of a raw transaction"},
                     {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Default{false}, "If true, any signatures in the input will be discarded and conversion\n"
@@ -1977,8 +1978,8 @@ static RPCHelpMan converttopsbt()
         input.scriptWitness.SetNull();
     }
 
-    // Make a blank psbt
-    PartiallySignedTransaction psbtx(tx, /*version=*/2);
+    // Make a blank psbt. Other wallets only read version 0, but MWEB needs version 2.
+    PartiallySignedTransaction psbtx(tx, tx.mweb_tx.IsNull() ? 0 : 2);
 
     // Serialize the PSBT
     CDataStream ssTx(SER_NETWORK, PROTOCOL_VERSION);
