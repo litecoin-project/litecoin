@@ -91,8 +91,8 @@ void File::Truncate(const uint64_t size)
     bool success = false;
 
 #if defined(WIN32)
-    HANDLE hFile = CreateFile(
-        m_path.ToString().c_str(),
+    HANDLE hFile = CreateFileW(
+        m_path.m_path.wstring().c_str(),
         GENERIC_WRITE,
         FILE_SHARE_READ,
         NULL,
@@ -100,6 +100,9 @@ void File::Truncate(const uint64_t size)
         FILE_ATTRIBUTE_NORMAL,
         NULL
     );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        ThrowFile_F("Failed to open {} for truncation", m_path);
+    }
 
     LARGE_INTEGER li;
     li.QuadPart = size;
