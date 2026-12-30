@@ -5,12 +5,20 @@
 """Test public wallet policy for MWEB recipients and change."""
 
 from decimal import Decimal
+from itertools import product
+from math import ceil
 
+from test_framework.messages import CTxIn, CTxOut, tx_from_hex
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
+    MWEB_FEE_PER_WEIGHT = 100
+    MWEB_BYTES_PER_WEIGHT = 42
+    MWEB_KERNEL_WITH_STEALTH_WEIGHT = 3
+    MWEB_STANDARD_OUTPUT_WEIGHT = 18
+
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
@@ -39,6 +47,7 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         self.test_mixed_send_from_mweb(sender, receiver, custom_change)
         self.test_sendmany_mweb_recipients(sender, receiver)
         self.test_uneconomic_mweb_change(sender, receiver)
+        self.test_minimum_fee(sender, receiver)
         self.test_sendall_mixed_recipients(sender, receiver)
 
     def test_selective_fee_subtraction(self, sender, receiver, coin):
@@ -255,6 +264,78 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
             self.generate(sender, 1, sync_fun=self.sync_all)
             assert_equal(sender.gettransaction(txid)['confirmations'], 1)
             assert_equal(sender.gettransaction(txid)['fee'], -funded['fee'])
+
+    def minimum_fee(self, node, tx_hex, fee_rate):
+        """Count what a signed transaction has to pay, without the wallet's own fee calculation.
+        Checking that inputs = outputs + fee is not enough: the kernel fee is whatever is left over."""
+        tx = tx_from_hex(tx_hex)
+        decoded = node.decoderawtransaction(tx_hex)
+        kernels = decoded.get('vkern', [])
+        pegins = [kernel for kernel in kernels if kernel['pegin'] > 0]
+        pegouts = [bytes.fromhex(pegout['scriptPubKey']['hex']) for kernel in kernels for pegout in kernel['pegout']]
+
+        # The LTC transaction, and the HogEx inputs and outputs for peg-ins and peg-outs
+        vsize = tx.get_vsize() if tx.vin else 0
+        vsize += len(CTxIn().serialize()) * len(pegins)
+        vsize += sum(len(CTxOut(0, script).serialize()) for script in pegouts)
+        assert_equal(decoded['vsize'], vsize)
+
+        mweb_weight = self.MWEB_STANDARD_OUTPUT_WEIGHT * sum('output_id' in txout for txout in decoded['vout'])
+        mweb_weight += self.MWEB_KERNEL_WITH_STEALTH_WEIGHT * len(kernels)
+        mweb_weight += sum(ceil(len(script) / self.MWEB_BYTES_PER_WEIGHT) for script in pegouts)
+        assert_equal(decoded['mweb_weight'], mweb_weight)
+
+        return fee_rate * vsize + self.MWEB_FEE_PER_WEIGHT * mweb_weight
+
+    def test_minimum_fee(self, sender, receiver):
+        self.log.info("The wallet pays the minimum fee for each combination of coins, recipients and change")
+        mweb_address = sender.getnewaddress(address_type='mweb')
+        sender.sendtoaddress(mweb_address, Decimal('1'))
+        self.generate(sender, 1, sync_fun=self.sync_all)
+        mweb_coin = sender.listunspent(addresses=[mweb_address])[0]
+        ltc_coin = next(coin for coin in sender.listunspent() if 'mweb_out' not in coin)
+        ltc_input = {'txid': ltc_coin['txid'], 'vout': ltc_coin['vout']}
+        mweb_input = {'mweb_out': mweb_coin['mweb_out']}
+        fee_rate = 10
+
+        for (inputs, funds), recipient_types in product(
+            (
+                ([ltc_input], ltc_coin['amount']),
+                ([mweb_input], mweb_coin['amount']),
+                ([ltc_input, mweb_input], ltc_coin['amount'] + mweb_coin['amount']),
+            ),
+            (['bech32'], ['mweb'], ['bech32', 'mweb'], ['p2sh-segwit', 'bech32', 'mweb', 'mweb']),
+        ):
+            recipients = [receiver.getnewaddress(address_type=address_type) for address_type in recipient_types]
+
+            def pay(total, **options):
+                """Pay 0.1 to all recipients but the first, which gets the rest."""
+                amounts = [total - Decimal('0.1') * (len(recipients) - 1)] + [Decimal('0.1')] * (len(recipients) - 1)
+                result = sender.send(
+                    outputs=[{address: amount} for address, amount in zip(recipients, amounts)],
+                    options={'inputs': inputs, 'add_inputs': False, 'add_to_wallet': False, 'psbt': True, 'fee_rate': fee_rate, **options},
+                )
+                assert result['complete']
+                assert_equal(sender.testmempoolaccept([result['hex']])[0]['allowed'], True)
+                decoded = sender.decodepsbt(result['psbt'])
+                fee = self.to_litoshis(decoded['fee'])
+                extra = fee - self.minimum_fee(sender, result['hex'], fee_rate)
+                assert extra >= 0
+                return fee, extra
+
+            # A signature can be a byte shorter than the wallet expects, so allow one more virtual byte.
+            # With change
+            fee, extra = pay(funds / 2)
+            assert extra <= fee_rate
+            # Without change, because the fee comes out of a payment
+            exact_fee, extra = pay(funds, subtract_fee_from_outputs=[0])
+            assert extra <= fee_rate
+            assert exact_fee < fee
+            # Without change, because there is nothing left over, or too little to pay for it
+            for excess in (0, 1000):
+                fee, extra = pay(funds - Decimal(exact_fee + excess) / 100000000)
+                assert_equal(fee, exact_fee + excess)
+                assert excess <= extra <= excess + fee_rate
 
     def test_sendall_mixed_recipients(self, sender, receiver):
         self.log.info("sendall sweeps combined LTC and MWEB inputs to mixed recipients")
