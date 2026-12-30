@@ -140,16 +140,42 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
             amount=fee,
             subtractfeefromamount=True,
         )
+        ltc_input, mweb_input = self.coin_inputs(sender)
+        for inputs in ([ltc_input], [mweb_input], [ltc_input, mweb_input]):
+            options = {'inputs': inputs, 'add_inputs': False}
+            assert_raises_rpc_error(-4, "Transaction amount too small", sender.send, outputs={address: 0}, options=options)
+            assert_raises_rpc_error(-4, "Transaction amount too small", sender.walletcreatefundedpsbt, inputs, {address: 0}, 0, {'add_inputs': False})
 
-        self.log.info("sendall also spends MWEB coins of 0, which other wallets can still send")
+        self.log.info("sendall leaves MWEB coins of 0 in the wallet, which other wallets can still send")
         coin = next(coin for coin in sender.listunspent() if 'mweb_out' in coin)
         amount = coin['amount'] - fee
         psbt = sender.createpsbt([{'mweb_out': coin['mweb_out']}], {address: 0, receiver.getnewaddress(address_type='mweb'): amount})
         sender.sendrawtransaction(sender.finalizepsbt(sender.walletprocesspsbt(psbt)['psbt'])['hex'])
+        self.sync_mempools()
         self.generate(sender, 1)
         assert_equal(sorted(coin['amount'] for coin in receiver.listunspent()), [0, amount])
 
         receiver.sendall(recipients=[sender.getnewaddress(address_type='mweb')])
+        self.sync_mempools()
+        sender.sendtoaddress(receiver.getnewaddress(), 1)
+        self.sync_mempools()
+        self.generate(sender, 1)
+        assert_equal(sorted(coin['amount'] for coin in receiver.listunspent()), [0, 1])
+
+        # An LTC transaction doesn't have to go through MWEB for it
+        swept = receiver.sendall(recipients=[sender.getnewaddress()], options={'add_to_wallet': False})
+        assert 'vkern' not in receiver.decoderawtransaction(swept['hex'])
+
+        self.log.info("MWEB coins of 0 can be spent when they are selected")
+        ltc_input, zero_input = self.coin_inputs(receiver)
+        for recipient in (sender.getnewaddress(address_type='mweb'), sender.getnewaddress()):
+            inputs = [ltc_input, zero_input]
+            funded = receiver.walletcreatefundedpsbt(inputs, {recipient: 0.5}, 0, {'add_inputs': False})
+            assert_equal(len(receiver.decodepsbt(funded['psbt'])['inputs']), 2)
+            sent = receiver.send(outputs={recipient: 0.5}, options={'inputs': inputs, 'add_inputs': False, 'add_to_wallet': False})
+            assert_equal(receiver.testmempoolaccept([sent['hex']])[0]['allowed'], True)
+
+        receiver.sendall(recipients=[sender.getnewaddress(address_type='mweb')], options={'inputs': inputs})
         self.sync_mempools()
         self.generate(sender, 1)
         assert_equal(receiver.listunspent(), [])

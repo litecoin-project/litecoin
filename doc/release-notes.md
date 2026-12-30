@@ -143,7 +143,9 @@ Payments and transaction history
 - `sendall` spends eligible coins or a specified set of inputs without
   creating change. It can combine transparent and MWEB funds. Any amount
   left after fixed payments and fees is split among recipients for whom
-  no amount was specified.
+  no amount was specified. MWEB coins of 0 stay in the wallet unless you
+  select them.
+- The wallet refuses to send 0 to an MWEB address, which 0.21 allowed.
 - The wallet can try grouping inputs by address to avoid partial spends
   without consuming an extra change address. This applies to transparent
   and MWEB change.
