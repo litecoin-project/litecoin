@@ -1150,7 +1150,8 @@ static RPCHelpMan bumpfee_helper(std::string method_name)
 
         result.pushKV("txid", txid.GetHex());
     } else {
-        PartiallySignedTransaction psbtx(mtx, 0);
+        // MWEB data needs PSBTv2.
+        PartiallySignedTransaction psbtx(mtx, mtx.mweb_tx.IsNull() ? 0 : 2);
         bool complete = false;
         const TransactionError err = pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, false /* sign */, true /* bip32derivs */);
         CHECK_NONFATAL(err == TransactionError::OK);

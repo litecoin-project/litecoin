@@ -542,7 +542,8 @@ bool WalletModel::bumpFee(uint256 hash, uint256& new_hash)
 
     // Short-circuit if we are returning a bumped transaction PSBT to clipboard
     if (retval == QMessageBox::Save) {
-        PartiallySignedTransaction psbtx(mtx, 0);
+        // MWEB data needs PSBTv2.
+        PartiallySignedTransaction psbtx(mtx, mtx.mweb_tx.IsNull() ? 0 : 2);
         bool complete = false;
         const TransactionError err = wallet().fillPSBT(SIGHASH_ALL, false /* sign */, true /* bip32derivs */, nullptr, psbtx, complete);
         if (err != TransactionError::OK || complete) {
