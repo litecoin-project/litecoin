@@ -349,11 +349,13 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 }
             }
             
+            const bool selected = coinControl && coinControl->IsSelected(output_id);
+
             CAmount value = wallet.GetValue(wtx, output_id);
-            if (value < nMinimumAmount || value > nMaximumAmount)
+            if (!selected && (value < nMinimumAmount || value > nMaximumAmount))
                 continue;
 
-            if (wallet.IsLockedCoin(output_id) && !(coinControl && coinControl->IsSelected(output_id)))
+            if (wallet.IsLockedCoin(output_id) && !selected)
                 continue;
 
             if (wallet.IsSpent(output_id))
