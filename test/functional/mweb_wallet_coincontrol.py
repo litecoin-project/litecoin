@@ -455,15 +455,24 @@ class MWEBWalletCoinControlTest(LitecoinTestFramework):
         for address, recipient_type in zip(addresses, ['mweb', 'bech32']):
             utxo = wallet.listunspent(addresses=[address])[0]
             assert utxo['txid'] not in txids  # The wallet doesn't know the full transaction
+            recipient = funding_node.getnewaddress(address_type=recipient_type)
+
+            # The transaction that the wallet made up for the coin has no outputs
+            no_output = [{'txid': utxo['txid'], 'vout': 0}]
+            assert_raises_rpc_error(-8, "is not part of wallet", wallet.sendall, recipients=[recipient], options={'inputs': no_output})
+            assert_raises_rpc_error(-4, "Unable to find UTXO for external input", wallet.send, outputs={recipient: 0.5}, options={'inputs': no_output})
+
             result = wallet.sendall(
-                recipients=[funding_node.getnewaddress(address_type=recipient_type)],
+                recipients=[recipient],
                 options={'fee_rate': 10, 'inputs': [{'mweb_out': utxo['mweb_out']}]},
             )
             assert result['complete']
             assert_equal(wallet.listunspent(addresses=[address]), [])
             self.sync_mempools()
             self.generate(funding_node, 1)
-            assert_equal(wallet.gettransaction(result['txid'])['confirmations'], 1)
+            tx = wallet.gettransaction(result['txid'])
+            assert_equal(tx['confirmations'], 1)
+            assert_equal(-tx['amount'], utxo['amount'] + tx['fee'])
 
     def test_createpsbt(self, funding_node, wallet, coins):
         self.log.info("createpsbt creates an ID-only MWEB input for the updater role")
