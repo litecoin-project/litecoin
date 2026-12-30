@@ -33,6 +33,11 @@ void WalletModelTransaction::setWtx(const CTransactionRef& newTx)
     wtx = newTx;
 }
 
+CMutableTransaction& WalletModelTransaction::getUnsignedTx()
+{
+    return unsigned_tx;
+}
+
 unsigned int WalletModelTransaction::getTransactionSize()
 {
     return wtx ? GetVirtualTransactionSize(*wtx) : 0;

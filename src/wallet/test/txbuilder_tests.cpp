@@ -345,6 +345,41 @@ BOOST_AUTO_TEST_CASE(SignedPeginIsSignedAgainAsPSBT)
     BOOST_CHECK_EQUAL(n_signed, tx.vin.size());
 }
 
+// The GUI signs a transaction before it asks whether to send it or to create a
+// PSBT. The copy from before signing has to make a PSBT that can be exported,
+// loaded and signed, for every combination of inputs and recipient.
+BOOST_AUTO_TEST_CASE(UnsignedCopyOfSignedTransactionMakesPSBT)
+{
+    const CTxDestination mweb_address = NewDestination(OutputType::MWEB);
+    const CTxDestination ltc_address = NewDestination(OutputType::BECH32);
+    AddTx({{mweb_address, 5 * COIN, false}}, {}, std::nullopt);
+    const AnyWalletUTXO ltc_coin = SmallestCoin(AvailableLTCCoins());
+    const AnyWalletUTXO mweb_coin = SmallestCoin(AvailableCoinsByType(OutputType::MWEB));
+
+    for (const std::vector<AnyWalletUTXO>& coins : std::vector<std::vector<AnyWalletUTXO>>{{ltc_coin}, {mweb_coin}, {ltc_coin, mweb_coin}}) {
+        for (const CTxDestination& recipient : {ltc_address, mweb_address}) {
+            auto tx_result = BuildTx({{recipient, 2 * COIN, false}}, coins, std::nullopt, /*sign=*/true);
+            BOOST_REQUIRE(tx_result);
+
+            PartiallySignedTransaction psbt(tx_result->unsigned_tx);
+            bool complete = true;
+            BOOST_REQUIRE_EQUAL(TransactionError::OK, FillPSBTWithWallet(psbt, complete, /*sign=*/false, /*bip32derivs=*/true));
+            BOOST_CHECK(!complete);
+            BOOST_REQUIRE_EQUAL(psbt.inputs.size(), coins.size());
+            for (const PSBTInput& input : psbt.inputs) BOOST_CHECK(!PSBTInputSigned(input));
+            for (const PSBTKernel& kernel : psbt.kernels) BOOST_CHECK(!kernel.IsSigned());
+
+            CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+            stream << psbt;
+            PartiallySignedTransaction loaded;
+            BOOST_REQUIRE_NO_THROW(stream >> loaded);
+            BOOST_REQUIRE_EQUAL(TransactionError::OK, FillPSBTWithWallet(loaded, complete, /*sign=*/true, /*bip32derivs=*/false));
+            BOOST_CHECK(complete);
+            BOOST_CHECK(FinalizePSBT(loaded));
+        }
+    }
+}
+
 // MWEB funds one MWEB recipient; automatic MWEB change; the sender pays the fee.
 BOOST_AUTO_TEST_CASE(SingleMWEBRecipientFromMWEBBuildsMWEBTransaction)
 {
