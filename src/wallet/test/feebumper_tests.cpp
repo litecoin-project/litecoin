@@ -4,8 +4,13 @@
 
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <script/standard.h>
+#include <test/util/setup_common.h>
 #include <util/strencodings.h>
+#include <validation.h>
+#include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
+#include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
 
@@ -47,6 +52,25 @@ BOOST_AUTO_TEST_CASE(external_max_weight_test)
     CheckMaxWeightComputation("", {"3042021f0f8906f0394979d5b737134773e5b88bf036c7d63542301d600ab677ba5a59021f0e9fe07e62c113045fa1c1532e2914720e8854d189c4f5b8c88f57956b704401", "0359edba11ed1a0568094a6296a16c4d5ee4c8cfe2f5e2e6826871b5ecf8188f79"}, "00149961a78658030cc824af4c54fbf5294bec0cabdd", 272);
     // P2WSH HTLC
     CheckMaxWeightComputation("", {"3042021f5c4c29e6b686aae5b6d0751e90208592ea96d26bc81d78b0d3871a94a21fa8021f74dc2f971e438ccece8699c8fd15704c41df219ab37b63264f2147d15c34d801", "01", "6321024cf55e52ec8af7866617dc4e7ff8433758e98799906d80e066c6f32033f685f967029000b275210214827893e2dcbe4ad6c20bd743288edad21100404eb7f52ccd6062fd0e7808f268ac"}, "002089e84892873c679b1129edea246e484fd914c2601f776d4f2f4a001eb8059703", 318);
+}
+
+// The GUI must not offer to increase the fee of a transaction with an MWEB part.
+BOOST_FIXTURE_TEST_CASE(mweb_transaction_cannot_be_bumped, TestChain100Setup)
+{
+    mineBlocks(2); // Two coins become spendable.
+    const auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), m_args, coinbaseKey);
+    CCoinControl coin_control;
+    coin_control.m_signal_bip125_rbf = true;
+
+    for (const bool mweb : {false, true}) {
+        const CTxDestination recipient = mweb ? CTxDestination{StealthAddress::Random()} : CTxDestination{PKHash()};
+        const auto res = CreateTransaction(*wallet, {{recipient, COIN, /*fSubtractFeeFromAmount=*/false}}, /*change_pos=*/-1, coin_control, std::nullopt, std::nullopt, /*sign=*/true);
+        BOOST_REQUIRE_MESSAGE(res, util::ErrorString(res).original);
+        const CTransactionRef tx = MakeTransactionRef(res->tx);
+        BOOST_CHECK_EQUAL(tx->HasMWEBTx(), mweb);
+        wallet->CommitTransaction(tx, {}, {});
+        BOOST_CHECK_EQUAL(TransactionCanBeBumped(*wallet, tx->GetHash()), !mweb);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
