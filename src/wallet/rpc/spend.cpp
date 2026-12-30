@@ -1539,6 +1539,7 @@ RPCHelpMan sendall()
             LOCK(pwallet->cs_wallet);
 
             const bool exit_only = pwallet->IsMWEBExitOnly();
+            bool skipped_mweb_coins{false};
             CAmount total_input_value(0);
             bool send_max{options.exists("send_max") ? options["send_max"].get_bool() : false};
             if (options.exists("inputs") && options.exists("send_max")) {
@@ -1559,6 +1560,7 @@ RPCHelpMan sendall()
             } else {
                 for (const AnyWalletUTXO& output : AvailableCoins(*pwallet, &coin_control, fee_rate, /*nMinimumAmount=*/0).All()) {
                     if (exit_only && output.IsMWEB()) {
+                        skipped_mweb_coins = true;
                         continue;
                     }
                     // Spending an MWEB coin of 0 gains nothing, and can turn a plain LTC transaction into a pegout.
@@ -1585,11 +1587,15 @@ RPCHelpMan sendall()
 
             const std::vector<CRecipient> recipients_to_send = draft.BuildRecipients();
             const std::vector<AnyInput> selected_inputs = draft.tx.GetInputs();
-            // Without inputs, the checks below report that there is nothing to send.
-            const bool use_txbuilder = !selected_inputs.empty() && (std::any_of(
+            const bool has_mweb_recipient = std::any_of(
                 recipients_to_send.cbegin(), recipients_to_send.cend(),
                 [](const CRecipient& recipient) { return recipient.IsMWEB(); }
-            ) || std::any_of(
+            );
+            if (exit_only && (has_mweb_recipient || (selected_inputs.empty() && skipped_mweb_coins))) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "MWEB is pegout-only. Use sweepmweb to withdraw to a transparent address.");
+            }
+            // Without inputs, the checks below report that there is nothing to send.
+            const bool use_txbuilder = !selected_inputs.empty() && (has_mweb_recipient || std::any_of(
                 selected_inputs.cbegin(), selected_inputs.cend(),
                 [](const AnyInput& input) { return input.IsMWEB(); }
             ));
