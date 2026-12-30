@@ -286,6 +286,7 @@ BASE_SCRIPTS = [
     'mweb_basic.py',
     'mweb_exit.py --descriptors',
     'mweb_exit.py --legacy-wallet',
+    'mweb_exit_legacy_miner.py',
     'ltc_replacebyfee.py',
     'mweb_mempool.py',
     'mweb_mining.py',
