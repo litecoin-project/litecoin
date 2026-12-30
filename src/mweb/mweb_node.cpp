@@ -148,6 +148,16 @@ bool Node::ContextualCheckBlock(const CBlock& block, const Consensus::Params& co
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-kernel");
     }
 
+    // The output MMR size is part of the MWEB header, which the block hash
+    // commits to through the HogEx. An exit-only block cannot add outputs, so
+    // a header whose size differs from the parent's makes the block invalid
+    // whatever body comes with it. The parent's header is only known once the
+    // parent has been connected; otherwise the check runs again at connection.
+    if (exit_only && pindexPrev->mweb_header &&
+        block.mweb_block.GetMWEBHeader()->GetNumTXOs() != pindexPrev->mweb_header->GetNumTXOs()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-mweb-exit-outputs");
+    }
+
     // For the very first HogEx transaction, all inputs are pegins, so start at index of 0.
     // For all other HogEx transaction, the first input is not a pegin, so start looking for pegins at index 1.
     const bool is_first_hogex = !DeploymentActiveAt(*pindexPrev, chainman, Consensus::DEPLOYMENT_MWEB);
