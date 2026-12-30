@@ -264,6 +264,35 @@ class WalletMigrationTest(LitecoinTestFramework):
         assert_equal(ms1_solvable.listtransactions(), [])
 
 
+    def test_watched_segwit_multisig(self):
+        for address_type in ["bech32", "p2sh-segwit"]:
+            self.log.info(f"Test migration of a wallet that watches a {address_type} multisig")
+            wallet = self.create_legacy_wallet(f"watched_multisig_{address_type}")
+            default = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+
+            multisig = default.createmultisig(2, [get_generate_key().pubkey for _ in range(3)], address_type)
+            res = wallet.importmulti([{"desc": multisig["descriptor"], "timestamp": "now", "watchonly": True}])
+            assert_equal(res[0]["success"], True)
+            txid = default.sendtoaddress(multisig["address"], 10)
+            self.generate(self.nodes[0], 1)
+            assert_equal(wallet.getbalances()["watchonly"]["trusted"], 10)
+            old_info = wallet.getaddressinfo(multisig["address"])
+            assert_equal(old_info["iswatchonly"], True)
+            assert_equal(old_info["solvable"], True)
+
+            info = wallet.migratewallet()
+            assert_equal(wallet.getwalletinfo()["descriptors"], True)
+            assert_equal(wallet.getaddressinfo(multisig["address"])["ismine"], False)
+            assert "solvables_name" not in info
+
+            # The multisig is in the watchonly wallet, with its descriptor, transaction and balance
+            watchonly = self.nodes[0].get_wallet_rpc(info["watchonly_name"])
+            addr_info = watchonly.getaddressinfo(multisig["address"])
+            assert_equal(addr_info["ismine"], True)
+            assert_equal(addr_info["desc"], old_info["desc"])
+            watchonly.gettransaction(txid)
+            assert_equal(watchonly.getbalances()["mine"]["trusted"], 10)
+
     def test_other_watchonly(self):
         default = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
 
@@ -604,6 +633,7 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_imported_mweb()
         self.test_basic()
         self.test_multisig()
+        self.test_watched_segwit_multisig()
         self.test_other_watchonly()
         self.test_no_privkeys()
         self.test_pk_coinbases()
