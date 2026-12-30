@@ -591,6 +591,13 @@ void CoinControlDialog::updateLabels(CCoinControl& m_coin_control, WalletModel *
             if (!CoinControlDialog::fSubtractFeeFromAmount)
                 nChange -= nPayFee;
 
+            // The wallet leaves out change that can't pay for its own output, and adds it to the fee.
+            if (nChange < 0 && !CoinControlDialog::fSubtractFeeFromAmount) {
+                remove_estimated_change_output();
+                nPayFee = std::max(nAmount - nPayAmount, model->wallet().getMinimumFee(nBytes, mweb_weight, m_coin_control, /*returned_target=*/nullptr, /*reason=*/nullptr));
+                nChange = nAmount - nPayAmount - nPayFee;
+            }
+
             if (nChange > 0) {
                 if (!change_output_is_mweb) {
                     // Assumes a p2pkh script size
