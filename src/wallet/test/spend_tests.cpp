@@ -59,6 +59,35 @@ BOOST_FIXTURE_TEST_CASE(SubtractFee, TestChain100Setup)
     // -123). This overpays the recipient instead of overpaying the miner more
     // than double the necessary fee.
     BOOST_CHECK_EQUAL(fee, check_tx(fee + 123));
+
+    // Several recipients share the difference between the fee and the leftover
+    // input amount, also if it is negative.
+    auto check_shared = [&wallet](int num_recipients, CAmount leftover_input_amount) {
+        std::vector<CRecipient> recipients(num_recipients, {GetScriptForRawPubKey({}), 10 * COIN, true /* subtract fee */});
+        recipients.back().nAmount = 50 * COIN - 10 * COIN * (num_recipients - 1) - leftover_input_amount;
+        CCoinControl coin_control;
+        coin_control.m_feerate.emplace(10000);
+        coin_control.fOverrideFeeRate = true;
+        coin_control.m_change_type = OutputType::LEGACY;
+        const auto res{CreateTransaction(*wallet, recipients, /*change_pos=*/-1, coin_control, std::nullopt, std::nullopt, /*sign=*/false)};
+        BOOST_REQUIRE_MESSAGE(res, util::ErrorString(res).original);
+        BOOST_REQUIRE_EQUAL(res->tx.vout.size(), recipients.size());
+        const CAmount to_reduce{res->fee - leftover_input_amount};
+        CAmount total{0};
+        for (int i{0}; i < num_recipients; ++i) {
+            const CAmount remainder{i == 0 ? to_reduce % num_recipients : 0}; // paid by the first recipient
+            BOOST_CHECK_EQUAL(res->tx.vout[i].nValue, recipients[i].nAmount - to_reduce / num_recipients - remainder);
+            total += res->tx.vout[i].nValue;
+        }
+        BOOST_CHECK_EQUAL(total + res->fee, 50 * COIN);
+        return res->fee;
+    };
+    for (const int num_recipients : {2, 3}) {
+        const CAmount shared_fee{check_shared(num_recipients, 0)};
+        for (const CAmount excess : {-124, -123, -1, 0, 1, 123, 124}) {
+            BOOST_CHECK_EQUAL(shared_fee, check_shared(num_recipients, shared_fee + excess));
+        }
+    }
 }
 
 static void TestFillInputToWeight(int64_t additional_weight, std::vector<int64_t> expected_stack_sizes)

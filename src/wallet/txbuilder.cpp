@@ -684,7 +684,8 @@ void TxBuilder::GrowChangeBy(const CAmount growth_amount)
 std::optional<util::Error> TxBuilder::SubtractFeeFromOutputs(const CAmount fee_to_distribute)
 {
 
-    const size_t outputs_to_subtract_fee_from = m_recipients.NumOutputsToSubtractFeeFrom();
+    // Must be signed, because fee_to_distribute can be negative.
+    const CAmount outputs_to_subtract_fee_from = m_recipients.NumOutputsToSubtractFeeFrom();
     bool fFirst = true;
 
     // Subtract fee from LTC outputs
