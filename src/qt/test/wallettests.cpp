@@ -393,6 +393,34 @@ void TestMWEBCoinControl(WalletModel& wallet_model, CWallet& wallet, const Platf
         select_all->click();
         QVERIFY(!coin_control.HasSelected());
     }
+
+    // The labels must agree with the wallet on what the selected coin can pay, and at which fee.
+    SendCoinsDialog send_dialog(platform_style);
+    send_dialog.setModel(&wallet_model);
+    const auto* insufficient_label = send_dialog.findChild<QLabel*>("labelCoinControlInsuffFunds");
+    const auto* fee_label = send_dialog.findChild<QLabel*>("labelCoinControlFee");
+    QVERIFY(insufficient_label && fee_label);
+    coin_control.Select(selected_id);
+    const auto pay = [&](CAmount amount, bool subtract_fee) {
+        return wallet::CreateTransaction(wallet, {{address, amount, subtract_fee}}, -1, coin_control, std::nullopt, std::nullopt, false);
+    };
+    const auto without_change = pay(2 * COIN, /*subtract_fee=*/true);
+    QVERIFY(without_change);
+    const CAmount change_fee{1'800};
+    for (const CAmount left_over : {CAmount{-1}, CAmount{0}, CAmount{1}, change_fee, change_fee + 1, COIN}) {
+        const CAmount amount = 2 * COIN - without_change->fee - left_over;
+        const auto payment = pay(amount, /*subtract_fee=*/false);
+        QCOMPARE(bool{payment}, left_over >= 0);
+        CoinControlDialog::payAmounts = {{amount, CoinControlDialog::PayAmountType::MWEB}};
+        CoinControlDialog::updateLabels(coin_control, &wallet_model, &send_dialog);
+        QCOMPARE(insufficient_label->isHidden(), bool{payment});
+        if (payment) {
+            QCOMPARE(payment->fee, without_change->fee + std::min(left_over, change_fee));
+            const auto unit = wallet_model.getOptionsModel()->getDisplayUnit();
+            QVERIFY(fee_label->text().endsWith(BitcoinUnits::formatWithUnit(unit, payment->fee)));
+        }
+    }
+    CoinControlDialog::payAmounts.clear();
 }
 
 // Payment requests must preserve both address types, allow multiple recipients, and subtract fees when using the balance.
