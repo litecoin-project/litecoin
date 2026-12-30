@@ -60,7 +60,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
         self.num_nodes = 2
         self.extra_args = [
             ['-whitelist=noban@127.0.0.1'],
-            ['-whitelist=noban@127.0.0.1'],
+            ['-whitelist=noban@127.0.0.1', '-maxtxfee=0.01'],
         ]
 
     def skip_test_if_missing_module(self):
@@ -92,6 +92,7 @@ class MWEBPsbtTest(LitecoinTestFramework):
         assert_equal(len(utxos), 1)
 
         self.test_decodepsbt_fees(node0, node1)
+        self.test_high_mweb_fee_is_not_signed(node0, node1)
         self.test_pegin_without_kernel_is_refused(node0, node1)
         self.test_mweb_statements_are_checked_before_signing(node0, node1)
         self.test_pegin_through_foreign_kernel_needs_trust(node0, node1)
@@ -187,6 +188,31 @@ class MWEBPsbtTest(LitecoinTestFramework):
                     fields.pop(PSBT_IN_NON_WITNESS_UTXO, None)
                     fields.pop(PSBT_IN_WITNESS_UTXO, None)
                 assert 'fee' not in receiver.decodepsbt(incomplete.to_base64())
+
+    def test_high_mweb_fee_is_not_signed(self, sender, receiver):
+        """Whatever the outputs of an MWEB draft leave over becomes its fee. The wallet limits that fee
+        like the fee of its own transactions, so that a forgotten change output doesn't go to the miners."""
+        self.log.info("A PSBT with an MWEB fee above -maxtxfee is not signed")
+        coin = next(coin for coin in sender.listunspent() if 'mweb_out' in coin)
+        max_fee = Decimal('0.1')
+        for address_type in ('mweb', 'bech32'):
+            recipient = receiver.getnewaddress(address_type=address_type)
+
+            def draft(fee):
+                return sender.createpsbt([{'mweb_out': coin['mweb_out']}], {recipient: coin['amount'] - fee})
+
+            high_fee = max_fee + Decimal('0.00000001')
+            updated = sender.walletprocesspsbt(draft(high_fee), False)['psbt']
+            assert_equal(sender.decodepsbt(updated)['fee'], high_fee)
+            for psbt in (draft(high_fee), updated):
+                assert_raises_rpc_error(-25, "Fee exceeds maximum configured by user", sender.walletprocesspsbt, psbt)
+
+            signed = sender.walletprocesspsbt(draft(max_fee))
+            assert signed['complete']
+            assert_equal(sender.decodepsbt(signed['psbt'])['fee'], max_fee)
+
+            # The receiver has a lower limit, but there is nothing left to sign
+            assert receiver.walletprocesspsbt(signed['psbt'])['complete']
 
     def test_pegin_without_kernel_is_refused(self, victim, counterparty):
         """A canonical signature covers a peg-in output but none of the MWEB data, so whoever holds the
