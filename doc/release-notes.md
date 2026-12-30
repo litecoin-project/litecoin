@@ -372,6 +372,8 @@ Clients upgrading from 0.21 should check the following response changes.
   and can report `parent_descs` on receipts. `listsinceblock` accepts
   `include_change`. The `receivedby` RPCs count mature coinbase receipts and
   accept `include_immature_coinbase`.
+- The `maxfeerate` limit of `sendrawtransaction` and `testmempoolaccept` also
+  applies to MWEB weight, at 100 virtual bytes per unit.
 - `testmempoolaccept` checks packages of up to 25 transactions, with parents
   first. `gettxspendingprevout` finds mempool spends of specified outpoints.
   `simulaterawtransaction` estimates a transaction's effect on wallet balance.
