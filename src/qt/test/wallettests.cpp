@@ -860,6 +860,16 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
         QCOMPARE(psbt.inputs[0].IsMWEB(), mweb_input);
         QVERIFY(!PSBTInputSigned(psbt.inputs[0]));
         QVERIFY(psbt.ContainsMWEBComponents());
+
+        // The same wallet can sign it.
+        PSBTOperationsDialog review(nullptr, &wallet_model, &client_model);
+        review.openWithPSBT(psbt);
+        auto* sign_button = review.findChild<QPushButton*>("signTransactionButton");
+        auto* broadcast_button = review.findChild<QPushButton*>("broadcastTransactionButton");
+        QVERIFY(sign_button->isEnabled());
+        QVERIFY(!broadcast_button->isEnabled());
+        sign_button->click();
+        QVERIFY(broadcast_button->isEnabled());
     }
     QVERIFY(client_model.getOptionsModel()->setOption(OptionsModel::EnablePSBTControls, false));
 }

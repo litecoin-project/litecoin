@@ -1979,6 +1979,40 @@ BOOST_AUTO_TEST_CASE(PSBTPureMWEBSpendFillSignFinalize)
     BOOST_CHECK(CTransaction(*final_tx).IsMWEBOnly());
 }
 
+// A wallet can tell how many inputs of a PSBT it could sign. That has to include
+// its MWEB inputs, also while it is locked and can't derive their spend keys.
+BOOST_AUTO_TEST_CASE(PSBTSignableMWEBInputsAreCounted)
+{
+    AddTx({{NewDestination(OutputType::MWEB), 5 * COIN, false}}, {}, std::nullopt);
+    const AnyWalletUTXO mweb_coin = SmallestCoin(AvailableCoinsByType(OutputType::MWEB));
+    auto tx_result = BuildTx({{NewDestination(OutputType::MWEB), 2 * COIN, false}}, {mweb_coin}, std::nullopt, /*sign=*/false);
+    BOOST_REQUIRE(tx_result);
+
+    PartiallySignedTransaction psbt(tx_result->tx);
+    const auto count = [&psbt](CWallet& wallet, bool sign) {
+        LOCK(wallet.cs_wallet);
+        bool complete = false;
+        size_t n_signed = 0;
+        BOOST_REQUIRE_EQUAL(TransactionError::OK, wallet.FillPSBT(psbt, complete, SIGHASH_ALL, sign, /*bip32derivs=*/false, &n_signed));
+        return n_signed;
+    };
+
+    CWallet other(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    BOOST_REQUIRE(other.LoadWallet() == DBErrors::LOAD_OK);
+    BOOST_CHECK_EQUAL(count(other, /*sign=*/false), 0U);
+    BOOST_CHECK_EQUAL(count(m_wallet, /*sign=*/false), 1U);
+
+    const SecureString passphrase{"passphrase"};
+    BOOST_REQUIRE(m_wallet.EncryptWallet(passphrase));
+    BOOST_REQUIRE(m_wallet.IsLocked());
+    BOOST_CHECK_EQUAL(count(m_wallet, /*sign=*/false), 1U);
+    BOOST_CHECK_EQUAL(count(m_wallet, /*sign=*/true), 0U);
+
+    BOOST_REQUIRE(m_wallet.Unlock(passphrase));
+    BOOST_CHECK_EQUAL(count(m_wallet, /*sign=*/true), 1U);
+    BOOST_CHECK_EQUAL(count(m_wallet, /*sign=*/false), 0U);
+}
+
 // Failed builds and exact spends return reserved MWEB change addresses; successful change consumes one address.
 BOOST_AUTO_TEST_CASE(MWEBChangeReservationsFollowBuildOutcome)
 {
