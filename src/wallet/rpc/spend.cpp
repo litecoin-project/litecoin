@@ -1556,8 +1556,7 @@ RPCHelpMan sendall()
                     if (pwallet->IsSpent(input.GetID())) {
                         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Input not available. UTXO (%s) was already spent.", input.ToString()));
                     }
-                    const CWalletTx* wtx{pwallet->FindPrevTx(input)};
-                    if (!wtx || !wtx->tx->HasOutput(input.GetID()) || !(pwallet->IsMine(wtx->tx->GetOutput(input.GetID())) & (coin_control.fAllowWatchOnly ? ISMINE_ALL : ISMINE_SPENDABLE))) {
+                    if (!(pwallet->IsMine(input.GetID()) & (coin_control.fAllowWatchOnly ? ISMINE_ALL : ISMINE_SPENDABLE))) {
                         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Input not found. UTXO (%s) is not part of wallet.", input.ToString()));
                     }
                     total_input_value += pwallet->GetValue(input.GetID());
