@@ -267,8 +267,8 @@ MWEB mempool and mining policy
 ------------------------------
 
 - Standard relay limits each transaction to 1,000 MWEB inputs and 4,000
-  MWEB weight units. If a payment would exceed either policy limit, split
-  it across multiple transactions.
+  MWEB weight units. The wallet refuses to create a payment above either
+  limit. Split it across multiple transactions.
 - Mempool admission, eviction and relay ranking count each MWEB weight
   unit as 100 virtual bytes. At the default minimum relay rate the charge
   remains 100 litoshis per unit. A higher mempool minimum now applies to

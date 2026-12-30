@@ -2,6 +2,7 @@
 
 #include <consensus/validation.h>
 #include <mw/wallet/sign.h>
+#include <mweb/mweb_policy.h>
 #include <mweb/mweb_wallet.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
@@ -227,6 +228,14 @@ util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::opti
     // Update MWEB fee. Without change, it also includes any excess selected value.
     if (GetTxType() != TxType::LTC_TO_LTC) {
         m_tx.mweb_tx.SetFee(GetTransactionAmounts(m_selected_coins, m_tx).GetMWEBFeePaid());
+    }
+
+    // Nodes don't relay MWEB transactions above these limits.
+    if (m_tx.mweb_tx.inputs.size() > MWEB::MAX_STANDARD_MWEB_TX_INPUTS) {
+        return util::Error{strprintf(_("Too many MWEB inputs. Select at most %u MWEB coins per transaction."), MWEB::MAX_STANDARD_MWEB_TX_INPUTS)};
+    }
+    if (m_tx.mweb_tx.GetMWEBWeight() > MWEB::MAX_STANDARD_MWEB_TX_WEIGHT) {
+        return util::Error{_("Transaction too large")};
     }
 
     // Give up if change keypool ran out and change is required
