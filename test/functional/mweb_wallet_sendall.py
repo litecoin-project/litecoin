@@ -7,7 +7,7 @@
 from decimal import Decimal
 
 from test_framework.test_framework import LitecoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class WalletSendallMWEBTest(LitecoinTestFramework):
@@ -71,6 +71,24 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
         assert_equal(len(node0_received), 1)
         assert_equal(node0_received[0]["amount"], expected_pegout_amount)
         assert_equal(node0_received[0]["confirmations"], 6)
+
+        self.test_zero_amounts(node0, node1)
+
+    def test_zero_amounts(self, sender, receiver):
+        self.log.info("Payments of 0 to an MWEB address are refused")
+        sender.sendtoaddress(sender.getnewaddress(address_type='mweb'), 1)
+        self.generate(sender, 1)
+        fee = Decimal('0.00003900')
+        address = receiver.getnewaddress(address_type='mweb')
+        assert_raises_rpc_error(-6, "Transaction amount too small", sender.sendtoaddress, address, 0)
+        assert_raises_rpc_error(
+            -6,
+            "The transaction amount is too small to send after the fee has been deducted",
+            sender.sendtoaddress,
+            address=address,
+            amount=fee,
+            subtractfeefromamount=True,
+        )
 
 
 if __name__ == '__main__':

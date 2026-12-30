@@ -973,6 +973,8 @@ util::Result<CreatedTransactionResult> CreateTransaction(
             if (IsDust(txout, wallet.chain().relayDustFee())) {
                 return util::Error{_("Transaction amount too small")};
             }
+        } else if (recipient.nAmount == 0) {
+            return util::Error{_("Transaction amount too small")};
         }
     }
 

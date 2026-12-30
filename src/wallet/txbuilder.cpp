@@ -707,6 +707,8 @@ std::optional<util::Error> TxBuilder::SubtractFeeFromOutputs(const CAmount fee_t
 
         if (*output.amount < 0) {
             return util::Error{_("The transaction amount is too small to pay the fee")};
+        } else if (*output.amount == 0) {
+            return util::Error{_("The transaction amount is too small to send after the fee has been deducted")};
         }
     }
 
