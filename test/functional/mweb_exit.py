@@ -87,6 +87,12 @@ class MWEBExitTest(LitecoinTestFramework):
         self.log.info('Prepare an unsigned PSBT and check the opening and consent before signing')
         selected = [{'mweb_out': coins[0]['mweb_out']}]
         assert_raises_rpc_error(-8, 'pegout-only', node.sendall, recipients=[address], options={'inputs': selected})
+        # With MWEB coins only, sendall explains how to withdraw them
+        ltc_coins = [{'txid': coin['txid'], 'vout': coin['vout']} for coin in node.listunspent() if 'mweb_out' not in coin]
+        node.lockunspent(False, ltc_coins)
+        for recipient in (address, stealth):
+            assert_raises_rpc_error(-4, 'Use sweepmweb to withdraw to a transparent address', node.sendall, recipients=[recipient])
+        node.lockunspent(True, ltc_coins)
         assert_raises_rpc_error(-8, 'Duplicate', node.sweepmweb, address, dict(opts, inputs=selected * 2))
         node.lockunspent(False, selected)
         assert_raises_rpc_error(-4, 'unavailable', node.sweepmweb, address, dict(opts, inputs=selected))
