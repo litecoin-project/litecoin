@@ -321,6 +321,8 @@ BASE_SCRIPTS = [
     'mweb_wallet_coincontrol.py --descriptors',
     'mweb_wallet_recipients.py --legacy-wallet',
     'mweb_wallet_recipients.py --descriptors',
+    'mweb_wallet_restore.py --legacy-wallet',
+    'mweb_wallet_restore.py --descriptors',
     'mweb_wallet_descriptor.py',
     'mweb_wallet_change.py',
     'mweb_wallet_sendall.py --legacy-wallet',
