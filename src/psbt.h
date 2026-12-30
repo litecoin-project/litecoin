@@ -1885,6 +1885,8 @@ struct PartiallySignedTransaction
     bool ContainsMWEBComponents() const noexcept;
     /** Recognize a v1 switch opening even on an offline signer without a current chain tip. */
     bool HasMWEBDisclosure() const;
+    /** Whether an input has an MWEB address descriptor. It always includes the wallet's view key (the private scan key). */
+    bool HasMWEBViewKey() const;
 
     /** Merge psbt into this. The two psbts must have the same underlying CTransaction (i.e. the
       * same actual Bitcoin transaction.) Returns true if the merge succeeded, false otherwise. */

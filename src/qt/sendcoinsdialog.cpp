@@ -417,6 +417,10 @@ void SendCoinsDialog::presentPSBT(PartiallySignedTransaction& psbtx)
     QMessageBox msgBox;
     msgBox.setText("Unsigned Transaction");
     msgBox.setInformativeText("The PSBT has been copied to the clipboard. You can also save it.");
+    if (psbtx.HasMWEBViewKey()) {
+        msgBox.setIcon(QMessageBox::Warning);
+        msgBox.setInformativeText(msgBox.informativeText() + "\n\n" + GUIUtil::MWEBViewKeyWarning());
+    }
     msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Discard);
     msgBox.setDefaultButton(QMessageBox::Discard);
     switch (msgBox.exec()) {

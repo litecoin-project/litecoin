@@ -375,6 +375,9 @@ namespace GUIUtil
      */
     QString MakeHtmlLink(const QString& source, const QString& link);
 
+    /** Warning for PSBTs with an MWEB view key. The PSBT can also come from another wallet. */
+    QString MWEBViewKeyWarning();
+
     void PrintSlotException(
         const std::exception* exception,
         const QObject* sender,
