@@ -247,8 +247,15 @@ TransactionError PSBTFiller::FillInternal(PartiallySignedTransaction& psbtx, boo
         }
     }
 
-    if (!m_opts.sign && n_signed && psbtx.HasMWEBDisclosure()) {
-        *n_signed += mweb_spend_keys->size();
+    if (!m_opts.sign && n_signed) {
+        // Count the MWEB inputs that could be signed. A locked wallet can't
+        // derive the spend keys of its own coins until it is unlocked.
+        for (const PSBTInput& input : psbtx.inputs) {
+            if (!input.IsMWEB() || input.mweb_sig) continue;
+            if (mweb_spend_keys->count(*input.mweb_output_id) > 0 || (m_wallet.IsLocked() && m_wallet.IsMine(*input.mweb_output_id))) {
+                ++(*n_signed);
+            }
+        }
     }
 
     MWEBSignOutcome mweb_outcome = MWEBSignOutcome::Skipped();
