@@ -2,9 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <key.h>
+#include <mweb/mweb_policy.h>
 #include <mweb/mweb_wallet.h>
 #include <mw/models/wallet/WalletCoin.h>
 #include <script/standard.h>
@@ -94,7 +96,7 @@ public:
 
     mw::Hash AddMWEBReceive(CAmount amount, const StealthAddress& address, const TxState& state)
     {
-        const mw::Hash output_id = mw::Hash::ValueOf(++m_next_mweb_id);
+        const mw::Hash output_id = mw::Hash::FromHex(ArithToUint256(++m_next_mweb_id).GetHex());
         SaveMWEBWalletCoin(output_id, amount, address);
 
         const std::optional<MWEB::WalletTxInfo> info{MWEB::WalletTxInfo::Received(output_id)};
@@ -470,6 +472,52 @@ BOOST_AUTO_TEST_CASE(ManualMWEBSelectionHonorsCoinControlPolicy)
     const std::optional<SelectionResult> locked_selected = Select(40'000, TxType::MWEB_TO_MWEB, locked);
     BOOST_REQUIRE(locked_selected);
     BOOST_CHECK(InputIDs(*locked_selected) == std::set<AnyOutputID>{supplemental_id});
+}
+
+// Payments that nodes wouldn't relay are refused, so they can't tie up the wallet's coins.
+BOOST_AUTO_TEST_CASE(PaymentsStayWithinMWEBRelayLimits)
+{
+    constexpr CAmount amount{10'000};
+    const StealthAddress address = NewMWEBAddress();
+    const auto build = [&](const std::vector<mw::Hash>& inputs, const std::vector<CRecipient>& recipients) {
+        CCoinControl coin_control;
+        coin_control.m_allow_other_inputs = false;
+        for (const mw::Hash& input : inputs) {
+            coin_control.Select(input);
+        }
+
+        LOCK(m_wallet.cs_wallet);
+        return TxBuilder::New(m_wallet, coin_control, recipients, std::nullopt)
+            ->Build(std::nullopt, std::nullopt, /*sign=*/false);
+    };
+
+    std::vector<mw::Hash> inputs;
+    while (inputs.size() < MWEB::MAX_STANDARD_MWEB_TX_INPUTS) {
+        inputs.push_back(AddMWEBReceive(amount, address, Confirmed(1)));
+    }
+    const CAmount total = amount * inputs.size();
+    const auto most_inputs = build(inputs, {{address, total, /*subtract_fee=*/true}});
+    BOOST_REQUIRE_MESSAGE(most_inputs, util::ErrorString(most_inputs).original);
+    BOOST_CHECK_EQUAL(most_inputs->tx.mweb_tx.inputs.size(), 1'000U);
+
+    inputs.push_back(AddMWEBReceive(amount, address, Confirmed(1)));
+    const auto too_many_inputs = build(inputs, {{address, total + amount, /*subtract_fee=*/true}});
+    BOOST_REQUIRE(!too_many_inputs);
+    BOOST_CHECK_EQUAL(util::ErrorString(too_many_inputs).original, "Too many MWEB inputs. Select at most 1000 MWEB coins per transaction.");
+
+    // 222 outputs of 18 and a kernel of 3 weigh 3,999. The limit is 4,000.
+    for (const size_t num_outputs : {222U, 223U}) {
+        const mw::Hash input = AddMWEBReceive(amount * num_outputs, address, Confirmed(1));
+        const std::vector<CRecipient> recipients(num_outputs, CRecipient{address, amount, /*subtract_fee=*/true});
+        const auto result = build({input}, recipients);
+        if (num_outputs == 222) {
+            BOOST_REQUIRE_MESSAGE(result, util::ErrorString(result).original);
+            BOOST_CHECK_EQUAL(result->tx.mweb_tx.GetMWEBWeight(), 3'999U);
+        } else {
+            BOOST_REQUIRE(!result);
+            BOOST_CHECK_EQUAL(util::ErrorString(result).original, "Transaction too large");
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
