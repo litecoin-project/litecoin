@@ -304,6 +304,23 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
     }
 
     const auto& txr = *res;
+    if (!txr.tx.mweb_tx.IsNull()) {
+        // The mempool counts MWEB weight and the bytes needed in the HogEx as virtual bytes when it compares fee rates.
+        // So a replacement that needs MWEB coins can pay a higher fee and still have a lower fee rate than the original.
+        int64_t new_size{CalculateMaximumSignedTxSize(CTransaction(txr.tx), &wallet, &new_coin_control).vsize};
+        new_size += ::GetSerializeSize(CTxIn(), PROTOCOL_VERSION) * txr.tx.mweb_tx.GetPegIns().size();
+        for (const PegOutCoin& pegout : txr.tx.mweb_tx.GetPegOutCoins()) {
+            new_size += ::GetSerializeSize(CTxOut(pegout.GetAmount(), pegout.GetScriptPubKey()), PROTOCOL_VERSION);
+        }
+        const CFeeRate new_feerate(txr.fee, new_size, txr.tx.mweb_tx.GetMWEBWeight());
+        const CFeeRate old_feerate(old_fee, GetVirtualTransactionSize(*wtx.tx));
+        if (new_feerate <= old_feerate) {
+            errors.push_back(strprintf(Untranslated("New fee rate (%s) is not higher than the old one (%s), because MWEB coins are needed to pay the fee"),
+                new_feerate.ToString(), old_feerate.ToString()));
+            return Result::WALLET_ERROR;
+        }
+    }
+
     // Write back new fee if successful
     new_fee = txr.fee;
 
