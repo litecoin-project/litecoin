@@ -196,8 +196,12 @@ bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::
     ReadDatabaseArgs(args, options);
     options.require_create = true;
     options.require_format = data_format;
+    // An existing directory can hold other files. For example, the unnamed
+    // wallet is created in the directory that holds all other wallets.
+    const bool dir_existed = fs::exists(wallet_path);
     std::unique_ptr<WalletDatabase> database = MakeDatabase(wallet_path, options, status, error);
     if (!database) return false;
+    const fs::path wallet_file = fs::PathFromString(database->Filename());
 
     // dummy chain interface
     bool ret = true;
@@ -287,9 +291,13 @@ bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::
     }
     wallet.reset(); // The pointer deleter will close the wallet for us.
 
-    // Remove the wallet dir if we have a failure
+    // If we have a failure, only remove what we created
     if (!ret) {
-        fs::remove_all(wallet_path);
+        if (dir_existed) {
+            fs::remove(wallet_file);
+        } else {
+            fs::remove_all(wallet_path);
+        }
     }
 
     return ret;

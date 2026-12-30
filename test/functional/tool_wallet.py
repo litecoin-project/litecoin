@@ -397,6 +397,26 @@ class ToolWalletTest(BitcoinTestFramework):
         self.assert_raises_tool_error('Error: Checksum is not the correct size', '-wallet=badload', '-dumpfile={}'.format(bad_sum_wallet_dump), 'createfromdump')
         assert not os.path.isdir(os.path.join(self.nodes[0].datadir, "regtest/wallets", "badload"))
 
+        self.log.info('Checking that a failed createfromdump keeps other wallets and files')
+        # Without a name, the wallet is created directly in the wallets directory
+        wallets_dir = os.path.join(self.nodes[0].datadir, "regtest/wallets")
+        unnamed_wallet = os.path.join(wallets_dir, "wallet.dat")
+        saved_wallet = os.path.join(self.nodes[0].datadir, "saved_wallet.dat")
+        if os.path.exists(unnamed_wallet):
+            os.rename(unnamed_wallet, saved_wallet)
+        self.assert_raises_tool_error('Error: Checksum is not the correct size', '-dumpfile={}'.format(bad_sum_wallet_dump), 'createfromdump')
+        assert not os.path.exists(unnamed_wallet)
+        assert os.path.isfile(os.path.join(wallets_dir, "todump", "wallet.dat"))
+        if os.path.exists(saved_wallet):
+            os.rename(saved_wallet, unnamed_wallet)
+        # The name can also be a directory that has other files
+        other_dir = os.path.join(self.nodes[0].datadir, "other_dir")
+        other_file = os.path.join(other_dir, "other_file")
+        os.mkdir(other_dir)
+        open(other_file, "a", encoding="utf8").close()
+        self.assert_raises_tool_error('Error: Checksum is not the correct size', '-wallet={}'.format(other_dir), '-dumpfile={}'.format(bad_sum_wallet_dump), 'createfromdump')
+        assert not os.path.exists(os.path.join(other_dir, "wallet.dat"))
+        assert os.path.isfile(other_file)
 
     def run_test(self):
         self.wallet_path = os.path.join(self.nodes[0].datadir, self.chain, 'wallets', self.default_wallet_name, self.wallet_data_filename)
