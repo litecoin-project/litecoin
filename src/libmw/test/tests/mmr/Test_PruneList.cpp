@@ -51,6 +51,16 @@ BOOST_AUTO_TEST_CASE(PruneList_ReplacesOrphan)
     BOOST_CHECK_EQUAL(PruneList::Open(m_path_root, 1)->GetTotalShift(), 0U);
 }
 
+// The data directory can have non-ASCII characters, for example from the account name on Windows.
+BOOST_AUTO_TEST_CASE(PruneList_NonAsciiPath)
+{
+    const fs::path path{m_path_root / fs::u8path("José_山田")};
+    BitSet bits(16);
+    bits.set(3);
+    PruneList::Create(path)->Commit(1, bits);
+    BOOST_CHECK_EQUAL(PruneList::Open(path, 1)->GetTotalShift(), 1U);
+}
+
 // Reopened masks translate logical positions by the number of preceding compacted hashes.
 BOOST_AUTO_TEST_CASE(PruneListTest)
 {
