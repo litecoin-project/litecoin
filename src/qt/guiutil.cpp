@@ -977,6 +977,11 @@ QString MakeHtmlLink(const QString& source, const QString& link)
         QLatin1String("<a href=\"") + link + QLatin1String("\">") + link + QLatin1String("</a>"));
 }
 
+QString MWEBViewKeyWarning()
+{
+    return QObject::tr("Be careful who you share this PSBT with. It contains the wallet's MWEB view key, so anyone who gets it can see all of the wallet's MWEB transactions and amounts.");
+}
+
 void PrintSlotException(
     const std::exception* exception,
     const QObject* sender,

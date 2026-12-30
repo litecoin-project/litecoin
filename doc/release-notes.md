@@ -179,7 +179,9 @@ Partially signed transactions
   transparent and MWEB inputs or fund an MWEB payment. `createrawtransaction`
   and `fundrawtransaction` cannot create or fund MWEB drafts.
 - Treat MWEB PSBTs as private. They can contain amounts, scan keys and
-  shared secrets that are hidden in a normal broadcast transaction.
+  shared secrets that are hidden in a normal broadcast transaction. With the
+  scan key (view key), anyone can see all MWEB transactions and amounts of the
+  wallet, so the GUI shows a warning if a PSBT contains it.
 - `utxoupdatepsbt` and `combinepsbt` handle MWEB input data. `decodepsbt` and
   `analyzepsbt` account for peg-ins, peg-outs and kernel fees. The wallet
   checks that amounts balance, peg-ins match their kernels and input data

@@ -270,6 +270,9 @@ void PSBTOperationsDialog::updateTransactionDisplay() {
 std::string PSBTOperationsDialog::renderTransaction(const PartiallySignedTransaction &psbtx)
 {
     QString tx_description = "";
+    if (psbtx.HasMWEBViewKey()) {
+        tx_description.append(GUIUtil::MWEBViewKeyWarning() + "<hr>");
+    }
     if (psbtx.HasMWEBDisclosure()) {
         tx_description.append(tr("This PSBT reveals MWEB input amounts and original blinding factors. Broadcasting makes them public permanently."));
         for (const auto& input : psbtx.inputs) {

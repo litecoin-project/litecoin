@@ -867,11 +867,13 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
         entry->findChild<BitcoinAmountField*>("payAmount")->setValue(COIN);
 
         // Press "Create Unsigned", and then "Discard" when asked to save the PSBT.
+        QString text;
         QTimer timer;
-        QObject::connect(&timer, &QTimer::timeout, [] {
+        QObject::connect(&timer, &QTimer::timeout, [&text] {
             for (QWidget* widget : QApplication::topLevelWidgets()) {
                 auto* box = qobject_cast<QMessageBox*>(widget);
                 if (!box || !box->isVisible()) continue;
+                text = box->informativeText();
                 QAbstractButton* button = box->button(box->inherits("SendConfirmationDialog") ? QMessageBox::Save : QMessageBox::Discard);
                 button->setEnabled(true);
                 button->click();
@@ -889,9 +891,14 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
         QVERIFY(!PSBTInputSigned(psbt.inputs[0]));
         QVERIFY(psbt.ContainsMWEBComponents());
 
+        // MWEB inputs have the wallet's view key.
+        QCOMPARE(psbt.HasMWEBViewKey(), mweb_input);
+        QCOMPARE(text.contains("MWEB view key"), mweb_input);
+
         // The same wallet can sign it.
         PSBTOperationsDialog review(nullptr, &wallet_model, &client_model);
         review.openWithPSBT(psbt);
+        QCOMPARE(review.findChild<QTextEdit*>("transactionDescription")->toPlainText().contains("MWEB view key"), mweb_input);
         auto* sign_button = review.findChild<QPushButton*>("signTransactionButton");
         auto* broadcast_button = review.findChild<QPushButton*>("broadcastTransactionButton");
         QVERIFY(sign_button->isEnabled());

@@ -36,6 +36,13 @@ bool PartiallySignedTransaction::HasMWEBDisclosure() const
     });
 }
 
+bool PartiallySignedTransaction::HasMWEBViewKey() const
+{
+    return std::any_of(inputs.begin(), inputs.end(), [](const PSBTInput& input) {
+        return input.mweb_address_descriptor.has_value();
+    });
+}
+
 bool PartiallySignedTransaction::ContainsMWEBComponents() const noexcept
 {
     if (tx.has_value() && !tx->mweb_tx.IsNull()) {
