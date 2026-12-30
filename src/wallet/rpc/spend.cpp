@@ -1587,13 +1587,14 @@ RPCHelpMan sendall()
 
             const std::vector<CRecipient> recipients_to_send = draft.BuildRecipients();
             const std::vector<AnyInput> selected_inputs = draft.tx.GetInputs();
-            const bool use_txbuilder = std::any_of(
+            // Without inputs, the checks below report that there is nothing to send.
+            const bool use_txbuilder = !selected_inputs.empty() && (std::any_of(
                 recipients_to_send.cbegin(), recipients_to_send.cend(),
                 [](const CRecipient& recipient) { return recipient.IsMWEB(); }
             ) || std::any_of(
                 selected_inputs.cbegin(), selected_inputs.cend(),
                 [](const AnyInput& input) { return input.IsMWEB(); }
-            );
+            ));
 
             const bool lock_unspents{options.exists("lock_unspents") ? options["lock_unspents"].get_bool() : false};
             if (use_txbuilder) {

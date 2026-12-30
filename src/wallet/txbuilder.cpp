@@ -356,6 +356,7 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
         return false;
     };
 
+    bool nothing_to_select{false};
     auto select_by_type = [&](const TxType& tx_type) -> std::optional<SelectionResult> {
         LOCK(m_wallet.cs_wallet);
         if (!selected_inputs_compatible(tx_type)) return {};
@@ -368,6 +369,11 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
         m_selection_params.m_change_params = *change_params;
 
         const CAmount nTarget = CalcSelectionTarget(tx_type);
+        // Only possible if all destinations are value of 0 (e.g. OP_RETURN) and either the feerate is 0 or they pay
+        // the fee. The transaction would have no inputs, which is consensus-invalid.
+        nothing_to_select = nTarget == 0 && !m_coin_control.HasSelected();
+        if (nothing_to_select) return {};
+
         CoinsResult available_coins_mut = available_coins;
         if (tx_type == TxType::PEGIN && has_mixed_recipients) {
             available_coins_mut.coins.erase(OutputType::MWEB);
@@ -401,6 +407,9 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
     for (const TxType tx_type : candidate_types) {
         if (std::optional<SelectionResult> result = select_by_type(tx_type)) {
             return *result;
+        }
+        if (nothing_to_select) {
+            return util::Error{_("Transaction requires one destination of non-0 value, a non-0 feerate, or a pre-selected input")};
         }
     }
 
