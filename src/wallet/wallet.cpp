@@ -1756,8 +1756,8 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
         }
     }
 
-    for (const mw::Hash& spent_id : block.mweb_block.GetSpentIDs()) {
-        if (!IsMine(AnyOutputID{spent_id})) continue;
+    const auto sync_spend = [&](const mw::Hash& spent_id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        if (!IsMine(AnyOutputID{spent_id})) return;
 
         std::vector<uint256> losing_txids;
         bool known_winner{false};
@@ -1801,6 +1801,10 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
         for (const uint256& losing_txid : losing_txids) {
             MarkConflicted(block_hash, block_height, losing_txid);
         }
+    };
+
+    for (const mw::Hash& spent_id : spent_ids) {
+        if (block_output_ids.count(spent_id) == 0) sync_spend(spent_id);
     }
 
     for (const mw::Output& output : block.mweb_block.m_block->GetOutputs()) {
@@ -1816,6 +1820,12 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
                 rescanning_old_block
             );
         }
+    }
+
+    // The wallet may have just learned about coins that were also spent in this
+    // block, so handle those spends last.
+    for (const mw::Hash& spent_id : spent_ids) {
+        if (block_output_ids.count(spent_id) > 0) sync_spend(spent_id);
     }
 }
 
