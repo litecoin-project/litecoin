@@ -341,7 +341,11 @@ class PSBTTest(BitcoinTestFramework):
         rawtx = self.nodes[0].createrawtransaction([], {self.nodes[1].getnewaddress():10})
         rawtx = self.nodes[0].fundrawtransaction(rawtx)
         new_psbt = self.nodes[0].converttopsbt(rawtx['hex'])
-        self.nodes[0].decodepsbt(new_psbt)
+        # Without MWEB data it has version 0, which other wallets and joinpsbts can read
+        assert_equal(self.nodes[0].decodepsbt(new_psbt)["psbt_version"], 0)
+        rawtx2 = self.nodes[0].createrawtransaction([{"txid": "aa" * 32, "vout": 0}], {self.nodes[1].getnewaddress(): 1})
+        joined = self.nodes[0].decodepsbt(self.nodes[0].joinpsbts([new_psbt, self.nodes[0].converttopsbt(rawtx2)]))
+        assert "aa" * 32 in [txin["txid"] for txin in joined["tx"]["vin"]]
 
         # Make sure that a non-psbt with signatures cannot be converted
         # Error could be either "TX decode failed" (segwit inputs causes parsing to fail) or "Inputs must not have scriptSigs and scriptWitnesses"

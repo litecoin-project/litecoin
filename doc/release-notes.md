@@ -172,6 +172,10 @@ Partially signed transactions
 - `createpsbt` and `walletcreatefundedpsbt` **default to PSBT version 2**.
   MWEB requires version 2. For transparent transactions, pass `psbt_version=0`
   for compatibility with older signers or `joinpsbts`.
+- `converttopsbt` and "Create Unsigned" in the GUI use version 0 for
+  transparent transactions, and version 2 for MWEB transactions. `send` and
+  `sendall` with `psbt=true` always use version 2, which Litecoin Core 0.21
+  and Electrum-LTC 4.8.3 cannot read.
 - The GUI now loads binary `.psbt` files without dropping bytes that match
   whitespace characters.
 - `createpsbt` accepts `mweb_out` inputs and treats transparent destinations
