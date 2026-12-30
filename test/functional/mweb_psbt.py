@@ -7,7 +7,7 @@
 from decimal import Decimal
 import struct
 
-from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, ser_compact_size
+from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, hash256, ser_compact_size
 from test_framework.psbt import (
     PSBT,
     PSBTMap,
@@ -381,15 +381,36 @@ class MWEBPsbtTest(LitecoinTestFramework):
         )
 
         self.log.info("Build, sign, and broadcast an MWEB pegout PSBT")
+        pegout_address = node0.getnewaddress(address_type='bech32')
         self.run_workflow_test(
             node0=node0,
             node1=node1,
-            recipients={node0.getnewaddress(address_type='bech32'): Decimal('1.5')},
+            recipients={pegout_address: Decimal('1.5')},
             expected_output_type='script',
         )
 
         self.log.info("Build, sign, and finalize an MWEB PSBT with extra_data")
         self.run_extra_data_workflow_test(node0, node1)
+
+        self.test_previous_transaction_is_standard(node0, pegout_address)
+
+    def test_previous_transaction_is_standard(self, node, pegout_address):
+        self.log.info("The previous transaction of a pegout coin is in the standard format")
+        self.generate(node, 6, sync_fun=self.sync_all)  # the pegout matures
+        coin = node.listunspent(addresses=[pegout_address])[0]
+        payment = {node.getnewaddress(address_type='bech32'): coin['amount'] - Decimal('0.001')}
+
+        for psbt_version in (0, 2):
+            created = node.createpsbt([{'txid': coin['txid'], 'vout': coin['vout']}], [payment], 0, False, psbt_version)
+            unsigned = node.walletprocesspsbt(created, False)['psbt']
+            # Other wallets hash this to check the txid
+            previous_tx = PSBT.from_base64(unsigned).i[0].map[PSBT_IN_NON_WITNESS_UTXO]
+            assert_equal(hash256(previous_tx)[::-1].hex(), coin['txid'])
+
+            signed = node.walletprocesspsbt(unsigned)
+            assert signed['complete']
+            final = node.finalizepsbt(signed['psbt'])
+            assert_equal(node.testmempoolaccept([final['hex']])[0]['allowed'], True)
 
     def test_mweb_psbtv0_creation_rejected(self, node0, node1):
         self.log.info("PSBTv0 creation rejects MWEB components")
