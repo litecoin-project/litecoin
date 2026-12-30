@@ -90,6 +90,19 @@ class WalletSendallMWEBTest(LitecoinTestFramework):
             subtractfeefromamount=True,
         )
 
+        self.log.info("sendall also spends MWEB coins of 0, which other wallets can still send")
+        coin = next(coin for coin in sender.listunspent() if 'mweb_out' in coin)
+        amount = coin['amount'] - fee
+        psbt = sender.createpsbt([{'mweb_out': coin['mweb_out']}], {address: 0, receiver.getnewaddress(address_type='mweb'): amount})
+        sender.sendrawtransaction(sender.finalizepsbt(sender.walletprocesspsbt(psbt)['psbt'])['hex'])
+        self.generate(sender, 1)
+        assert_equal(sorted(coin['amount'] for coin in receiver.listunspent()), [0, amount])
+
+        receiver.sendall(recipients=[sender.getnewaddress(address_type='mweb')])
+        self.sync_mempools()
+        self.generate(sender, 1)
+        assert_equal(receiver.listunspent(), [])
+
 
 if __name__ == '__main__':
     WalletSendallMWEBTest().main()
