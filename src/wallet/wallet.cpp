@@ -1811,12 +1811,12 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
         if (!mweb_wallet->RewindOutput(output)) continue;
 
         if (confirmed_output_ids.count(output.GetOutputID()) == 0) {
-            AddToWallet(
+            // This also marks the address as used and tops up the keypool.
+            SyncTransaction(
                 MakeTransactionRef(),
                 std::make_optional(MWEB::WalletTxInfo::Received(output.GetOutputID())),
                 TxStateConfirmed{block_hash, block_height, TxStateConfirmed::NO_POSITION_IN_BLOCK},
-                nullptr,
-                /*fFlushOnClose=*/false,
+                /*update_tx=*/true,
                 rescanning_old_block
             );
         }
