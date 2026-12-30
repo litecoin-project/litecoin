@@ -2260,7 +2260,11 @@ isminetype CWallet::IsMine(const AnyOutputID& output_id) const
         return GetMWEBWalletCoin(output_id.ToMWEB(), coin) && coin.IsMine() ? ISMINE_SPENDABLE : ISMINE_NO;
     }
 
-    return IsMine(GenericAddress(wtx->tx->vout[output_id.ToOutPoint().n].scriptPubKey));
+    const COutPoint& outpoint = output_id.ToOutPoint();
+    if (outpoint.n >= wtx->tx->vout.size()) {
+        return ISMINE_NO;
+    }
+    return IsMine(GenericAddress(wtx->tx->vout[outpoint.n].scriptPubKey));
 }
 
 bool CWallet::IsFromMe(const CTransaction& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info) const
