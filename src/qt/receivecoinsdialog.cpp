@@ -112,7 +112,8 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
             }
         };
         update_mweb();
-        connect(&model->clientModel(), &ClientModel::numBlocksChanged, this, update_mweb);
+        // Use the model as context, because it can be deleted before this dialog during shutdown.
+        connect(&model->clientModel(), &ClientModel::numBlocksChanged, model, update_mweb);
 
         // Set the button to be enabled or disabled based on whether the wallet can give out new addresses.
         ui->receiveButton->setEnabled(model->wallet().canGetAddresses());
