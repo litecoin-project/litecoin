@@ -79,6 +79,30 @@ class WalletBumpFeeMWEBTest(LitecoinTestFramework):
         self.generate(node, 1)
         assert_equal(recipient.getreceivedbyaddress(ltc_address), -sender.gettransaction(txid)['amount'])
 
+        self.log.info("Payment with change that isn't enough for a higher fee. What is left of the MWEB coin stays in MWEB")
+        node.createwallet("change")
+        wallet = node.get_wallet_rpc("change")
+        miner.sendtoaddress(wallet.getnewaddress(address_type='bech32'), 1)
+        miner.sendtoaddress(wallet.getnewaddress(address_type='mweb'), 5)
+        self.generate(node, 1)
+        ltc_address = recipient.getnewaddress(address_type='bech32')
+        amount = Decimal('0.9999459')
+        txid = wallet.sendtoaddress(address=ltc_address, amount=amount, fee_rate=10)
+        old_change = next(out for out in node.getrawtransaction(txid, True)['vout'] if out['scriptPubKey']['address'] != ltc_address)
+        assert_equal(old_change['value'], Decimal('0.00004000'))
+        options = {'fee_rate': 100}
+        psbt = wallet.walletprocesspsbt(wallet.psbtbumpfee(txid, options)['psbt'])['psbt']
+        bumped = wallet.bumpfee(txid, options)
+        assert_equal(node.getrawmempool(), [bumped['txid']])
+        for tx in (node.decoderawtransaction(node.finalizepsbt(psbt)['hex']), node.getrawtransaction(bumped['txid'], True)):
+            assert_equal([pegout['scriptPubKey']['address'] for kernel in tx['vkern'] for pegout in kernel['pegout']], [ltc_address])
+            assert_equal([out['scriptPubKey']['type'] for out in tx['vout'] if 'value' in out], ['witness_mweb_pegin'])
+        self.generate(node, 1)
+        assert_equal(recipient.getreceivedbyaddress(ltc_address), amount)
+        coin, = wallet.listunspent()
+        assert 'mweb_out' in coin
+        assert_equal(coin['amount'], 6 - amount - bumped['fee'])
+
 
 if __name__ == '__main__':
     WalletBumpFeeMWEBTest().main()
