@@ -8,6 +8,8 @@ Test re-org scenarios with a mempool that contains transactions
 that create or spend (directly or indirectly) MWEB outputs.
 """
 
+import os
+
 from test_framework.messages import COIN, COutPoint, CTransaction, CTxIn, CTxOut, from_hex
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal
@@ -30,6 +32,7 @@ class MWEBReorgTest(LitecoinTestFramework):
         self.basic_reorg_test()
         self.multiple_blocks_reorg_test()
         self.recreated_output_reorg_test()
+        self.closed_wallet_reorg_test()
 
     def basic_reorg_test(self):
         self.log.info("Create all pre-MWEB blocks")
@@ -148,6 +151,44 @@ class MWEBReorgTest(LitecoinTestFramework):
         assert_equal(node1.getrawmempool(), [])
         assert parent_txid in node1.getblock(block_hash)['tx']
         assert_equal(node1.gettransaction(spend_txid)['confirmations'], 1)
+
+    def closed_wallet_reorg_test(self):
+        node0 = self.nodes[0]
+        node1 = self.nodes[1]
+
+        self.log.info("Fund a wallet and restore a copy of it on the other node")
+        miner = node0.get_wallet_rpc(self.default_wallet_name)
+        node0.createwallet('original')
+        original = node0.get_wallet_rpc('original')
+        miner.sendtoaddress(original.getnewaddress(address_type='mweb'), 10)
+        self.generate(node0, 1)
+        backup_file = os.path.join(node0.datadir, 'original.bak')
+        original.backupwallet(backup_file)
+        node1.restorewallet('copy', backup_file)
+        copy = node1.get_wallet_rpc('copy')
+        assert_equal(copy.getbalance(), 10)
+
+        self.log.info("Let the copy see a payment only in a block")
+        self.disconnect_nodes(0, 1)
+        original.sendtoaddress(miner.getnewaddress(address_type='mweb'), 3)
+        block_hash = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        node1.submitblock(node0.getblock(block_hash, 0))
+        assert_equal(copy.getbalance(), original.getbalance())
+
+        self.log.info("Replace the block while the copy is closed, its coin should be back")
+        copy.unloadwallet()
+        node1.invalidateblock(block_hash)
+        self.generate(node1, 2, sync_fun=self.no_op)
+        node1.loadwallet('copy')
+        assert_equal(copy.getbalance(), 10)
+
+        self.log.info("Mine the payment again while the copy is closed, the coin should be spent again")
+        copy.unloadwallet()
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        self.generate(node0, 1)
+        node1.loadwallet('copy')
+        assert_equal(copy.getbalance(), original.getbalance())
 
 
 if __name__ == '__main__':

@@ -1414,6 +1414,32 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const std::optional<MWEB::Wa
     return &wtx;
 }
 
+bool CWallet::IsStaleMWEBSpend(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+    if (!HaveChain() || !wtx.IsPartialMWEB() || !wtx.mweb_wtx_info->spent_input) return false;
+
+    // v0.21 kept the spend without a block when its block was disconnected.
+    if (const auto* inactive = wtx.state<TxStateInactive>()) return !inactive->abandoned;
+
+    uint256 block_hash;
+    if (const auto* confirmed = wtx.state<TxStateConfirmed>()) {
+        block_hash = confirmed->confirmed_block_hash;
+    } else if (const auto* conflicted = wtx.state<TxStateConflicted>()) {
+        block_hash = conflicted->conflicting_block_hash;
+    } else {
+        return false;
+    }
+
+    // If the block is unknown or higher than the tip, the node may just not
+    // have reached it yet, for example while reindexing.
+    bool active{false};
+    int height{-1};
+    const std::optional<int> tip_height{chain().getHeight()};
+    return chain().findBlock(block_hash, FoundBlock().inActiveChain(active).height(height)) &&
+           !active && tip_height && height <= *tip_height;
+}
+
 bool CWallet::LoadToWallet(const CWalletTx& wtx_in)
 {
     const auto& ins = mapWallet.emplace(std::piecewise_construct, std::forward_as_tuple(wtx_in.GetHash()), std::forward_as_tuple(wtx_in.tx, wtx_in.m_state, wtx_in.mweb_wtx_info));

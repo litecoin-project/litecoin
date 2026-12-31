@@ -460,6 +460,15 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 wss.m_mweb_persisted_spend_key_loaded = true;
             }
 
+            // The block may have been replaced while the wallet was closed.
+            // Forget the spend then, as DisconnectMWEBBlock() does while the
+            // wallet is open. It would hide a coin that can still be spent.
+            if (pwallet->IsStaleMWEBSpend(wtx)) {
+                pwallet->WalletLogPrintf("Removing MWEB spend %s, its block is not in the chain anymore\n", hash.ToString());
+                wss.vWalletRemove.push_back(hash);
+                return true;
+            }
+
             if (wtx.GetHash() != hash) {
                 bool is_legacy_mweb_tx_hash = false;
                 if (wtx.tx->IsMWEBOnly()) {
