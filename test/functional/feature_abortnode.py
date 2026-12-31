@@ -29,6 +29,9 @@ class AbortNodeTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 3, sync_fun=self.no_op)
         datadir = get_datadir_path(self.options.tmpdir, 0)
 
+        # The block filter index is on by default and still has to read the undo file
+        self.nodes[0].syncwithvalidationinterfacequeue()
+
         # Deleting the undo file will result in reorg failure
         os.unlink(os.path.join(datadir, self.chain, 'blocks', 'rev00000.dat'))
 
