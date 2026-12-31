@@ -1129,6 +1129,24 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         (wss.m_mweb_spend_key_scrub_required || wss.m_mweb_persisted_spend_key_loaded)) {
         return DBErrors::LOAD_FAIL;
     }
+
+    // Wallets with a tolerated error are still opened, so they need their MWEB keys too
+    if (result == DBErrors::LOAD_OK || result == DBErrors::NONCRITICAL_ERROR || result == DBErrors::NEED_RESCAN) {
+        // MWEB: Load active legacy and MWEB descriptor keychains.
+        for (ScriptPubKeyMan* spk_man : pwallet->GetAllScriptPubKeyMans()) {
+            spk_man->LoadMWEBKeychain();
+        }
+
+        // Released pre-v24 coins did not identify their MWEB keychain. Those
+        // wallets had one active MWEB keychain, so bind legacy standalone coin
+        // records to it after verifying the stored address against its scan key.
+        for (auto& [output_id, coin] : wss.m_mweb_coin_upgrades) {
+            if (pwallet->GetMWWallet()->SetActiveMasterScanKeyId(coin)) {
+                pwallet->GetMWWallet()->LoadToWallet(coin);
+            }
+        }
+    }
+
     if (result != DBErrors::LOAD_OK) {
         return result;
     }
@@ -1142,20 +1160,6 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         if (spk_man) {
             LOCK(spk_man->cs_KeyStore);
             spk_man->UpdateTimeFirstKey(1);
-        }
-    }
-
-    // MWEB: Load active legacy and MWEB descriptor keychains.
-    for (ScriptPubKeyMan* spk_man : pwallet->GetAllScriptPubKeyMans()) {
-        spk_man->LoadMWEBKeychain();
-    }
-
-    // Released pre-v24 coins did not identify their MWEB keychain. Those
-    // wallets had one active MWEB keychain, so bind legacy standalone coin
-    // records to it after verifying the stored address against its scan key.
-    for (auto& [output_id, coin] : wss.m_mweb_coin_upgrades) {
-        if (pwallet->GetMWWallet()->SetActiveMasterScanKeyId(coin)) {
-            pwallet->GetMWWallet()->LoadToWallet(coin);
         }
     }
 
