@@ -365,10 +365,10 @@ static RPCHelpMan generateblock()
         block = blocktemplate->block;
     }
 
-    CHECK_NONFATAL(block.vtx.size() == 1);
-
-    // Add transactions
-    block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
+    // An empty template contains the coinbase and, once MWEB is active,
+    // a mandatory final HogEx. Keep the caller's transactions between them.
+    CHECK_NONFATAL(block.vtx.size() == (block.GetHogEx() ? 2U : 1U));
+    block.vtx.insert(block.vtx.begin() + 1, txs.begin(), txs.end());
     RegenerateCommitments(block, chainman);
 
     {
