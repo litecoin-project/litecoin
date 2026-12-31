@@ -1528,8 +1528,9 @@ bool WalletBatch::EraseRecords(const std::unordered_set<std::string>& types)
         std::string type;
         key >> type;
 
-        if (types.count(type) > 0) {
-            m_batch->Erase(key_data);
+        if (types.count(type) > 0 && !m_batch->Erase(key_data)) {
+            m_batch->CloseCursor();
+            return false;
         }
     }
     m_batch->CloseCursor();

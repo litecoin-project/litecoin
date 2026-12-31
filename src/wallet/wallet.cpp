@@ -4778,11 +4778,13 @@ bool CWallet::ApplyMigrationData(MigrationData& data, bilingual_str& error)
             error = _("Error: Duplicate descriptors created during migration. Your wallet may be corrupted.");
             return false;
         }
+        desc_spkm->WriteDescriptor(); // Throws if this fails. TopUp() ignores it, and then the keys would be lost.
         m_spk_managers[desc_spkm->GetID()] = std::move(desc_spkm);
     }
 
     // Remove the LegacyScriptPubKeyMan from disk
     if (!legacy_spkm->DeleteRecords()) {
+        error = _("Error: Cannot remove legacy wallet records");
         return false;
     }
 
@@ -4936,12 +4938,16 @@ bool CWallet::ApplyMigrationData(MigrationData& data, bilingual_str& error)
             auto purpose{addr_book_data.purpose};
             auto label{addr_book_data.GetLabel()};
             // don't bother writing default values (unknown purpose, empty label)
-            if (purpose != "unknown") batch.WritePurpose(address, purpose);
-            if (!label.empty()) batch.WriteName(address, label);
+            if (purpose != "unknown" && !batch.WritePurpose(address, purpose)) return false;
+            if (!label.empty() && !batch.WriteName(address, label)) return false;
         }
+        return true;
     };
-    if (data.watchonly_wallet) persist_address_book(*data.watchonly_wallet);
-    if (data.solvable_wallet) persist_address_book(*data.solvable_wallet);
+    if ((data.watchonly_wallet && !persist_address_book(*data.watchonly_wallet)) ||
+        (data.solvable_wallet && !persist_address_book(*data.solvable_wallet))) {
+        error = _("Error: Unable to write address book data");
+        return false;
+    }
 
     // Remove the things to delete
     if (dests_to_delete.size() > 0) {
