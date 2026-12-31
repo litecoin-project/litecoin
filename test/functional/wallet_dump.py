@@ -226,5 +226,16 @@ class WalletDumpTest(BitcoinTestFramework):
         self.nodes[0].loadwallet("w3")
         w3.dumpwallet(os.path.join(self.nodes[0].datadir, "w3.dump"))
 
+        self.log.info("Test dumpwallet with keys that have no address of the default type")
+        for address_type in ["bech32m", "mweb"]:
+            self.restart_node(0, extra_args=["-keypool=1", f"-addresstype={address_type}"])
+            self.nodes[0].createwallet(f"no_{address_type}", blank=True)
+            wallet = self.nodes[0].get_wallet_rpc(f"no_{address_type}")
+            wallet.importwallet(wallet_unenc_dump)
+            dump = os.path.join(self.nodes[0].datadir, f"no_{address_type}.dump")
+            wallet.dumpwallet(dump)
+            with open(dump, encoding="utf8") as f:
+                assert f.read().endswith("# End of dump\n")
+
 if __name__ == '__main__':
     WalletDumpTest().main()

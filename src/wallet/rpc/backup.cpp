@@ -78,7 +78,11 @@ static bool GetWalletAddressesForKey(const LegacyScriptPubKeyMan* spk_man, const
         }
     }
     if (!fLabelFound) {
-        strAddr = EncodeDestination(GetDestinationForKey(key.GetPubKey(), wallet.m_default_address_type, scan_secret.value_or(SecretKey::Null())));
+        OutputType type{wallet.m_default_address_type};
+        if (type == OutputType::BECH32M || (type == OutputType::MWEB && (!scan_secret || !key.IsCompressed()))) {
+            type = OutputType::BECH32; // Not every key has an address of the default type
+        }
+        strAddr = EncodeDestination(GetDestinationForKey(key.GetPubKey(), type, scan_secret.value_or(SecretKey::Null())));
     }
     return fLabelFound;
 }
