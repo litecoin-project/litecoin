@@ -352,6 +352,9 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, st
 /** Return object for accessing dummy database with no read/write capabilities. */
 std::unique_ptr<WalletDatabase> CreateDummyWalletDatabase();
 
+/** Create a SQLite database in the given file. Unlike MakeDatabase(), the file can have any name. Returns nullptr on failure. */
+std::unique_ptr<WalletDatabase> CreateSQLiteDatabase(const fs::path& file, const DatabaseOptions& options, bilingual_str& error);
+
 /** Return object for accessing temporary in-memory database. */
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabase(DatabaseOptions& options);
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabase();

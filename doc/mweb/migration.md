@@ -36,8 +36,11 @@ The original wallet is backed up first as:
 <wallet name>-<timestamp>.legacy.bak
 ```
 
-If migration fails, the partially migrated wallets are removed and the backup is
-restored.
+The migrated wallet is built in the temporary file `wallet.dat.migrating`, which
+replaces the original wallet file at the end. If migration fails, the partially
+migrated wallets are removed. If the node is stopped before migration is done,
+the original wallet can still be used and migrated again. Auxiliary wallets that
+were already created have to be moved away first.
 
 ## High-Level Process
 
@@ -46,7 +49,7 @@ The migration runs in this order:
 1. Create a backup of the legacy wallet database.
 2. Unload the wallet from the node wallet context.
 3. Load the wallet locally for migration.
-4. Convert the database backend to SQLite.
+4. Copy the database to SQLite, in a temporary file.
 5. Build descriptor managers from the legacy manager.
 6. Create optional auxiliary watch-only and solvables descriptor wallets.
 7. Apply the migration data to the primary wallet:
@@ -56,7 +59,8 @@ The migration runs in this order:
    - set up active descriptor managers,
    - move watch-only transactions,
    - move or clone address book records.
-8. Reload the migrated primary wallet in the node wallet context.
+8. Replace the original wallet file with the temporary file and load the migrated
+   primary wallet in the node wallet context.
 
 Step 4 copies every existing key/value record into a SQLite database before the
 logical migration begins. The sections below describe the logical record layout;
