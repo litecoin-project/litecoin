@@ -518,6 +518,20 @@ BOOST_AUTO_TEST_CASE(PaymentsStayWithinMWEBRelayLimits)
             BOOST_CHECK_EQUAL(util::ErrorString(result).original, "Transaction too large");
         }
     }
+
+    for (const size_t data_size : {80U, 81U}) {
+        const mw::Hash input = AddMWEBReceive(amount * 10, address, Confirmed(1));
+        const CScript script = CScript() << OP_RETURN << std::vector<unsigned char>(data_size, 0xab);
+        const auto result = build({input}, {{script, 0, /*subtract_fee=*/false}});
+        if (data_size == 80) {
+            BOOST_REQUIRE_MESSAGE(result, util::ErrorString(result).original);
+            BOOST_REQUIRE_EQUAL(result->tx.mweb_tx.GetPegOutCoins().size(), 1U);
+            BOOST_CHECK_EQUAL(result->tx.mweb_tx.GetPegOutCoins().front().GetScriptPubKey().size(), 83U);
+        } else {
+            BOOST_REQUIRE(!result);
+            BOOST_CHECK_EQUAL(util::ErrorString(result).original, "Too much data. At most 80 bytes can be sent from MWEB coins.");
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
