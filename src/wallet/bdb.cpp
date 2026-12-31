@@ -99,6 +99,8 @@ void BerkeleyEnvironment::Close()
     int ret = dbenv->close(0);
     if (ret != 0)
         LogPrintf("BerkeleyEnvironment::Close: Error %d closing database environment: %s\n", ret, DbEnv::strerror(ret));
+    // A closed handle can't be opened again, but another wallet in this environment may still need it
+    dbenv.reset(new DbEnv(DB_CXX_NO_EXCEPTIONS));
     if (!fMockDb)
         DbEnv((uint32_t)0).remove(strPath.c_str(), 0);
 
@@ -289,6 +291,7 @@ bool BerkeleyDatabase::Verify(bilingual_str& errorStr)
 
 void BerkeleyEnvironment::CheckpointLSN(const std::string& strFile)
 {
+    if (!fDbEnvInit) return; // Everything was flushed when the environment was closed
     dbenv->txn_checkpoint(0, 0, 0);
     if (fMockDb)
         return;
