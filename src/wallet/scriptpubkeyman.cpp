@@ -2053,7 +2053,10 @@ std::optional<MigrationData> LegacyScriptPubKeyMan::MigrateToDescriptor(const st
         const auto& it = mapKeyMetadata.find(keyid);
         if (it != mapKeyMetadata.end()) {
             const CKeyMetadata& meta = it->second;
-            if (meta.hdKeypath == "s" || meta.hdKeypath == "m") {
+            // Seeds refer to themselves. The path alone is not enough, because importmulti also
+            // sets it to "m" for a key of our HD chain if the descriptor has no key origin info.
+            const bool refers_to_seed = !meta.hd_seed_id.IsNull() && meta.hd_seed_id != keyid;
+            if (!refers_to_seed && (meta.hdKeypath == "s" || meta.hdKeypath == "m")) {
                 keyid_it++;
                 continue;
             }
@@ -2287,20 +2290,9 @@ std::optional<MigrationData> LegacyScriptPubKeyMan::MigrateToDescriptor(const st
             CScript sh_wsh_spk = GetScriptForDestination(ScriptHash(witprog));
 
             // We only want the multisigs that we have not already seen, i.e. they are not watchonly and not spendable
-            // For P2SH, a multisig is not ISMINE_NO when:
-            // * All keys are in the wallet
-            // * The multisig itself is watch only
-            // * The P2SH is watch only
-            // For P2SH-P2WSH, if the script is in the wallet, then it will have the same conditions as P2SH.
-            // For P2WSH, a multisig is not ISMINE_NO when, other than the P2SH conditions:
-            // * The P2WSH script is in the wallet and it is being watched
-            std::vector<std::vector<unsigned char>> keys(sols.begin() + 1, sols.begin() + sols.size() - 1);
-            if (HaveWatchOnly(sh_spk) || HaveWatchOnly(script) || HaveKeys(keys, *this) || (HaveCScript(CScriptID(witprog)) && HaveWatchOnly(witprog))) {
-                // The above emulates IsMine for these 3 scriptPubKeys, so double check that by running IsMine
-                assert(IsMine(sh_spk) != ISMINE_NO || IsMine(witprog) != ISMINE_NO || IsMine(sh_wsh_spk) != ISMINE_NO);
+            if (IsMine(sh_spk) != ISMINE_NO || IsMine(witprog) != ISMINE_NO || IsMine(sh_wsh_spk) != ISMINE_NO) {
                 continue;
             }
-            assert(IsMine(sh_spk) == ISMINE_NO && IsMine(witprog) == ISMINE_NO && IsMine(sh_wsh_spk) == ISMINE_NO);
 
             std::unique_ptr<Descriptor> sh_desc = InferDescriptor(sh_spk, *GetSolvingProvider(sh_spk));
             out.solvable_descs.push_back({sh_desc->ToString(), creation_time});
