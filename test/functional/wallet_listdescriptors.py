@@ -159,6 +159,7 @@ class ListDescriptorsTest(BitcoinTestFramework):
             restored = node.get_wallet_rpc(name)
             imported = restored.importdescriptors(descriptors)
             assert all(item['success'] for item in imported), imported
+            assert all('warnings' not in item for item in imported), imported
             assert_equal(restored.listdescriptors()['descriptors'], public)
             restored_wallets.append(restored)
 
@@ -176,10 +177,22 @@ class ListDescriptorsTest(BitcoinTestFramework):
         restored = node.get_wallet_rpc('restored_after_reload')
         imported = restored.importdescriptors(source.listdescriptors(True)['descriptors'])
         assert all(item['success'] for item in imported), imported
+        assert all('warnings' not in item for item in imported), imported
         assert_equal(restored.listdescriptors()['descriptors'], source.listdescriptors()['descriptors'])
         for address_type in address_types:
             assert_equal(restored.getnewaddress(address_type=address_type), source.getnewaddress(address_type=address_type))
             assert_equal(restored.getrawchangeaddress(address_type=address_type), source.getrawchangeaddress(address_type=address_type))
+
+        self.log.info('Test that importing an MWEB descriptor without its private spend key still gives a warning.')
+        xprv = 'tprv8ZgxMBicQKsPeuVhWwi6wuMQGfPKi9Li5GtX35jVNknACgqe3CY4g5xgkfDDJcmtF7o1QnxWDRYw4H5P26PXq7sbcUkEqeR4fg3Kxp2tigg'
+        public_spend_key = next(item['desc'] for item in public if item['desc'].startswith('mweb(')).split(',')[1]
+        node.createwallet(wallet_name='no_spend_key', blank=True, descriptors=True)
+        imported = node.get_wallet_rpc('no_spend_key').importdescriptors([{
+            'desc': descsum_create('mweb(' + xprv + '/0h/100h/0h,' + public_spend_key + ',*)'),
+            'timestamp': 'now',
+            'range': [0, 1],
+        }])
+        assert_equal(imported, [{'success': True, 'warnings': ['Not all private keys provided. Some wallet functionality may return unexpected errors']}])
 
 
 if __name__ == '__main__':
