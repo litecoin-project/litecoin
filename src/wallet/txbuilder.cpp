@@ -145,14 +145,22 @@ TransactionAmounts GetTransactionAmounts(const std::vector<AnyWalletUTXO>& input
 
 TxBuilder::Ptr TxBuilder::New(const CWallet& wallet, const CCoinControl& coin_control, const std::vector<CRecipient>& recipients, const std::optional<int>& change_position)
 {
-    ChangeBuilder change = ChangeBuilder::New(wallet, coin_control, recipients, change_position);
-
-    return TxBuilder::Ptr(new TxBuilder{wallet, coin_control, recipients, std::move(change)});
+    return TxBuilder::Ptr(new TxBuilder{wallet, coin_control, recipients, change_position});
 }
 
 util::Result<CreatedTransactionResult> TxBuilder::Build(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign)
 {
+    ChangeReservations reservations{m_wallet};
+    auto result = BuildCandidate(nVersion, nLockTime, sign, reservations);
+    if (result) {
+        reservations.Keep(result->change_pos);
+    }
+    return result;
+}
 
+util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::optional<int32_t>& nVersion, const std::optional<uint32_t>& nLockTime, bool sign, ChangeReservations& reservations)
+{
+    m_change = ChangeBuilder::New(m_wallet, m_coin_control, m_recipients, m_change_position, reservations);
     m_tx.nVersion = nVersion.value_or(CTransaction::CURRENT_VERSION);
     m_tx.nLockTime = nLockTime.value_or(0);
 
@@ -203,7 +211,7 @@ util::Result<CreatedTransactionResult> TxBuilder::Build(const std::optional<int3
     }
     
     // Add outputs (recipients, change, pegin)
-    auto add_outputs_error = AddOutputs(*result);
+    auto add_outputs_error = AddOutputs(*result, reservations);
     if (add_outputs_error.has_value()) {
         return add_outputs_error.value();
     }
@@ -266,12 +274,6 @@ util::Result<CreatedTransactionResult> TxBuilder::Build(const std::optional<int3
         }
     }
 
-    // Before we return success, we assume any change key will be used to prevent
-    // accidental re-use.
-    if (m_change.reserve_dest && !m_change.change_position.IsNull()) {
-        m_change.reserve_dest->KeepDestination();
-    }
-    
     m_wallet.WalletLogPrintf("Fee Calculation: Fee:%d Weight:%d Tgt:%d (requested %d) Reason:\"%s\" Decay %.5f: Estimation: (%g - %g) %.2f%% %.1f/(%.1f %d mem %.1f out) Fail: (%g - %g) %.2f%% %.1f/(%.1f %d mem %.1f out)\n",
               fee_paid, weight, feeCalc.returnedTarget, feeCalc.desiredTarget, StringForFeeReason(feeCalc.reason), feeCalc.est.decay,
               feeCalc.est.pass.start, feeCalc.est.pass.end,
@@ -427,7 +429,7 @@ void TxBuilder::AddInputs(const std::vector<AnyWalletUTXO>& shuffled_inputs)
     }
 }
 
-std::optional<util::Error> TxBuilder::AddOutputs(const SelectionResult& selection_result)
+std::optional<util::Error> TxBuilder::AddOutputs(const SelectionResult& selection_result, ChangeReservations& reservations)
 {
 
     const TxType tx_type = GetTxType();
@@ -450,7 +452,7 @@ std::optional<util::Error> TxBuilder::AddOutputs(const SelectionResult& selectio
     }
 
     // Add the change output
-    const std::optional<util::Error> error = AddChangeOutput(selection_result);
+    const std::optional<util::Error> error = AddChangeOutput(selection_result, reservations);
     if (error.has_value()) {
         return error;
     }
@@ -513,7 +515,7 @@ std::optional<util::Error> TxBuilder::AddOutputs(const SelectionResult& selectio
     return std::nullopt;
 }
 
-std::optional<util::Error> TxBuilder::AddChangeOutput(const SelectionResult& selection_result)
+std::optional<util::Error> TxBuilder::AddChangeOutput(const SelectionResult& selection_result, ChangeReservations& reservations)
 {
     const CAmount change_amount = selection_result.GetChange(m_selection_params.m_change_params.min_viable_change, m_selection_params.m_change_params.m_change_fee);
     if (change_amount > 0) {
@@ -522,16 +524,13 @@ std::optional<util::Error> TxBuilder::AddChangeOutput(const SelectionResult& sel
             if (std::holds_alternative<CNoDestination>(m_coin_control.destChange)) {
                 if (m_wallet.IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
                     if (!m_change.script_or_address.IsMWEB()) {
-                        m_change.reserve_dest.reset();
-                        m_change.reserve_dest = std::make_shared<ReserveDestination>(&m_wallet, OutputType::MWEB);
-                        auto destination = m_change.reserve_dest->GetReservedDestination(/*internal=*/true);
+                        auto destination = reservations.Get(OutputType::MWEB);
                         if (!destination) {
                             return util::Error{util::ErrorString(destination)};
                         }
                         m_change.script_or_address = GenericAddress(*destination);
                     }
                 } else {
-                    m_change.reserve_dest.reset();
                     StealthAddress change_address;
                     if (!m_wallet.GetMWWallet()->GetStealthAddress(mw::CHANGE_INDEX, change_address)) {
                         return util::Error{_("Failed to retrieve change stealth address")};

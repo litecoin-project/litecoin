@@ -114,6 +114,9 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
             sorted_key_desc = descsum_create('sh(multi(2,{}))'.format(sorted_key_str))
             assert_equal(self.nodes[0].deriveaddresses(sorted_key_desc)[0], t['address'])
 
+        # The internal "unknown" output type is not a valid RPC argument.
+        assert_raises_rpc_error(-5, "Unknown address type 'unknown'", node0.createmultisig, 1, [pk0], "unknown")
+
         # Check that bech32m is currently not allowed
         assert_raises_rpc_error(-5, "createmultisig cannot create bech32m multisig addresses", self.nodes[0].createmultisig, 2, self.pub, "bech32m")
 

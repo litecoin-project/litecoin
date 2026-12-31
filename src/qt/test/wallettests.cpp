@@ -29,6 +29,7 @@
 #include <qt/sendcoinsentry.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
+#include <qt/walletframe.h>
 #include <qt/walletmodel.h>
 #include <qt/walletmodeltransaction.h>
 #include <script/signingprovider.h>
@@ -478,8 +479,8 @@ void TestSendCoinsDust(WalletModel& wallet_model, const PlatformStyle* platform_
     }
 }
 
-// Review and export must preserve payments and pegouts, and warn when a PSBT discloses MWEB amounts.
-void TestPSBTOperations(ClientModel& client_model)
+// Review and file round trips must preserve payments, pegouts, and MWEB disclosure warnings.
+void TestPSBTOperations(ClientModel& client_model, const PlatformStyle* platform_style)
 {
     CKey key;
     key.MakeNewKey(true);
@@ -595,20 +596,25 @@ void TestPSBTOperations(ClientModel& client_model)
         // Accept the real save dialog and check both its suggested filename and the saved PSBT bytes.
         const QString path = directory.filePath(QString("transaction-%1.psbt").arg(i));
         QString suggested_filename;
-        QTimer::singleShot(0, [&] {
+        const auto select_file = [&] {
             auto* file_dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
             if (!file_dialog) {
-                if (QApplication::activeModalWidget()) QApplication::activeModalWidget()->close();
+                if (QApplication::activeModalWidget()) {
+                    QApplication::activeModalWidget()->close();
+                }
                 return;
             }
-            suggested_filename = QFileInfo(file_dialog->selectedFiles().value(0)).fileName();
+            if (file_dialog->acceptMode() == QFileDialog::AcceptSave) {
+                suggested_filename = QFileInfo(file_dialog->selectedFiles().value(0)).fileName();
+            }
             file_dialog->selectFile(path);
             // selectFile() keeps the existing filename when the dialog is already visible.
             if (auto* filename = file_dialog->findChild<QLineEdit*>("fileNameEdit")) {
                 filename->setText(QFileInfo(path).fileName());
             }
             QMetaObject::invokeMethod(file_dialog, "accept", Qt::QueuedConnection);
-        });
+        };
+        QTimer::singleShot(0, select_file);
         dialog.saveTransaction();
         QCOMPARE(suggested_filename, filename_parts.join("-") + ".psbt");
         QFile file(path);
@@ -616,6 +622,17 @@ void TestPSBTOperations(ClientModel& client_model)
         CDataStream expected(SER_NETWORK, PROTOCOL_VERSION);
         expected << test.psbt;
         QCOMPARE(file.readAll(), QByteArray::fromStdString(expected.str()));
+
+        // Binary PSBTv2 inputs include a 0x20 txid length byte that formatted reads skip.
+        WalletFrame frame(platform_style, nullptr);
+        frame.setClientModel(&client_model);
+        QTimer::singleShot(0, select_file);
+        frame.gotoLoadPSBT();
+        auto* loaded = frame.findChild<PSBTOperationsDialog*>();
+        QVERIFY(loaded);
+        auto* loaded_description = loaded->findChild<QTextEdit*>("transactionDescription");
+        QVERIFY(loaded_description);
+        QCOMPARE(loaded_description->toPlainText(), text);
     }
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native_dialogs_disabled);
 
@@ -1311,6 +1328,19 @@ void TestGUI(interfaces::Node& node)
 
     TestSendCoinsRecipientAmounts(walletModel, *wallet);
 
+    // Keep all transactions in the model while showing only the five most recent on the overview.
+    OverviewPage overviewPage(platformStyle.get());
+    overviewPage.setWalletModel(&walletModel);
+    auto* recent = overviewPage.findChild<QListView*>("listTransactions");
+    QVERIFY(recent);
+    const auto check_recent = [&] {
+        QVERIFY(recent->model()->rowCount() > 5);
+        for (int row = 0; row < recent->model()->rowCount(); ++row) {
+            QCOMPARE(recent->isRowHidden(row), row >= 5);
+        }
+    };
+    check_recent();
+
     // Send two transactions, and verify they are added to transaction list.
     TransactionTableModel* transactionTableModel = walletModel.getTransactionTableModel();
     QCOMPARE(transactionTableModel->rowCount({}), 105);
@@ -1319,6 +1349,7 @@ void TestGUI(interfaces::Node& node)
     QCOMPARE(transactionTableModel->rowCount({}), 107);
     QVERIFY(FindTx(*transactionTableModel, txid1).isValid());
     QVERIFY(FindTx(*transactionTableModel, txid2).isValid());
+    check_recent();
     TestLIP005Retry(transactionView, *wallet, txid1);
 
     // Call bumpfee. Test disabled, canceled, enabled, then failing cases.
@@ -1329,8 +1360,6 @@ void TestGUI(interfaces::Node& node)
     //BumpFee(transactionView, txid2, true /* expect disabled */, "already bumped" /* expected error */, false /* cancel */);
 
     // Check current balance on OverviewPage
-    OverviewPage overviewPage(platformStyle.get());
-    overviewPage.setWalletModel(&walletModel);
     walletModel.pollBalanceChanged(); // Manual balance polling update
     CompareBalance(walletModel, walletModel.wallet().getBalance(), overviewPage.findChild<QLabel*>("labelBalance"));
 
@@ -1419,7 +1448,7 @@ void TestGUI(interfaces::Node& node)
     TestMWEBCoinControl(walletModel, *wallet, platformStyle.get());
     TestSendCoinsAddressEntry(walletModel, platformStyle.get());
     TestSendCoinsDust(walletModel, platformStyle.get());
-    TestPSBTOperations(clientModel);
+    TestPSBTOperations(clientModel, platformStyle.get());
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
     const auto make_watch_wallet = [&](const std::string& name) {

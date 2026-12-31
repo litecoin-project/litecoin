@@ -66,15 +66,31 @@ struct ChangePosition
     }
 };
 
+/** Share change keys between alternative constructions of the same payment.
+ * Coin selection determines which layer needs change. Only keep a key for
+ * the chosen transaction and let unused reservations return to the wallet.
+ */
+class ChangeReservations
+{
+    const CWallet& m_wallet;
+    std::optional<ReserveDestination> m_ltc;
+    std::optional<ReserveDestination> m_mweb;
+
+public:
+    explicit ChangeReservations(const CWallet& wallet) : m_wallet(wallet) {}
+
+    util::Result<CTxDestination> Get(OutputType type);
+    void Keep(const ChangePosition& position);
+};
+
 struct ChangeBuilder
 {
     ChangePosition change_position;
     GenericAddress script_or_address;
-    std::shared_ptr<ReserveDestination> reserve_dest;
-    CAmount amount;
+    CAmount amount{0};
     bilingual_str error;
 
-    static ChangeBuilder New(const CWallet& wallet, const CCoinControl& coin_control, const CRecipients& recipients, const std::optional<int>& change_position);
+    static ChangeBuilder New(const CWallet& wallet, const CCoinControl& coin_control, const CRecipients& recipients, const std::optional<int>& change_position, ChangeReservations& reservations);
 
     ChangeParams BuildMWEBParams(const CWallet& wallet) const;
     ChangeParams BuildLTCParams(const CWallet& wallet, const CoinSelectionParams& coin_selection_params, const CRecipients& recipients) const;
