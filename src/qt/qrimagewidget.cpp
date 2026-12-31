@@ -72,14 +72,23 @@ bool QRImageWidget::setQR(const QString& data, const QString& text)
             QRect paddedRect = qrAddrImage.rect();
             paddedRect.setHeight(QR_IMAGE_SIZE + QR_IMAGE_TEXT_MARGIN);
 
+            // MWEB addresses are too long for one line
+            QString lines = text;
+            int line_length = text.length();
+            if (line_length > QR_IMAGE_MAX_LINE_LENGTH) {
+                line_length = (line_length + 1) / 2;
+                lines.insert(line_length, '\n');
+                paddedRect.setHeight(QR_IMAGE_SIZE + 2 * QR_IMAGE_TEXT_MARGIN);
+            }
+
             QFont font = GUIUtil::fixedPitchFont();
             font.setStretch(QFont::SemiCondensed);
             font.setLetterSpacing(QFont::AbsoluteSpacing, 1);
-            const qreal font_size = GUIUtil::calculateIdealFontSize(paddedRect.width() - 2 * QR_IMAGE_TEXT_MARGIN, text, font);
+            const qreal font_size = GUIUtil::calculateIdealFontSize(paddedRect.width() - 2 * QR_IMAGE_TEXT_MARGIN, text.left(line_length), font);
             font.setPointSizeF(font_size);
 
             painter.setFont(font);
-            painter.drawText(paddedRect, Qt::AlignBottom | Qt::AlignCenter, text);
+            painter.drawText(paddedRect, Qt::AlignBottom | Qt::AlignCenter, lines);
         }
     }
 

@@ -19,6 +19,7 @@
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
 #include <qt/psbtoperationsdialog.h>
+#include <qt/qrimagewidget.h>
 #include <qt/qvalidatedlineedit.h>
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
@@ -1045,6 +1046,17 @@ void TestGUI(interfaces::Node& node)
     // Check current balance on OverviewPage
     walletModel.pollBalanceChanged(); // Manual balance polling update
     CompareBalance(walletModel, walletModel.wallet().getBalance(), overviewPage.findChild<QLabel*>("labelBalance"));
+
+    // Check that a long address below the QR code isn't cut off
+    QRImageWidget qr_image;
+    const QString mweb_address = QString::fromStdString(EncodeDestination(*wallet->GetNewDestination(OutputType::MWEB, "")));
+    if (qr_image.setQR("litecoin:" + mweb_address, mweb_address)) { // Fails if it was built without QR codes
+        const QImage image = qr_image.exportImage();
+        for (int y = QR_IMAGE_SIZE; y < image.height(); ++y) {
+            QCOMPARE(image.pixel(QR_IMAGE_TEXT_MARGIN / 2, y), qRgb(255, 255, 255));
+            QCOMPARE(image.pixel(image.width() - QR_IMAGE_TEXT_MARGIN / 2, y), qRgb(255, 255, 255));
+        }
+    }
 
     // Check Request Payment button
     ReceiveCoinsDialog receiveCoinsDialog(platformStyle.get());
