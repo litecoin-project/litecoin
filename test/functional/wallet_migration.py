@@ -5,8 +5,10 @@
 """Test Migrating a wallet from legacy to descriptor."""
 
 import glob
+import http.client
 import os
 import random
+import threading
 from decimal import Decimal
 from test_framework.address import (
     key_to_p2pkh,
@@ -23,6 +25,7 @@ from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
     find_vout_for_address,
+    get_rpc_proxy,
 )
 from test_framework.wallet_util import (
     get_generate_key,
@@ -606,6 +609,79 @@ class WalletMigrationTest(LitecoinTestFramework):
         assert_raises_rpc_error(-15, "Error: migratewallet on encrypted wallets is currently unsupported.", wallet.migratewallet)
         # TODO: Fix migratewallet so that we can actually migrate encrypted wallets
 
+    def test_interrupted_migration(self):
+        self.log.info("Test that an interrupted migration keeps the legacy wallet")
+        node = self.nodes[0]
+        wallet_name = "interrupted"
+        wallet = self.create_legacy_wallet(wallet_name)
+        address = wallet.getnewaddress()
+        private_key = wallet.dumpprivkey(address)
+        wallet.keypoolrefill(500)  # Makes the migration take longer
+        wallet_file = os.path.join(node.datadir, "regtest", "wallets", wallet_name, "wallet.dat")
+
+        def migrate():
+            try:
+                get_rpc_proxy(f"{node.url}/wallet/{wallet_name}", 0, timeout=600).migratewallet()
+            except (JSONRPCException, OSError, http.client.HTTPException):
+                pass  # The node gets killed
+
+        thread = threading.Thread(target=migrate)
+        thread.start()
+        # Kill the node while it writes the new database
+        self.wait_until(lambda: glob.glob(wallet_file + "?*") or not thread.is_alive())
+        node.process.kill()
+        node.process.wait()
+        thread.join()
+
+        self.start_node(0)
+        node.loadwallet(wallet_name)
+        wallet = node.get_wallet_rpc(wallet_name)
+        if wallet.getwalletinfo()["format"] == "bdb":
+            assert_equal(wallet.dumpprivkey(address), private_key)
+            wallet.migratewallet()
+        else:
+            self.log.warning("The migration was done before the node got killed")
+        assert_equal(glob.glob(wallet_file + ".migrating*"), [])
+        self.assert_is_sqlite(wallet_name)
+        assert_equal(wallet.getwalletinfo()["descriptors"], True)
+        assert_equal(wallet.getaddressinfo(address)["ismine"], True)
+
+    def test_load_during_migration(self):
+        self.log.info("Test that nothing else can load a wallet while it's being migrated")
+        node = self.nodes[0]
+        wallet_name = "busy"
+        wallet = self.create_legacy_wallet(wallet_name)
+        wallet.keypoolrefill(500)  # Makes the migration take longer
+        wallet_path = os.path.join(node.datadir, "regtest", "wallets", wallet_name)
+
+        thread = threading.Thread(target=get_rpc_proxy(f"{node.url}/wallet/{wallet_name}", 0, timeout=600).migratewallet)
+        thread.start()
+        self.wait_until(lambda: glob.glob(os.path.join(wallet_path, "wallet.dat.migrating")) or not thread.is_alive())
+        for name in [wallet_path, wallet_name]:
+            assert_raises_rpc_error(None, None, node.loadwallet, name)
+        thread.join()
+
+        assert_equal(node.listwallets().count(wallet_name), 1)
+        self.assert_is_sqlite(wallet_name)
+
+    def test_refused_migration(self):
+        self.log.info("Test that a wallet stays loaded if it can't be migrated")
+        node = self.nodes[0]
+        node.createwallet(wallet_name="sqlite", descriptors=True)
+        assert_raises_rpc_error(-4, "Error: This wallet already uses SQLite", node.get_wallet_rpc("sqlite").migratewallet)
+        assert "sqlite" in node.listwallets()
+
+        # SQLite would apply this journal to the migrated wallet
+        wallet = self.create_legacy_wallet("journal")
+        journal = os.path.join(node.datadir, "regtest", "wallets", "journal", "wallet.dat-journal")
+        with open(journal, "w", encoding="utf8") as f:
+            f.write("leftover")
+        assert_raises_rpc_error(-4, f"Error: Unexpected file {journal} found", wallet.migratewallet)
+        assert_equal(wallet.getwalletinfo()["format"], "bdb")
+        os.remove(journal)
+        wallet.migratewallet()
+        self.assert_is_sqlite("journal")
+
     # Failed migrations restore named and unnamed legacy wallets in place, retain
     # their backups and unrelated files, and remove only newly created wallets.
     def test_failed_migration(self):
@@ -648,6 +724,7 @@ class WalletMigrationTest(LitecoinTestFramework):
             assert_equal(collision.dumpprivkey(collision_address), collision_key)
             assert wallet_name + "_watchonly" not in node.listwallets()
             assert not os.path.exists(os.path.join(wallet_dir, wallet_name + "_watchonly"))
+            assert not os.path.exists(os.path.join(wallet_path, "wallet.dat.migrating"))
             with open(sentinel, encoding="utf8") as f:
                 assert_equal(f.read(), "preserve this file")
 
@@ -779,6 +856,9 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_no_privkeys()
         self.test_pk_coinbases()
         self.test_encrypted()
+        self.test_interrupted_migration()
+        self.test_load_during_migration()
+        self.test_refused_migration()
         self.test_failed_migration()
         self.test_migrate_raw_p2sh()
         self.test_uncompressed_multisig()

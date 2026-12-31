@@ -66,9 +66,9 @@ wallets after migration and keep the original backup for recovery.
 
 Migration preserves MWEB history, receiving addresses and imported keys.
 Address book labels and purposes survive a restart, including in the
-`_watchonly` and `_solvables` wallets. Failed migration restores the legacy
-backup without removing shared wallet directories. See
-[MWEB wallet migration](mweb/migration.md) for details.
+`_watchonly` and `_solvables` wallets. The legacy wallet file is only replaced
+when migration is complete, so a failed or interrupted migration leaves it
+intact. See [MWEB wallet migration](mweb/migration.md) for details.
 
 Settings and startup
 --------------------

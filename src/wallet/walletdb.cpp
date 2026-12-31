@@ -1645,6 +1645,21 @@ std::unique_ptr<WalletDatabase> CreateDummyWalletDatabase()
     return std::make_unique<DummyDatabase>();
 }
 
+std::unique_ptr<WalletDatabase> CreateSQLiteDatabase(const fs::path& file, const DatabaseOptions& options, bilingual_str& error)
+{
+#ifdef USE_SQLITE
+    try {
+        return std::make_unique<SQLiteDatabase>(file.parent_path(), file, options);
+    } catch (const std::runtime_error& e) {
+        error = Untranslated(e.what());
+        return nullptr;
+    }
+#else
+    error = Untranslated(strprintf("Failed to create database file '%s'. Build does not support SQLite database format.", fs::PathToString(file)));
+    return nullptr;
+#endif
+}
+
 /** Return object for accessing temporary in-memory database. */
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabase(DatabaseOptions& options)
 {
