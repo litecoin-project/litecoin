@@ -307,6 +307,19 @@ void TestMWEBCoinControl(WalletModel& wallet_model, CWallet& wallet, const Platf
         wallet.MarkDirty();
     }
 
+    // The wallet has no transaction for these coins, so the details show no size.
+    uint256 txid;
+    {
+        LOCK(wallet.cs_wallet);
+        for (const auto& [hash, wtx] : wallet.mapWallet) {
+            if (wtx.tx->IsNull()) txid = hash;
+        }
+    }
+    QApplication::processEvents();
+    const QString details = FindTx(*wallet_model.getTransactionTableModel(), txid).data(TransactionTableModel::LongDescriptionRole).toString();
+    QVERIFY(details.contains("Transaction ID"));
+    QVERIFY(!details.contains("Transaction total size"));
+
     CKey recipient_key;
     recipient_key.MakeNewKey(true);
     const CScript recipient_script = GetScriptForDestination(WitnessV0KeyHash(recipient_key.GetPubKey()));
