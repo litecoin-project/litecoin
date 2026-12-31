@@ -169,6 +169,18 @@ class ListDescriptorsTest(BitcoinTestFramework):
                 assert_equal(restored.getnewaddress(address_type=address_type), expected_receive)
                 assert_equal(restored.getrawchangeaddress(address_type=address_type), expected_change)
 
+        self.log.info('Test that private descriptors can still be exported after loading the wallet again.')
+        source.unloadwallet()
+        node.loadwallet('w3')
+        node.createwallet(wallet_name='restored_after_reload', blank=True, descriptors=True)
+        restored = node.get_wallet_rpc('restored_after_reload')
+        imported = restored.importdescriptors(source.listdescriptors(True)['descriptors'])
+        assert all(item['success'] for item in imported), imported
+        assert_equal(restored.listdescriptors()['descriptors'], source.listdescriptors()['descriptors'])
+        for address_type in address_types:
+            assert_equal(restored.getnewaddress(address_type=address_type), source.getnewaddress(address_type=address_type))
+            assert_equal(restored.getrawchangeaddress(address_type=address_type), source.getrawchangeaddress(address_type=address_type))
+
 
 if __name__ == '__main__':
     ListDescriptorsTest().main()

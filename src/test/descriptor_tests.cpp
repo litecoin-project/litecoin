@@ -1097,6 +1097,21 @@ BOOST_AUTO_TEST_CASE(mweb_descriptor_test)
     BOOST_CHECK_EQUAL(desc->IsRange(), true);
 
     {
+        // A wallet loaded from disk has the stored descriptor and the master key, but no separate scan key.
+        FlatSigningProvider stored_keys;
+        auto stored_desc = Parse(expected_desc_str, stored_keys, error);
+        BOOST_REQUIRE_MESSAGE(stored_desc, error);
+
+        FlatSigningProvider master_provider;
+        master_provider.keys.emplace(root_key_id, root_key.key);
+        CheckDescriptorPrivate(stored_desc, master_provider, "mweb([" + root_fingerprint + "/0'/100'/0']" + scan_key_str + "," + xprv + "/0'/100'/1',*)");
+
+        // The scan key alone is not enough.
+        std::string private_str;
+        BOOST_CHECK(!stored_desc->ToPrivateString(stored_keys, private_str));
+    }
+
+    {
         FlatSigningProvider normalized_keys;
         std::string normalized_error;
         auto normalized_src = Parse("mweb(" + xprv + "/0'/100'/0'," + xprv + "/0'/100'/1',*)", normalized_keys, normalized_error);

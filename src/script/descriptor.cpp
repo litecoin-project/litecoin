@@ -470,8 +470,9 @@ public:
         std::string scan_key_str;
         switch (type) {
             case StringType::PRIVATE:
-                if (!m_pubkey_args[0]->ToPrivateString(*arg, scan_key_str)) return false;
-                break;
+                if (m_pubkey_args[0]->ToPrivateString(*arg, scan_key_str)) break;
+                // A wallet loaded from disk only has the scan key in the descriptor itself.
+                [[fallthrough]];
             case StringType::NORMALIZED:
             case StringType::PUBLIC: {
                 CKey master_scan_key;
