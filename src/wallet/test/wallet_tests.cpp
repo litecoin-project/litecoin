@@ -6,6 +6,7 @@
 #include <mweb/mweb_wallet.h>
 
 #include <algorithm>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -2310,6 +2311,45 @@ BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyScrubFailsClosedOnCorruption, Testi
     BOOST_CHECK(overlong_coin_wallet.LoadWallet() == DBErrors::CORRUPT);
     BOOST_CHECK_EQUAL(overlong_coin_state->rewrite_count, 0U);
     BOOST_CHECK(overlong_coin_state->records.at(coin_key) == overlong_coin_value);
+}
+
+BOOST_FIXTURE_TEST_CASE(UnfinishedMigrationIsCorruption, TestingSetup)
+{
+    const uint256 id{uint256::ONE};
+    CKey key;
+    key.MakeNewKey(/*fCompressed=*/true);
+    CExtKey ext_key;
+    ext_key.SetSeed(key);
+    const std::vector<std::function<bool(WalletBatch&)>> writers{
+        [&](WalletBatch& batch) { return batch.WriteActiveScriptPubKeyMan(static_cast<uint8_t>(OutputType::BECH32), id, /*internal=*/false); },
+        [&](WalletBatch& batch) { return batch.WriteActiveScriptPubKeyMan(static_cast<uint8_t>(OutputType::BECH32), id, /*internal=*/true); },
+        [&](WalletBatch& batch) { return batch.WriteDescriptorParentCache(ext_key.Neuter(), id, /*key_exp_index=*/0); },
+        [&](WalletBatch& batch) { return batch.WriteDescriptorKey(id, key.GetPubKey(), key.GetPrivKey()); },
+        [&](WalletBatch& batch) { return batch.WriteCryptedDescriptorKey(id, key.GetPubKey(), std::vector<unsigned char>(48)); },
+        [&](WalletBatch& batch) { return batch.WriteKey(key.GetPubKey(), key.GetPrivKey(), CKeyMetadata{}); },
+        [&](WalletBatch& batch) { return batch.WriteCryptedKey(key.GetPubKey(), std::vector<unsigned char>(48), CKeyMetadata{}); },
+    };
+    for (const auto& write : writers) {
+        auto state = std::make_shared<FaultDatabaseState>();
+        {
+            FaultDatabase database{state};
+            WalletBatch batch{database};
+            BOOST_REQUIRE(batch.WriteWalletFlags(WALLET_FLAG_DESCRIPTORS));
+            BOOST_REQUIRE(write(batch));
+        }
+        CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        BOOST_CHECK(wallet.LoadWallet() == DBErrors::CORRUPT);
+    }
+
+    // A default key isn't used and does no harm
+    auto state = std::make_shared<FaultDatabaseState>();
+    {
+        FaultDatabase database{state};
+        BOOST_REQUIRE(WalletBatch{database}.WriteWalletFlags(WALLET_FLAG_DESCRIPTORS));
+        BOOST_REQUIRE(database.MakeBatch()->Write(DBKeys::DEFAULTKEY, key.GetPubKey()));
+    }
+    CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    BOOST_CHECK(wallet.LoadWallet() == DBErrors::LOAD_OK);
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBWalletDatabaseWriteFailures, TestingSetup)

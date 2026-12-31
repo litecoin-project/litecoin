@@ -440,6 +440,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         if (filter_fn && !filter_fn(strType)) {
             return true;
         }
+        // Descriptor wallets have no legacy records, unless their migration went wrong. A default key does no harm.
+        if (pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && strType != DBKeys::DEFAULTKEY && DBKeys::LEGACY_TYPES.count(strType) > 0) {
+            strErr = "Error reading wallet database: Legacy record in a descriptor wallet";
+            return false;
+        }
         if (strType == DBKeys::NAME) {
             std::string strAddress;
             ssKey >> strAddress;
@@ -1086,27 +1091,34 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     }
     m_batch->CloseCursor();
 
+    // An interrupted migration could leave records behind that have no descriptor
+    const auto has_descriptor = [pwallet](const uint256& id) { return pwallet->GetScriptPubKeyMan(id) != nullptr; };
+
     // Set the active ScriptPubKeyMans
     for (auto spk_man_pair : wss.m_active_external_spks) {
+        if (!has_descriptor(spk_man_pair.second)) return DBErrors::CORRUPT;
         pwallet->LoadActiveScriptPubKeyMan(spk_man_pair.second, spk_man_pair.first, /*internal=*/false);
     }
     for (auto spk_man_pair : wss.m_active_internal_spks) {
+        if (!has_descriptor(spk_man_pair.second)) return DBErrors::CORRUPT;
         pwallet->LoadActiveScriptPubKeyMan(spk_man_pair.second, spk_man_pair.first, /*internal=*/true);
     }
 
     // Set the descriptor caches
     for (const auto& desc_cache_pair : wss.m_descriptor_caches) {
+        if (!has_descriptor(desc_cache_pair.first)) return DBErrors::CORRUPT;
         auto spk_man = pwallet->GetScriptPubKeyMan(desc_cache_pair.first);
-        assert(spk_man);
         ((DescriptorScriptPubKeyMan*)spk_man)->SetCache(desc_cache_pair.second);
     }
 
     // Set the descriptor keys
     for (const auto& desc_key_pair : wss.m_descriptor_keys) {
+        if (!has_descriptor(desc_key_pair.first.first)) return DBErrors::CORRUPT;
         auto spk_man = pwallet->GetScriptPubKeyMan(desc_key_pair.first.first);
         ((DescriptorScriptPubKeyMan*)spk_man)->AddKey(desc_key_pair.first.second, desc_key_pair.second);
     }
     for (const auto& desc_key_pair : wss.m_descriptor_crypt_keys) {
+        if (!has_descriptor(desc_key_pair.first.first)) return DBErrors::CORRUPT;
         auto spk_man = pwallet->GetScriptPubKeyMan(desc_key_pair.first.first);
         ((DescriptorScriptPubKeyMan*)spk_man)->AddCryptedKey(desc_key_pair.first.second, desc_key_pair.second.first, desc_key_pair.second.second);
     }
