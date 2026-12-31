@@ -321,7 +321,12 @@ CAmount CachedTxGetFee(const CWallet& wallet, const CWalletTx& wtx, const ismine
     if (nDebit > 0) {
         CAmount nValueOut = 0;
         for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS)) {
-            if (!output_id.IsMWEB() && IsPegInOutput(wtx.tx->vout[output_id.ToOutPoint().n])) {
+            // A peg-in output only moves the coins into the MWEB transaction.
+            // If the wallet doesn't have that, because it only knows the
+            // transaction from a block, the peg-in is the amount that was sent.
+            mw::Hash kernel_id;
+            if (!output_id.IsMWEB() && wtx.tx->vout[output_id.ToOutPoint().n].scriptPubKey.IsMWEBPegin(&kernel_id) &&
+                wtx.tx->HasMWEBTx() && wtx.tx->mweb_tx.GetKernelIDs().count(kernel_id) > 0) {
                 continue;
             }
 

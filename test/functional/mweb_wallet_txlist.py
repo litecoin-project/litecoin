@@ -9,6 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from test_framework.test_framework import LitecoinTestFramework
+from test_framework.util import assert_equal
 
 
 class MWEBWalletTxListTest(LitecoinTestFramework):
@@ -480,6 +481,21 @@ class MWEBWalletTxListTest(LitecoinTestFramework):
             txid=pegin_pegout_offline_txid,
             tx_type="SendToAddress",
         )
+
+        self.log.info("Check that the amounts in the restored wallets add up")
+        for wallet in restored_wallets.values():
+            entries = wallet.listwallettransactions()
+            balances = wallet.getbalances()["mine"]
+            assert_equal(sum(entry["net"] for entry in entries), balances["trusted"] + balances["immature"])
+        for wallet, txid in [
+            (pegin_wallets["pegin_send"], pegin_send_txid),
+            (pegin_wallets["pegin_self"], pegin_self_txid),
+            (pegin_wallets["pegin_offline"], pegin_offline_txid),
+            (pegin_pegout_wallets["pegin_pegout_send"], pegin_pegout_send_txid),
+            (pegin_pegout_wallets["pegin_pegout_self"], pegin_pegout_self_txid),
+            (pegin_pegout_wallets["pegin_pegout_offline"], pegin_pegout_offline_txid),
+        ]:
+            assert wallet.gettransaction(txid)["fee"] > Decimal("-0.01")
 
         self.print_wallets(
             [

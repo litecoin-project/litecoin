@@ -6,6 +6,7 @@
 #include <chainparams.h>
 #include <consensus/consensus.h>
 #include <interfaces/chain.h>
+#include <interfaces/wallet.h>
 #include <key.h>
 #include <key_io.h>
 #include <mweb/mweb_wallet.h>
@@ -15,6 +16,7 @@
 #include <test_framework/TxBuilder.h>
 #include <univalue.h>
 #include <validation.h>
+#include <wallet/context.h>
 #include <wallet/receive.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -519,6 +522,48 @@ BOOST_AUTO_TEST_CASE(PeginTracksTransparentDebitAndMWEBCredit)
     BOOST_CHECK(history[0].type == WalletTxRecord::SendToSelf);
     BOOST_CHECK_EQUAL(history[0].GetNet(), -TOTAL_FEE);
     BOOST_CHECK_EQUAL(GetBalance(m_wallet).m_mine_trusted, RECEIVE_AMOUNT);
+}
+
+// A transaction that is only known from a block has no MWEB part. The peg-in is then the amount that was sent, not a fee.
+BOOST_AUTO_TEST_CASE(PeginWithoutMWEBPartIsSentAmount)
+{
+    static constexpr CAmount INPUT_AMOUNT{10'000'000};
+    static constexpr CAmount PEGIN_AMOUNT{9'000'000};
+    static constexpr CAmount FEE{INPUT_AMOUNT - PEGIN_AMOUNT};
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(AddLTCFunding(INPUT_AMOUNT));
+    tx.vout.emplace_back(PEGIN_AMOUNT, GetScriptForPegin(mw::Hash::ValueOf(1)));
+    const CWalletTx& wtx = AddWalletTx(std::move(tx), Confirmed());
+
+    const Accounting accounting = GetAccounting(wtx);
+    BOOST_CHECK_EQUAL(accounting.credit, 0);
+    BOOST_CHECK_EQUAL(accounting.debit, INPUT_AMOUNT);
+    BOOST_CHECK_EQUAL(accounting.fee, FEE);
+
+    const Amounts amounts = GetAmounts(wtx, /*include_change=*/false);
+    BOOST_REQUIRE_EQUAL(amounts.sent.size(), 1U);
+    BOOST_CHECK(amounts.received.empty());
+    BOOST_CHECK_EQUAL(amounts.sent.front().amount, PEGIN_AMOUNT);
+    BOOST_CHECK_EQUAL(amounts.fee, FEE);
+
+    const std::vector<WalletTxRecord> history = GetHistory(wtx);
+    BOOST_REQUIRE_EQUAL(history.size(), 1U);
+    BOOST_CHECK(history[0].type == WalletTxRecord::SendToAddress);
+    BOOST_CHECK_EQUAL(history[0].debit, -PEGIN_AMOUNT);
+    BOOST_CHECK_EQUAL(history[0].GetNet(), -INPUT_AMOUNT);
+
+    // The details in the GUI need the output too.
+    WalletContext context;
+    const auto wallet = interfaces::MakeWallet(context, std::shared_ptr<CWallet>(&m_wallet, [](CWallet*) {}));
+    interfaces::WalletTxStatus status;
+    interfaces::WalletOrderForm order_form;
+    bool in_mempool;
+    int num_blocks;
+    const interfaces::WalletTx details = wallet->getWalletTxDetails(wtx.GetHash(), status, order_form, in_mempool, num_blocks);
+    BOOST_REQUIRE_EQUAL(details.outputs.size(), 1U);
+    BOOST_CHECK_EQUAL(details.outputs[0].nValue, PEGIN_AMOUNT);
+    BOOST_CHECK_EQUAL(details.fee, FEE);
 }
 
 // A pegout reports the canonical destination by stable kernel-and-position identity and hides MWEB change.
