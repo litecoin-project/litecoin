@@ -350,8 +350,8 @@ Transaction replacement defaults
   you abandon it with `abandontransaction`.
 - **`createrawtransaction` and `createpsbt` signal RBF when both `replaceable`
   and the transparent input's `sequence` are omitted.** They select sequence
-  `0xfffffffd` even though RPC help lists `false` as the default. Pass
-  `replaceable=false` to opt out and check any explicit input sequences.
+  `0xfffffffd`. Pass `replaceable=false` to opt out and check any explicit
+  input sequences.
 
 RPC and REST compatibility
 --------------------------
