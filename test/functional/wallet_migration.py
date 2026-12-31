@@ -8,6 +8,7 @@ import glob
 import http.client
 import os
 import random
+import shutil
 import threading
 from decimal import Decimal
 from test_framework.authproxy import JSONRPCException
@@ -615,6 +616,49 @@ class WalletMigrationTest(LitecoinTestFramework):
         wallet.migratewallet()
         self.assert_is_sqlite("journal")
 
+    def test_direct_file(self):
+        self.log.info("Test migration of a wallet that is not in a wallet directory")
+        node = self.nodes[0]
+        # The default wallet is in the same directory, so both share a BDB environment
+        default = node.get_wallet_rpc("")
+        assert_equal(default.getwalletinfo()["format"], "bdb")
+        wallet = self.create_legacy_wallet("plainfile")
+        address = wallet.getnewaddress()
+        wallet.unloadwallet()
+
+        wallets_dir = os.path.join(node.datadir, "regtest", "wallets")
+        wallet_path = os.path.join(wallets_dir, "plainfile")
+        shutil.move(os.path.join(wallet_path, self.wallet_data_filename), os.path.join(wallets_dir, "plainfile.bak"))
+        shutil.rmtree(wallet_path)
+        shutil.move(os.path.join(wallets_dir, "plainfile.bak"), wallet_path)
+
+        node.loadwallet("plainfile")
+        info = wallet.getwalletinfo()
+        assert_equal(info["descriptors"], False)
+        assert_equal(info["format"], "bdb")
+
+        # The new wallet directory has this name until it's done. Don't touch it if it's somebody's wallet.
+        migrating_path = wallet_path + ".migrating"
+        shutil.copyfile(wallet_path, migrating_path)
+        assert_raises_rpc_error(-4, f"Error: Unexpected file {migrating_path} found", wallet.migratewallet)
+        assert os.path.isfile(migrating_path)
+        os.remove(migrating_path)
+        os.mkdir(migrating_path)
+        shutil.copyfile(wallet_path, os.path.join(migrating_path, "wallet.dat"))
+        assert_raises_rpc_error(-4, f"Error: Unexpected file {migrating_path} found", wallet.migratewallet)
+        assert_equal(wallet.getwalletinfo()["format"], "bdb")
+        # But remove what an interrupted migration leaves behind
+        os.rename(os.path.join(migrating_path, "wallet.dat"), os.path.join(migrating_path, "wallet.dat.migrating"))
+
+        wallet.migratewallet()
+        assert_equal(wallet.getwalletinfo()["descriptors"], True)
+        assert_equal(wallet.getaddressinfo(address)["ismine"], True)
+        self.assert_is_sqlite("plainfile")
+        assert not os.path.exists(migrating_path)
+        # The default wallet can still be used
+        default.backupwallet(os.path.join(node.datadir, "default.bak"))
+        default.getnewaddress()
+
     # Failed migrations restore named and unnamed legacy wallets in place, retain
     # their backups and unrelated files, and remove only newly created wallets.
     def test_failed_migration(self):
@@ -688,6 +732,7 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_interrupted_migration()
         self.test_load_during_migration()
         self.test_refused_migration()
+        self.test_direct_file()
         self.test_failed_migration()
 
 if __name__ == '__main__':

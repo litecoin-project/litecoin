@@ -5062,17 +5062,29 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
 }
 
 /** Replace the file of a legacy wallet with its finished migrated database. */
-static bool ReplaceWalletFile(const fs::path& wallet_file, const fs::path& migrated_file, bilingual_str& error)
+static bool ReplaceWalletFile(const fs::path& original_file, const fs::path& migrated_file, bilingual_str& error)
 {
     // Everything has to be on the disk before the original file goes away
     FILE* file = fsbridge::fopen(migrated_file, "rb+");
-    const bool synced = file && FileCommit(file);
+    bool success = file && FileCommit(file);
     if (file) fclose(file);
-    if (!synced || !RenameOver(migrated_file, wallet_file)) {
-        error = strprintf(_("Error: Unable to replace %s with the migrated wallet"), fs::PathToString(wallet_file));
+
+    const fs::path migrated_dir = migrated_file.parent_path();
+    if (migrated_dir == original_file.parent_path()) {
+        success = success && RenameOver(migrated_file, original_file);
+    } else {
+        // The original wallet is a plain file. The finished wallet directory takes its place.
+        std::error_code ec;
+        success = success && RenameOver(migrated_file, migrated_dir / "wallet.dat");
+        DirectoryCommit(migrated_dir);
+        DirectoryCommit(original_file.parent_path());
+        success = success && fs::remove(original_file, ec) && RenameOver(migrated_dir, original_file);
+    }
+    if (!success) {
+        error = strprintf(_("Error: Unable to replace %s with the migrated wallet"), fs::PathToString(original_file));
         return false;
     }
-    DirectoryCommit(wallet_file.parent_path());
+    DirectoryCommit(original_file.parent_path());
     return true;
 }
 
@@ -5097,20 +5109,28 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
 
     const fs::path original_wallet_file = fs::absolute(fs::PathFromString(wallet->GetDatabase().Filename()));
 
+    // Wallets that are plain files rather than wallet directories will be migrated to be wallet directories
+    const bool plain_file = fs::is_regular_file(fsbridge::AbsPathJoin(GetWalletDir(), fs::PathFromString(wallet_name)));
+
     // Do the whole migration in a temporary file. The original one is only replaced when everything is done,
     // so it stays intact if the migration fails or the node is stopped in the middle.
-    const fs::path migrated_wallet_file = original_wallet_file + ".migrating";
-    const auto remove_migrated_file = [&migrated_wallet_file] {
+    // The new wallet directory of a plain file also has another name until then.
+    const fs::path migrated_wallet_dir = plain_file ? original_wallet_file + ".migrating" : original_wallet_file.parent_path();
+    const fs::path migrated_wallet_file = migrated_wallet_dir / "wallet.dat.migrating";
+    const auto remove_migrated_file = [&] {
         std::error_code ec;
         fs::remove(migrated_wallet_file, ec);
         fs::remove(migrated_wallet_file + "-journal", ec);
+        // Keep it if it's something else than our empty directory
+        if (plain_file && fs::is_directory(fs::symlink_status(migrated_wallet_dir, ec))) fs::remove(migrated_wallet_dir, ec);
     };
     remove_migrated_file(); // An interrupted migration may have left it behind
 
-    // SQLite would apply a leftover journal to the migrated wallet and damage it
-    const fs::path journal_file = original_wallet_file + "-journal";
-    if (fs::exists(journal_file)) {
-        return util::Error{strprintf(_("Error: Unexpected file %s found. Move it elsewhere and try again."), fs::PathToString(journal_file))};
+    // SQLite would apply a leftover journal to the migrated wallet and damage it.
+    // For a plain file, the new wallet directory must not exist yet, because it could be another wallet.
+    const fs::path unexpected_file = plain_file ? migrated_wallet_dir : original_wallet_file + "-journal";
+    if (fs::exists(unexpected_file)) {
+        return util::Error{strprintf(_("Error: Unexpected file %s found. Move it elsewhere and try again."), fs::PathToString(unexpected_file))};
     }
 
     // Make a backup of the DB
@@ -5197,9 +5217,11 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
         // Reload the original legacy wallet. It only needs to be restored from the backup if it was already replaced.
         // Its directory may be shared with other wallets, and contains the backup we need to keep.
         // Keep the migration error separate so successful loading cannot replace it.
+        std::error_code ec;
         remove_migrated_file();
+        if (plain_file) fs::remove_all(migrated_wallet_dir, ec);
         if (!IsBDBFile(original_wallet_file)) {
-            fs::remove(original_wallet_file);
+            fs::remove_all(original_wallet_file); // A directory if the original wallet was a plain file
             fs::copy_file(backup_path, original_wallet_file, fs::copy_options::none);
         }
         DatabaseStatus status;

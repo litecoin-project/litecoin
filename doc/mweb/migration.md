@@ -42,6 +42,11 @@ migrated wallets are removed. If the node is stopped before migration is done,
 the original wallet can still be used and migrated again. Auxiliary wallets that
 were already created have to be moved away first.
 
+A wallet that is a plain file in the wallets directory becomes a wallet directory
+with the same name. Until it's done, that directory is called
+`<wallet name>.migrating`. If the node was stopped and the original file is gone,
+that directory is the finished wallet and only has to be renamed.
+
 ## High-Level Process
 
 The migration runs in this order:
