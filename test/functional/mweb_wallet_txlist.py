@@ -117,7 +117,11 @@ class MWEBWalletTxListTest(LitecoinTestFramework):
             tx_type="RecvWithAddress",
             confirmations=0,
         )
+        # Unconfirmed coins from somebody else aren't safe to spend, but our own change is.
+        assert_equal([utxo["safe"] for utxo in node1_wallet.listunspent(minconf=0)], [True])
+        assert_equal([utxo["safe"] for utxo in node2_wallet.listunspent(minconf=0)], [False])
         self.mine_and_sync(node0)
+        assert_equal([utxo["safe"] for utxo in node2_wallet.listunspent()], [True])
         self.assert_entry(
             node1_wallet,
             txid=mweb_send_txid,

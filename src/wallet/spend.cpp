@@ -388,7 +388,7 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                     continue;
                 }
 
-                MwebWalletUTXO mweb_utxo{mweb_coin, nDepth, address, spendable, solvable, tx_from_me, wtx.GetHash()};
+                MwebWalletUTXO mweb_utxo{mweb_coin, nDepth, address, spendable, solvable, safeTx, tx_from_me, wtx.GetHash()};
                 result.Add(OutputType::MWEB, mweb_utxo);
             } else {
                 CTxOut txout = wtx.tx->GetOutput(output_id).GetTxOut();
@@ -522,7 +522,7 @@ std::map<CTxDestination, std::vector<AnyWalletUTXO>> ListCoins(const CWallet& wa
                         if (wallet.GetMWEBWalletCoin(output_id.ToMWEB(), coin) && coin.IsMine()) {
                             StealthAddress stealth_address;
                             wallet.GetMWWallet()->GetStealthAddress(coin, stealth_address);
-                            result[address].emplace_back(MwebWalletUTXO{coin, depth, stealth_address, /*spendable=*/true, /*solvable=*/true, CachedTxIsFromMe(wallet, *wtx, ISMINE_ALL), wtx->GetHash()});
+                            result[address].emplace_back(MwebWalletUTXO{coin, depth, stealth_address, /*spendable=*/true, /*solvable=*/true, /*safe=*/false, CachedTxIsFromMe(wallet, *wtx, ISMINE_ALL), wtx->GetHash()});
                         }
                     } else {
                         const CTxOut& txout = wtx->tx->vout[output_id.ToOutPoint().n];
