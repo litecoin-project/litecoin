@@ -124,6 +124,23 @@ BOOST_AUTO_TEST_CASE(MWEBWeightFeeTest)
     BOOST_CHECK_EQUAL(GetMWEBAdmissionFee(CFeeRate(CAmount(12000), 0, 20), 20), CAmount(12000));
 }
 
+// The block assembler takes off the flat MWEB fee before it ranks transactions by
+// their fee rate. So this gives back the fee rate that a wallet used to set the fee.
+BOOST_AUTO_TEST_CASE(MiningFeeRateTest)
+{
+    for (const CAmount fee_rate : {1000, 10000, 50000}) {
+        BOOST_CHECK(GetMiningFeeRate(CFeeRate(fee_rate).GetFee(163, 21), 163, 21) == CFeeRate(fee_rate));
+        BOOST_CHECK(GetMiningFeeRate(CFeeRate(fee_rate).GetFee(110), 110, 0) == CFeeRate(fee_rate));
+    }
+
+    // Transactions that don't cover the flat MWEB fee are last.
+    BOOST_CHECK(GetMiningFeeRate(2000, 163, 21) < CFeeRate(0));
+
+    // MWEB-only transactions have no vsize, so their weight counts.
+    BOOST_CHECK(GetMiningFeeRate(2000, 0, 20) == CFeeRate(1000));
+    BOOST_CHECK(GetMiningFeeRate(4000, 0, 20) == CFeeRate(2000));
+}
+
 BOOST_AUTO_TEST_CASE(BinaryOperatorTest)
 {
     CFeeRate a, b;

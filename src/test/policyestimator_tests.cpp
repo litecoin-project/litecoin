@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <mw/models/tx/MutableTx.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <txmempool.h>
@@ -9,6 +10,7 @@
 #include <util/time.h>
 
 #include <test/util/setup_common.h>
+#include <test_framework/TxBuilder.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -178,6 +180,57 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
     for (int i = 2; i < 9; i++) { // At 9, the original estimate was already at the bottom (b/c scale = 2)
         BOOST_CHECK(feeEst.estimateFee(i).GetFeePerK() < origFeeEst[i-1] - deltaFee);
     }
+}
+
+// Estimates have to use the fee rate that the block assembler ranks transactions by. MWEB-only
+// transactions have none, so they must not change the estimates.
+BOOST_AUTO_TEST_CASE(MWEBTransactionEstimates)
+{
+    const CFeeRate fee_rate{50000};
+    const auto mweb_tx = test::TxBuilder().AddInput(10 * COIN).AddOutput(9 * COIN).AddPlainKernel(COIN).Build();
+
+    CMutableTransaction mweb_only;
+    mweb_only.mweb_tx = mw::MutableTx::From(*mweb_tx.GetTransaction());
+    CMutableTransaction normal;
+    normal.vin.resize(1);
+    normal.vout.resize(2);
+    CMutableTransaction pegin{normal};
+    pegin.mweb_tx = mweb_only.mweb_tx;
+
+    const uint32_t mweb_weight = CTransaction(mweb_only).mweb_tx.GetMWEBWeight();
+    BOOST_REQUIRE_GT(mweb_weight, 0U);
+    BOOST_REQUIRE_EQUAL(GetVirtualTransactionSize(CTransaction(mweb_only)), 0);
+
+    const auto estimate = [&](const std::vector<CMutableTransaction>& mined, const std::vector<CMutableTransaction>& waiting = {}) {
+        CBlockPolicyEstimator estimator{m_args.GetDataDirNet() / "mweb_fee_estimates.dat", /*read_stale_estimates=*/false};
+        uint32_t n{0};
+        for (unsigned int height = 1; height <= 50; ++height) {
+            const auto add_to_mempool = [&](CMutableTransaction tx) {
+                if (!tx.vin.empty()) tx.vin.front().prevout.n = n++; // Make the transaction unique
+                const CTransactionRef ref = MakeTransactionRef(tx);
+                const CAmount fee = fee_rate.GetFee(GetVirtualTransactionSize(*ref), ref->mweb_tx.GetMWEBWeight());
+                const CTxMemPoolEntry entry = TestMemPoolEntryHelper().Fee(fee).Height(height - 1).SigOpsCost(0).FromTx(ref);
+                estimator.processTransaction(entry, /*validFeeEstimate=*/true);
+                return entry;
+            };
+            std::vector<CTxMemPoolEntry> entries;
+            for (const CMutableTransaction& tx : mined) entries.push_back(add_to_mempool(tx));
+            for (const CMutableTransaction& tx : waiting) add_to_mempool(tx);
+            std::vector<const CTxMemPoolEntry*> block;
+            for (const CTxMemPoolEntry& entry : entries) block.push_back(&entry);
+            estimator.processBlock(height, block);
+        }
+        return estimator.estimateSmartFee(/*confTarget=*/6, /*feeCalc=*/nullptr, /*conservative=*/false);
+    };
+
+    BOOST_CHECK_EQUAL(estimate({normal, normal, normal}).ToString(), fee_rate.ToString());
+    BOOST_CHECK_EQUAL(estimate({pegin, pegin, pegin}).ToString(), fee_rate.ToString());
+    BOOST_CHECK_EQUAL(estimate({pegin, normal, normal, normal}).ToString(), fee_rate.ToString());
+    BOOST_CHECK_EQUAL(estimate({mweb_only, normal, normal, normal}).ToString(), fee_rate.ToString());
+    BOOST_CHECK(estimate({mweb_only}) == CFeeRate(0));
+
+    // If peg-ins with the same fee rate keep waiting, it isn't high enough.
+    BOOST_CHECK(estimate({normal, normal, normal}, /*waiting=*/{pegin, pegin, pegin}) == CFeeRate(0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
