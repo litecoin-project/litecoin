@@ -298,6 +298,11 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
 
     constexpr int RANDOM_CHANGE_POSITION = -1;
     auto res = CreateTransaction(wallet, recipients, RANDOM_CHANGE_POSITION, new_coin_control, std::nullopt, std::nullopt, false);
+    if (res && !res->tx.mweb_tx.IsNull() && std::holds_alternative<CNoDestination>(coin_control.destChange)) {
+        // The old change address is only for normal change. Keep what is left of MWEB coins in MWEB.
+        new_coin_control.destChange = CNoDestination();
+        res = CreateTransaction(wallet, recipients, RANDOM_CHANGE_POSITION, new_coin_control, std::nullopt, std::nullopt, false);
+    }
     if (!res) {
         errors.push_back(Untranslated("Unable to create transaction.") + Untranslated(" ") + util::ErrorString(res));
         return Result::WALLET_ERROR;
