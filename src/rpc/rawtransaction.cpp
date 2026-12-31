@@ -1966,6 +1966,10 @@ static RPCHelpMan converttopsbt()
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
     }
 
+    if (!tx.mweb_tx.IsNull()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "converttopsbt does not support MWEB transaction hex; use createpsbt or walletcreatefundedpsbt for MWEB transaction drafts");
+    }
+
     // Remove all scriptSigs and scriptWitnesses from inputs
     for (CTxIn& input : tx.vin) {
         if ((!input.scriptSig.empty() || !input.scriptWitness.IsNull()) && !permitsigdata) {
