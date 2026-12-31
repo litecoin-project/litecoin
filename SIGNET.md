@@ -1,8 +1,8 @@
 # Litecoin Signet
 
 Select Signet with `-signet` or `-chain=signet` in `litecoind`, `litecoin-qt` and
-`litecoin-cli`. The default network matches Litecoin Core Plus. Its block
-challenge is `OP_TRUE` (`51`), so local mining needs no signing key.
+`litecoin-cli`. Litecoin Core uses `OP_TRUE` (`51`) as the default Signet
+challenge, so local mining needs no signing key.
 The P2P and RPC ports default to `39335` and `39332`. The local target for
 incoming onion connections is `127.0.0.1:39336` so the IPv4 listener can use
 `39335`. Address prefixes are `tltc` for Bech32 and `tmweb` for MWEB.
@@ -14,12 +14,12 @@ Use a copy for the first start. Newer database formats may prevent a downgrade.
 Set `-datadir` to the **parent** of the existing `signet` folder and keep the
 original `-blocksdir` setting if you used one.
 
-| Directory created by | Daemon options | Genesis hash |
+| Litecoin Core network | Daemon options | Genesis hash |
 | --- | --- | --- |
-| Litecoin Core Plus | `-signet` | `41b5ad040995f9deab05f0a61c0e992164f6e689a8ea32a4b7450bd313210a43` |
-| Earlier litecoin-patched Signet | `-signet -signetlegacy` | `5557c281d5f0f394bd38c9c4c6bd641d2920ffae34a3c7713da43eb2ce80a4aa` |
+| Default Signet | `-signet` | `41b5ad040995f9deab05f0a61c0e992164f6e689a8ea32a4b7450bd313210a43` |
+| Legacy Signet | `-signet -signetlegacy` | `5557c281d5f0f394bd38c9c4c6bd641d2920ffae34a3c7713da43eb2ce80a4aa` |
 
-For example, if Core Plus stored data in `D:\Litecoin\signet`, run
+For example, if Litecoin Core stored default Signet data in `D:\Litecoin\signet`, run
 
 ```powershell
 litecoind -signet -datadir="D:\Litecoin"
@@ -28,7 +28,7 @@ litecoind -signet -datadir="D:\Litecoin"
 If the node pruned old blocks, keep its `prune` setting in `litecoin.conf`
 or pass the same value at startup. Use `-prune=1` for manual pruning or the
 previous size target in MiB for automatic pruning. For a manually
-pruned Core Plus directory, run
+pruned Litecoin Core directory, run
 
 ```powershell
 litecoind -signet -datadir="D:\Litecoin" -prune=1
@@ -39,7 +39,7 @@ request to reindex. Restore the pruning setting to reuse the directory
 without redownloading the chain. Check `pruned` and `pruneheight` in
 `getblockchaininfo`.
 
-For a directory created on the earlier litecoin-patched Signet, run
+For a directory created on the legacy Signet, run
 
 ```powershell
 litecoind -signet -signetlegacy -datadir="D:\Litecoin"
@@ -67,7 +67,7 @@ There are no built-in seeds. Repeat `-signetseednode=<host[:port]>` to request
 peer addresses from specific nodes on Signet. You can also use `-seednode`,
 `-addnode` or `-connect`.
 
-After a long pause, a Core Plus peer may still be in initial block download
+After a long pause, a Litecoin Core peer may still be in initial block download
 and ignore the first request for headers. When that peer announces a new
 block, this node retries the unanswered request once on the same connection.
 If the network remains idle, connect to a peer with a current tip.
@@ -90,7 +90,7 @@ Both `getblockchaininfo` and `getmininginfo` return the active script in
 `signet_challenge`. For a challenge that requires signing, see the
 [Signet miner guide](contrib/signet/README.md).
 
-### Migrating Core Plus RPC clients
+### Migrating Litecoin Core RPC clients
 
 - Add `signet` to the `getblocktemplate` request alongside `segwit` and `mweb`.
   The request object is `{"rules":["segwit","mweb","signet"]}`. Include all
@@ -100,7 +100,7 @@ Both `getblockchaininfo` and `getmininginfo` return the active script in
   template contains `mweb`, preserve both that payload and the final HogEx
   transaction when constructing the block.
 - For MWEB activation, read `deployments.mweb.active` from `getdeploymentinfo`.
-  Core Plus reports this under `softforks.mweb.active` in `getblockchaininfo`.
+  Older Litecoin Core builds report this under `softforks.mweb.active` in `getblockchaininfo`.
 
 ## Local migration tests
 
@@ -117,15 +117,16 @@ shutdown. If it fails, it prints the directory containing the logs.
 Run the following commands from a built checkout. The first test needs an
 isolated network with ports `39335` and `39336` free. The other tests use the
 `012e` Signet block file ending at height `6047` and the checked-in block
-at height `6048`. Set `HISTORY` to that block file and `CORE_PLUS` to the
-Core Plus `litecoind` executable.
+at height `6048`. Set `HISTORY` to that block file and `LITECOIN_CORE_DAEMON` to the
+`litecoind` executable from the Litecoin Core build that created the history.
 
 ```sh
 python3 test/functional/feature_signet.py --signet-default-listener
 python3 test/functional/feature_signet_mweb.py --signet-history="$HISTORY"
-python3 test/functional/feature_signet_mweb.py --signet-history="$HISTORY" --core-plus-daemon="$CORE_PLUS"
+python3 test/functional/feature_signet_mweb.py --signet-history="$HISTORY" --litecoin-core-daemon="$LITECOIN_CORE_DAEMON"
 ```
 
-The second command replays activation with this build. The third lets Core
-Plus create full and pruned directories first, then opens both with this
-build. Both use temporary directories and leave the original history alone.
+The second command replays activation with this build. The third uses the supplied
+Litecoin Core daemon to create full and pruned directories, then opens both
+with this build. Both use temporary directories and leave the original
+history alone.

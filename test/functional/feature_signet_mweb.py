@@ -5,11 +5,12 @@
 """Check the first Signet MWEB block in full and pruned directories.
 
 Pass --signet-history=/path/to/blk00000.dat for disk replay through height
-6047 on the matching custom Signet. Add --core-plus-daemon=/path/to/litecoind
-to have Core Plus create both activated databases before this build opens
-them. Only block records are read from the original directory.
+6047 on the matching custom Signet. Add --litecoin-core-daemon=/path/to/litecoind
+to have that Litecoin Core build create both activated databases before
+this build opens them. Only block records are read from the original directory.
 """
 
+import argparse
 import runpy
 import shutil
 from pathlib import Path
@@ -21,7 +22,7 @@ from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
-# Mined offline with Core Plus on the 012e Signet. The first HogEx has
+# Mined offline with Litecoin Core on the 012e Signet. The first HogEx has
 # neither a previous HogEx to spend nor any peg-ins.
 PARENT = "293360c3a31e9958bba57f545fc002920b273c62e02c9a2f9fcedc355aa5b329"
 ACTIVATION = "7a3ca5ba143161f9d64d10728ed47c1192bb48641c25eed310b697d3c29f3ee2"
@@ -30,15 +31,16 @@ ACTIVATION = "7a3ca5ba143161f9d64d10728ed47c1192bb48641c25eed310b697d3c29f3ee2"
 class SignetMWEBTest(BitcoinTestFramework):
     def add_options(self, parser):
         parser.add_argument("--signet-history", type=Path, help="Signet block file ending at height 6047")
-        parser.add_argument("--core-plus-daemon", type=Path, help="Core Plus litecoind to create activated databases (requires --signet-history)")
+        parser.add_argument("--litecoin-core-daemon", type=Path, help="Litecoin Core daemon to create activated databases (requires --signet-history)")
+        parser.add_argument("--core-plus-daemon", dest="litecoin_core_daemon", type=Path, help=argparse.SUPPRESS)
 
     def set_test_params(self):
         self.chain = "signet"
         self.setup_clean_chain = True
         self.num_nodes = 2
         self.rpc_timeout = 240
-        if self.options.core_plus_daemon and not self.options.signet_history:
-            raise ValueError("--core-plus-daemon requires --signet-history")
+        if self.options.litecoin_core_daemon and not self.options.signet_history:
+            raise ValueError("--litecoin-core-daemon requires --signet-history")
         self.extra_args = [
             ["-signetchallenge=012e"],
             ["-signetchallenge=012e", "-prune=1", "-fastprune"],
@@ -49,16 +51,16 @@ class SignetMWEBTest(BitcoinTestFramework):
         self.add_nodes(self.num_nodes, self.extra_args)
         self.raw = (Path(__file__).parent / "data" / "signet_mweb_6048.hex").read_text(encoding="ascii").strip()
         self.miner = runpy.run_path(str(Path(self.config["environment"]["SRCDIR"]) / "contrib" / "signet" / "miner"))
-        if self.options.core_plus_daemon:
+        if self.options.litecoin_core_daemon:
             for i, node in enumerate(self.nodes):
-                self.create_core_plus_directory(i, node)
+                self.create_migration_directory(i, node)
         self.start_nodes()
 
-    def create_core_plus_directory(self, i, node):
-        self.log.info("Create an activated %s directory with Core Plus", "pruned" if i else "full")
+    def create_migration_directory(self, i, node):
+        self.log.info("Create an activated %s directory with Litecoin Core", "pruned" if i else "full")
         blocks = Path(node.datadir) / self.chain / "blocks"
         blocks.mkdir(parents=True)
-        # Core Plus has no -fastprune. Split at a record boundary so it can
+        # Older builds lack -fastprune. Split at a record boundary so they can
         # physically prune the first file without changing any block bytes.
         with self.options.signet_history.open("rb") as history:
             with (blocks / "blk00000.dat").open("xb") as first:
@@ -73,9 +75,9 @@ class SignetMWEBTest(BitcoinTestFramework):
                 shutil.copyfileobj(history, last)
 
         # Use this test node's temporary datadir and RPC port, without the
-        # newer daemon's logging flags. Only Core Plus performs the reindex.
+        # newer daemon's logging flags. Only the supplied daemon reindexes.
         current_args = node.args
-        node.args = [str(self.options.core_plus_daemon.resolve(strict=True)), f"-datadir={node.datadir}"]
+        node.args = [str(self.options.litecoin_core_daemon.resolve(strict=True)), f"-datadir={node.datadir}"]
         args = ["-signetchallenge=012e", "-disablewallet", "-reindex"]
         if i:
             args.append("-prune=1")
@@ -121,8 +123,8 @@ class SignetMWEBTest(BitcoinTestFramework):
             "transactions": [{"data": tx.serialize_with_mweb().hex()} for tx in fixture.vtx[1:]],
             "mweb": fixture.mweb_block.serialize().hex(),
         })
-        if self.options.core_plus_daemon:
-            self.log.info("Verify both Core Plus directories without reindexing or fetching blocks")
+        if self.options.litecoin_core_daemon:
+            self.log.info("Verify both Litecoin Core directories without reindexing or fetching blocks")
             for node in self.nodes:
                 self.check_activation(node)
             self.check_pruning(4999)

@@ -66,7 +66,7 @@ class SignetBasicTest(BitcoinTestFramework):
             self.restart_node(node)
 
     def check_initial_sync(self, node, peer_height):
-        # Core Plus ignores the initial request while its tip is stale. Only
+        # A Litecoin Core peer can ignore the first request while its tip is stale. Only
         # announce the newly mined tip, then serve the missing blocks on request.
         source = self.nodes[0]
         assert_equal(source.getblockcount(), peer_height + 1)

@@ -1,9 +1,9 @@
 Signet
 ------
 
-The default Litecoin Signet now matches Litecoin Core Plus and uses
-`OP_TRUE` (`51`). Existing Core Plus directories can use `-signet`.
-For a directory created by the previous litecoin-patched Signet, add
+Litecoin Core now uses `OP_TRUE` (`51`) as the default Signet challenge.
+Use `-signet` for directories with a genesis hash starting with `41b5ad04`.
+For legacy directories with a genesis hash starting with `5557c281`, add
 `-signetlegacy`. Preserve any custom `-signetchallenge` in both cases.
 See [Signet directory selection](../../SIGNET.md#reuse-an-existing-directory).
 

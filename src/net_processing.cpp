@@ -4325,7 +4325,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                         presync_height = m_headers_presync_resume_state->GetPresyncHeight();
                     }
                 }
-                // Core Plus ignores getheaders during initial download, including
+                // A Litecoin Core peer can ignore getheaders during initial download, including
                 // after an idle chain resumes. Retry once on a new block announcement.
                 // MaybeSendGetHeaders clears the flag when it sends the retry.
                 if (peer->m_signet_initial_headers_pending && !presync_height) {

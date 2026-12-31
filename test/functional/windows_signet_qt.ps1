@@ -25,7 +25,7 @@ $testName = 'litecoin-signet-qt-' + [Guid]::NewGuid().ToString('N')
 $dataDir = Join-Path ([IO.Path]::GetTempPath()) $testName
 New-Item -ItemType Directory -Path $dataDir | Out-Null
 function Wait-SignetQtRpc {
-    # Older Core Plus CLIs have -rpcwait but no -rpcwaittimeout.
+    # Older Litecoin Core CLIs have -rpcwait but no -rpcwaittimeout.
     $ErrorActionPreference = 'Continue'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 60) {
