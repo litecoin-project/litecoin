@@ -324,6 +324,14 @@ void Shutdown(NodeContext& node)
     node.kernel.reset();
     node.mempool.reset();
     node.fee_estimator.reset();
+    if (node.chainman) {
+        // Don't free the block index. It has millions of entries, and if the system moved them
+        // to the swap file, it would have to read all of them back from the disk just to free
+        // them. The operating system frees the memory at once when the process ends. Volatile
+        // keeps the compiler from dropping the pointer, which would look like a memory leak.
+        LOCK(cs_main);
+        [[maybe_unused]] static const node::BlockMap* volatile block_index{new node::BlockMap(std::move(node.chainman->m_blockman.m_block_index))};
+    }
     node.chainman.reset();
     node.scheduler.reset();
 
