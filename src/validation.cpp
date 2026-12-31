@@ -4022,11 +4022,18 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
         if (block.vtx[i]->IsCoinBase())
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple", "more than one coinbase");
 
+    // On Signet the first HogEx can have no inputs if there are no peg-ins.
+    // MWEB::Node::ContextualCheckBlock enforces activation, the previous HogEx
+    // input on subsequent blocks, and the exact set of peg-in inputs.
+    const bool signet_mweb = consensusParams.signet_blocks &&
+        DeploymentEnabled(consensusParams, Consensus::DEPLOYMENT_MWEB) && !block.mweb_block.IsNull();
+
     // Check transactions
     // Must check for duplicate inputs (see CVE-2018-17144)
-    for (const auto& tx : block.vtx) {
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        const auto& tx = block.vtx[i];
         TxValidationState tx_state;
-        if (!CheckTransaction(*tx, tx_state)) {
+        if (!CheckTransaction(*tx, tx_state, /*allow_empty_hogex=*/signet_mweb && i + 1 == block.vtx.size())) {
             // CheckBlock() does context-free validation checks. The only
             // possible failures are consensus failures.
             assert(tx_state.GetResult() == TxValidationResult::TX_CONSENSUS);

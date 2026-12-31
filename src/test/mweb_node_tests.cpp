@@ -3,7 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/merkle.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <dbwrapper.h>
 #include <mweb/mweb_node.h>
@@ -1003,6 +1005,60 @@ BOOST_AUTO_TEST_CASE(InvalidMWEBSignatureIncludesConsensusErrorInRejectReason)
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(mweb_node_activation_tests, MWEBActivationBoundaryTestingSetup)
+
+BOOST_AUTO_TEST_CASE(FirstSignetHogExWithoutPegins)
+{
+    // Signet has no MWEB deployment. Use the fixture's activation schedule
+    // on a private copy of its parameters, leaving the real network disabled.
+    const auto signet = CreateChainParams(*m_node.args, CBaseChainParams::SIGNET);
+    BOOST_REQUIRE(!DeploymentEnabled(signet->GetConsensus(), Consensus::DEPLOYMENT_MWEB));
+    struct TestSignetParams : CChainParams {
+        TestSignetParams(const CChainParams& base, const Consensus::BIP9Deployment& deployment)
+            : CChainParams{base}
+        {
+            consensus.vDeployments[Consensus::DEPLOYMENT_MWEB] = deployment;
+        }
+    };
+    const auto& regtest = Assert(m_node.chainman)->GetConsensus();
+    const TestSignetParams params{*signet, regtest.vDeployments[Consensus::DEPLOYMENT_MWEB]};
+    ChainstateManager chainman{{params, [] { return NodeClock::now(); }}};
+    const auto& consensus = chainman.GetConsensus();
+    const CBlockIndex* prev = PreviousBlock();
+    BOOST_REQUIRE(!DeploymentActiveAt(*prev, chainman, Consensus::DEPLOYMENT_MWEB));
+    BOOST_REQUIRE(DeploymentActiveAfter(prev, chainman, Consensus::DEPLOYMENT_MWEB));
+
+    CBlock block = BuildFirstMWEBBlock();
+    CMutableTransaction coinbase{*block.vtx.front()};
+    coinbase.vin.front().scriptSig = CScript() << (prev->nHeight + 1) << OP_0;
+    ReplaceTransaction(block, 0, std::move(coinbase));
+    BOOST_REQUIRE(block.vtx.back()->IsHogEx());
+    BOOST_REQUIRE(block.vtx.back()->vin.empty());
+
+    const auto check_empty_rejected = [](const CBlock& candidate, const Consensus::Params& rules) {
+        BlockValidationState state;
+        BOOST_CHECK(!CheckBlock(candidate, state, rules, /*fCheckPOW=*/false, /*fCheckMerkleRoot=*/false));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-vin-empty");
+    };
+    check_empty_rejected(block, signet->GetConsensus());
+    check_empty_rejected(block, regtest);
+    CBlock missing_extension{block};
+    missing_extension.mweb_block = MWEB::Block{};
+    check_empty_rejected(missing_extension, consensus);
+    CBlock misplaced{block};
+    misplaced.vtx.push_back(block.vtx.back());
+    check_empty_rejected(misplaced, consensus);
+    TxValidationState tx_state;
+    BOOST_CHECK(!CheckTransaction(*block.vtx.back(), tx_state));
+    BOOST_CHECK_EQUAL(tx_state.GetRejectReason(), "bad-txns-vin-empty");
+
+    BlockValidationState state;
+    BOOST_REQUIRE_MESSAGE(CheckBlock(block, state, consensus, /*fCheckPOW=*/false, /*fCheckMerkleRoot=*/false), state.ToString());
+    BlockValidationState early_state;
+    BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(block, consensus, chainman, prev->pprev, early_state));
+    BOOST_CHECK_EQUAL(early_state.GetRejectReason(), "unexpected-mweb-data");
+    CBlockUndo undo;
+    BOOST_REQUIRE_MESSAGE(MWEB::Node::ConnectBlock(block, consensus, chainman, prev, undo, *m_view, state), state.ToString());
+}
 
 // At the activation boundary, the first HogEx spends only the pegin and has no previous HogAddr input.
 // The block passes contextual validation and connects its MWEB output successfully.
