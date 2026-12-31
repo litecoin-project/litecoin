@@ -784,6 +784,13 @@ RPCHelpMan dumpwallet()
             file << "# extended private masterkey: " << EncodeExtKey(masterKey) << "\n\n";
         }
     }
+
+    // add the MWEB view keys
+    const mw::Keychain::Ptr& mweb_keychain = spk_man.GetMWEBKeychain();
+    if (mweb_keychain && mweb_keychain->HasSpendPubKey()) {
+        file << "# mweb view keys: " << mweb_keychain->GetScanSecret().ToHex() << " " << mweb_keychain->GetSpendPubKey()->ToHex() << "\n\n";
+    }
+
     for (std::vector<std::pair<int64_t, CKeyID> >::const_iterator it = vKeyBirth.begin(); it != vKeyBirth.end(); it++) {
         const CKeyID &keyid = it->second;
         std::string strTime = FormatISO8601DateTime(it->first);
