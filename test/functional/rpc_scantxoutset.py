@@ -118,6 +118,11 @@ class ScantxoutsetTest(BitcoinTestFramework):
         assert_equal(self.nodes[0].scantxoutset("status"), None)
         assert_equal(self.nodes[0].scantxoutset("abort"), False)
 
+        # MWEB outputs aren't in the UTXO set
+        mweb_desc = self.nodes[0].getdescriptorinfo(f"mweb({self.nodes[0].get_deterministic_priv_key().key},{pubk1.hex()})")["descriptor"]
+        for scan_object in [mweb_desc, f"addr({self.nodes[0].deriveaddresses(mweb_desc)[0]})"]:
+            assert_raises_rpc_error(-8, "scantxoutset only searches transparent outputs, so it can't find MWEB coins", self.nodes[0].scantxoutset, "start", [scan_object])
+
         # Check that second arg is needed for start
         assert_raises_rpc_error(-1, "scanobjects argument is required for the start action", self.nodes[0].scantxoutset, "start")
 
