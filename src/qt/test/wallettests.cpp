@@ -421,6 +421,23 @@ void TestMWEBCoinControl(WalletModel& wallet_model, CWallet& wallet, const Platf
         }
     }
     CoinControlDialog::payAmounts.clear();
+
+    // A spent coin gets unselected, also if a coin that the wallet doesn't know comes first.
+    std::optional<COutPoint> spent;
+    {
+        LOCK(wallet.cs_wallet);
+        for (const auto& [txid, wtx] : wallet.mapWallet) {
+            if (!wtx.tx->vout.empty() && wallet.IsSpent(COutPoint{txid, 0})) spent = COutPoint{txid, 0};
+        }
+    }
+    QVERIFY(spent);
+    const COutPoint unknown{uint256::ZERO, 0};
+    wallet::CCoinControl selection;
+    selection.Select(unknown);
+    selection.Select(*spent);
+    CoinControlDialog::updateLabels(selection, &wallet_model, &send_dialog);
+    QVERIFY(selection.IsSelected(unknown));
+    QVERIFY(!selection.IsSelected(*spent));
 }
 
 // Payment requests must preserve both address types, allow multiple recipients, and subtract fees when using the balance.
