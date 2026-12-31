@@ -5135,7 +5135,8 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(std::shared_ptr<CWallet>
 
     // Make a backup of the DB
     fs::path this_wallet_dir = original_wallet_file.parent_path();
-    fs::path backup_filename = fs::PathFromString(strprintf("%s-%d.legacy.bak", wallet_name, GetTime()));
+    // The wallet name can be a path, so only use the last part of it
+    fs::path backup_filename = fs::PathFromString(strprintf("%s-%d.legacy.bak", fs::PathToString(fs::PathFromString(wallet_name).filename()), GetTime()));
     fs::path backup_path = this_wallet_dir / backup_filename;
     if (!wallet->BackupWallet(fs::PathToString(backup_path))) {
         return util::Error{_("Error: Unable to make a backup of your wallet")};
