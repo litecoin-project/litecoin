@@ -1525,6 +1525,8 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
         bool have_all_privkeys = !expand_keys.keys.empty();
         for (const auto& entry : expand_keys.origins) {
             const CKeyID& key_id = entry.first;
+            // The descriptor itself always has the MWEB scan key.
+            if (expand_keys.mweb_master_scan_key && expand_keys.mweb_master_scan_key->GetPubKey().GetID() == key_id) continue;
             CKey key;
             if (!expand_keys.GetKey(key_id, key)) {
                 have_all_privkeys = false;
