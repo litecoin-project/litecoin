@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import struct
 import sys
 import time
@@ -16,25 +17,36 @@ import subprocess
 
 PATH_BASE_CONTRIB_SIGNET = os.path.abspath(os.path.dirname(os.path.realpath(__file__)))
 PATH_BASE_TEST_FUNCTIONAL = os.path.abspath(os.path.join(PATH_BASE_CONTRIB_SIGNET, "..", "..", "test", "functional"))
-sys.path.insert(0, PATH_BASE_TEST_FUNCTIONAL)
+if PATH_BASE_TEST_FUNCTIONAL not in sys.path:
+    sys.path.insert(0, PATH_BASE_TEST_FUNCTIONAL)
 
 from test_framework.blocktools import get_witness_script, script_BIP34_coinbase_height # noqa: E402
-from test_framework.messages import CBlock, CBlockHeader, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, from_binary, from_hex, ser_string, ser_uint256, tx_from_hex # noqa: E402
+from test_framework.messages import CBlock, CBlockHeader, COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut, MWEBBlock, from_binary, from_hex, ser_string, ser_uint256, tx_from_hex # noqa: E402
 from test_framework.psbt import PSBT, PSBTMap, PSBT_GLOBAL_UNSIGNED_TX, PSBT_IN_FINAL_SCRIPTSIG, PSBT_IN_FINAL_SCRIPTWITNESS, PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_SIGHASH_TYPE # noqa: E402
-from test_framework.script import CScriptOp # noqa: E402
-
-logging.basicConfig(
-    format='%(asctime)s %(levelname)s %(message)s',
-    level=logging.INFO,
-    datefmt='%Y-%m-%d %H:%M:%S')
+from test_framework.script import CScriptOp, OP_0 # noqa: E402
 
 SIGNET_HEADER = b"\xec\xc7\xda\xa2"
 PSBT_SIGNET_BLOCK = b"\xfc\x06signetb"    # proprietary PSBT global field holding the block being signed
-RE_MULTIMINER = re.compile("^(\d+)(-(\d+))?/(\d+)$")
+RE_MULTIMINER = re.compile(r"^(\d+)(-(\d+))?/(\d+)$")
+
+def parse_command(value):
+    # Group quoted paths (including -datadir="...") but keep Windows
+    # backslashes and literal # characters in the arguments.
+    lexer = shlex.shlex(value, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    try:
+        command = list(lexer)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    if not command or not command[0].strip():
+        raise argparse.ArgumentTypeError("Expected an executable path")
+    return command
 
 def create_coinbase(height, value, spk):
     cb = CTransaction()
-    cb.vin = [CTxIn(COutPoint(0, 0xffffffff), script_BIP34_coinbase_height(height), 0xffffffff)]
+    cb.vin = [CTxIn(COutPoint(0, 0xffffffff), script_BIP34_coinbase_height(height, padding=OP_0), 0xffffffff)]
     cb.vout = [CTxOut(value, spk)]
     return cb
 
@@ -95,6 +107,10 @@ def do_decode_psbt(b64psbt):
 
     return from_binary(CBlock, psbt.g.map[PSBT_SIGNET_BLOCK]), ser_string(scriptSig) + scriptWitness
 
+def grind_header(command, header):
+    headhex = CBlockHeader.serialize(header).hex()
+    return subprocess.run(command + [headhex], stdout=subprocess.PIPE, input=b"", check=True).stdout.strip()
+
 def finish_block(block, signet_solution, grind_cmd):
     block.vtx[0].vout[-1].scriptPubKey += CScriptOp.encode_op_pushdata(SIGNET_HEADER + signet_solution)
     block.vtx[0].rehash()
@@ -102,9 +118,7 @@ def finish_block(block, signet_solution, grind_cmd):
     if grind_cmd is None:
         block.solve()
     else:
-        headhex = CBlockHeader.serialize(block).hex()
-        cmd = grind_cmd.split(" ") + [headhex]
-        newheadhex = subprocess.run(cmd, stdout=subprocess.PIPE, input=b"", check=True).stdout.strip()
+        newheadhex = grind_header(grind_cmd, block)
         newhead = from_hex(CBlockHeader(), newheadhex.decode('utf8'))
         block.nNonce = newhead.nNonce
         block.rehash()
@@ -127,6 +141,9 @@ def generate_psbt(tmpl, reward_spk, *, blocktime=None):
     block.nBits = int(tmpl["bits"], 16)
     block.nNonce = 0
     block.vtx = [cbtx] + [tx_from_hex(t["data"]) for t in tmpl["transactions"]]
+    # The template supplies the MWEB block separately from the HogEx transaction.
+    if "mweb" in tmpl:
+        block.mweb_block = from_hex(MWEBBlock(), tmpl["mweb"])
 
     witnonce = 0
     witroot = block.calc_witness_merkle_root()
@@ -233,7 +250,7 @@ def next_block_delta(last_nbits, last_hash, ultimate_target, do_poisson):
     #  4) if doing poisson, use the last hash to pick a uniformly random number in [0,1), and work out a random multiplier to vary the average by
     #  5) cap the resulting interval between 1 second and 1 hour to avoid extremes
 
-    INTERVAL = 600.0*2016/2015 # 10 minutes, adjusted for the off-by-one bug
+    INTERVAL = 150.0*2016/2015 # 2.5 minutes, adjusted for the off-by-one bug
 
     current_target = nbits_to_target(last_nbits)
     retarget_factor = ultimate_target / current_target
@@ -277,17 +294,19 @@ def do_generate(args):
         args.set_block_time = time.time()
         logging.info("Treating negative block time as current time (%d)" % (args.set_block_time))
 
-    if args.min_nbits:
+    # An explicit timestamp needs no scheduling target. Use the active
+    # network's minimum difficulty for the next-block estimate.
+    if args.min_nbits or (args.set_block_time is not None and args.nbits is None):
         if args.nbits is not None:
             logging.error("Cannot specify --nbits and --min-nbits")
             return 1
-        args.nbits = "1e0377ae"
+        genesis = args.bcli("getblockhash", "0")
+        args.nbits = json.loads(args.bcli("getblockheader", genesis))["bits"]
         logging.info("Using nbits=%s" % (args.nbits))
 
-    if args.set_block_time is None:
-        if args.nbits is None or len(args.nbits) != 8:
-            logging.error("Must specify --nbits (use calibrate command to determine value)")
-            return 1
+    if args.nbits is None or not re.fullmatch(r"[0-9a-fA-F]{8}", args.nbits):
+        logging.error("Specify --min-nbits or an eight-digit hexadecimal --nbits value")
+        return 1
 
     if args.multiminer is None:
        my_blocks = (0,1,1)
@@ -320,6 +339,9 @@ def do_generate(args):
 
         if bestheader["hash"] != bci["bestblockhash"]:
             bestheader = json.loads(args.bcli("getblockheader", bci["bestblockhash"]))
+            # The first block is backdated. Handle standby relative to when
+            # we first saw genesis, keeping the same deadline across polls.
+            genesis_deadline = time.time() + args.standby_delay if bestheader["height"] == 0 else 0
 
         if lastheader is None:
             lastheader = bestheader["hash"]
@@ -366,7 +388,7 @@ def do_generate(args):
         action_time = int(action_time)
 
         # can't mine a block 2h in the future; 1h55m for some safety
-        action_time = max(action_time, mine_time - 6900)
+        action_time = max(action_time, mine_time - 6900, genesis_deadline)
 
         # ready to go? otherwise sleep and check for new block
         if now < action_time:
@@ -402,7 +424,6 @@ def do_generate(args):
 
         # mine block
         logging.debug("Mining block delta=%s start=%s mine=%s", seconds_to_hms(mine_time-bestheader["time"]), mine_time, is_mine)
-        mined_blocks += 1
         psbt = generate_psbt(tmpl, reward_spk, blocktime=mine_time)
         input_stream = os.linesep.join([psbt, "true", "ALL"]).encode('utf8')
         psbt_signed = json.loads(args.bcli("-stdin", "walletprocesspsbt", input=input_stream))
@@ -414,7 +435,11 @@ def do_generate(args):
         block = finish_block(block, signet_solution, args.grind_cmd)
 
         # submit block
-        r = args.bcli("-stdin", "submitblock", input=block.serialize().hex().encode('utf8'))
+        rejection = args.bcli("-stdin", "submitblock", input=block.serialize().hex().encode('utf8'))
+        if rejection:
+            logging.error("submitblock returned %s for height %d hash %s", rejection, tmpl["height"], block.hash)
+            return 1
+        mined_blocks += 1
 
         # report
         bstr = "block" if is_mine else "backup block"
@@ -425,8 +450,6 @@ def do_generate(args):
 
         logging.debug("Block hash %s payout to %s", block.hash, reward_addr)
         logging.info("Mined %s at height %d; next in %s (%s)", bstr, tmpl["height"], seconds_to_hms(next_delta), ("mine" if next_is_mine else "backup"))
-        if r != "":
-            logging.warning("submitblock returned %s for height %d hash %s", r, tmpl["height"], block.hash)
         lastheader = block.hash
 
 def do_calibrate(args):
@@ -449,9 +472,7 @@ def do_calibrate(args):
     for i in range(TRIALS):
         header.nTime = i
         header.nNonce = 0
-        headhex = header.serialize().hex()
-        cmd = args.grind_cmd.split(" ") + [headhex]
-        newheadhex = subprocess.run(cmd, stdout=subprocess.PIPE, input=b"", check=True).stdout.strip()
+        grind_header(args.grind_cmd, header)
 
     avg = (time.time() - start) * 1.0 / TRIALS
 
@@ -474,8 +495,12 @@ def litecoin_cli(basecmd, args, **kwargs):
     return out.strip()
 
 def main():
+    logging.basicConfig(
+        format='%(asctime)s %(levelname)s %(message)s',
+        level=logging.INFO,
+        datefmt='%Y-%m-%d %H:%M:%S')
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cli", default="litecoin-cli", type=str, help="litecoin-cli command")
+    parser.add_argument("--cli", default="litecoin-cli", type=parse_command, help="litecoin-cli command (quote paths containing spaces)")
     parser.add_argument("--debug", action="store_true", help="Print debugging info")
     parser.add_argument("--quiet", action="store_true", help="Only print warnings/errors")
 
@@ -490,7 +515,7 @@ def main():
     generate.set_defaults(fn=do_generate)
     generate.add_argument("--ongoing", action="store_true", help="Keep mining blocks")
     generate.add_argument("--max-blocks", default=None, type=int, help="Max blocks to mine (default=1)")
-    generate.add_argument("--set-block-time", default=None, type=int, help="Set block time (unix timestamp)")
+    generate.add_argument("--set-block-time", default=None, type=int, help="Set the timestamp for one block (defaults to --min-nbits for scheduling)")
     generate.add_argument("--nbits", default=None, type=str, help="Target nBits (specify difficulty)")
     generate.add_argument("--min-nbits", action="store_true", help="Target minimum nBits (use min difficulty)")
     generate.add_argument("--poisson", action="store_true", help="Simulate randomised block times")
@@ -508,11 +533,11 @@ def main():
         sp.add_argument("--descriptor", default=None, type=str, help="Descriptor for block reward payment")
 
     for sp in [solvepsbt, generate, calibrate]:
-        sp.add_argument("--grind-cmd", default=None, type=str, required=(sp==calibrate), help="Command to grind a block header for proof-of-work")
+        sp.add_argument("--grind-cmd", type=parse_command, required=(sp == calibrate), help="Command to grind a block header (quote paths containing spaces)")
 
     args = parser.parse_args(sys.argv[1:])
 
-    args.bcli = lambda *a, input=b"", **kwargs: litecoin_cli(args.cli.split(" "), list(a), input=input, **kwargs)
+    args.bcli = lambda *a, input=b"", **kwargs: litecoin_cli(args.cli, list(a), input=input, **kwargs)
 
     if hasattr(args, "address") and hasattr(args, "descriptor"):
         if args.address is None and args.descriptor is None:
@@ -537,4 +562,4 @@ def main():
         return 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

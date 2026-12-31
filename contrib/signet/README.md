@@ -1,83 +1,101 @@
-Contents
-========
-This directory contains tools related to Signet, both for running a Signet yourself and for using one.
+# Litecoin Core Signet tools
 
-getcoins.py
-===========
+Check the active challenge with `litecoin-cli -signet getblockchaininfo`
+or `getmininginfo`. Both RPCs return `signet_challenge` as a hexadecimal
+script on Signet. The default network requires a signature. For local
+testing, use a separate data directory and the same custom
+`-signetchallenge` on every node.
 
-A script to call a faucet to get Signet coins.
+## Request test coins
 
-Syntax: `getcoins.py [-h|--help] [-c|--cmd=<litecoin-cli path>] [-f|--faucet=<faucet URL>] [-a|--addr=<signet bech32 address>] [-p|--password=<faucet password>] [--] [<litecoin-cli args>]`
+Supply a faucet for your Signet with `--faucet`. Set `FAUCET_URL` to the
+claim endpoint and `ADDRESS` to your receiving address. From the repository root, run
 
-* `--cmd` lets you customize the litecoin-cli path. By default it will look for it in the PATH
-* `--faucet` lets you specify which faucet to use; the faucet is assumed to be compatible with https://github.com/kallewoof/bitcoin-faucet
-* `--addr` lets you specify a Signet address; by default, the address must be a bech32 address. This and `--cmd` above complement each other (i.e. you do not need `litecoin-cli` if you use `--addr`)
-* `--password` lets you specify a faucet password; this is handy if you are in a classroom and set up your own faucet for your students; (above faucet does not limit by IP when password is enabled)
+```sh
+python3 contrib/signet/getcoins.py --faucet "$FAUCET_URL" --addr "$ADDRESS"
+```
 
-If using the default network, invoking the script with no arguments should be sufficient under normal
-circumstances, but if multiple people are behind the same IP address, the faucet will by default only
-accept one claim per day. See `--password` above.
+The script needs Python's `requests` package. It sends `address`, `amount`
+and `password` as form fields. Use `--amount` to change the default request
+of 0.001 LTC. Supply `--password` or a `--captcha` URL if the faucet requires
+one. Displaying a captcha also requires ImageMagick.
 
-miner
-=====
+Omit `--addr` to request a new Bech32 address from a loaded wallet using
+`litecoin-cli -signet`. Use `--cmd` to specify the CLI path. Arguments after
+`--` replace the default `-signet` arguments, so include `-signet` there when
+specifying a custom directory or wallet.
 
-You will first need to pick a difficulty target. Since signet chains are primarily protected by a signature rather than proof of work, there is no need to spend as much energy as possible mining, however you may wish to choose to spend more time than the absolute minimum. The calibrate subcommand can be used to pick a target appropriate for your hardware, eg:
+## Mine blocks
 
-    cd src/
-    MINER="../contrib/signet/miner"
-    GRIND="./litecoin-util grind"
-    $MINER calibrate --grind-cmd="$GRIND"
-    nbits=1e00f403 for 25s average mining time
+Use `miner` with a wallet that can satisfy the Signet challenge. The helper
+imports Python's `blake3` package and the repository's `litecoin_scrypt`
+extension. With a C++ compiler and the Python and OpenSSL development headers
+installed, run these commands from the repository root in the Python
+environment you will use for mining.
 
-It defaults to estimating an nbits value resulting in 25s average time to find a block, but the --seconds parameter can be used to pick a different target, or the --nbits parameter can be used to estimate how long it will take for a given difficulty.
+```sh
+python3 -m pip install blake3 setuptools
+(cd test/functional/litecoin_scrypt && python3 setup.py build_ext --build-lib ..)
+python3 contrib/signet/miner --help
+```
 
-To mine the first block in your custom chain, you can run:
+Pass each of `--cli` and `--grind-cmd` as one command string. Inside that
+string, put single or double quotes around paths that contain spaces.
+Backslashes are literal. The miner adds `-signet` to the CLI arguments.
 
-    CLI="./litecoin-cli -conf=mysignet.conf"
-    ADDR=$($CLI -signet getnewaddress)
-    NBITS=1e00f403
-    $MINER --cli="$CLI" generate --grind-cmd="$GRIND" --address="$ADDR" --nbits=$NBITS
+For example, in PowerShell with a loaded Signet wallet, adjust the paths
+and run these commands from the repository root.
 
-This will mine a single block with a backdated timestamp designed to allow 100 blocks to be mined as quickly as possible, so that it is possible to do transactions.
+```powershell
+$bin = 'C:\Program Files\Litecoin\daemon'
+$data = 'D:\Test Signet'
+$address = & "$bin\litecoin-cli.exe" -signet "-datadir=$data" getnewaddress
+$cli = "'$bin\litecoin-cli.exe' -datadir='$data'"
+$grind = "'$bin\litecoin-util.exe' grind"
+python contrib/signet/miner --cli="$cli" generate --address="$address" --min-nbits --grind-cmd="$grind"
+```
 
-Adding the --ongoing parameter will then cause the signet miner to create blocks indefinitely. It will pick the time between blocks so that difficulty is adjusted to match the provided --nbits value.
+With `--min-nbits`, the helper reads the target from the genesis header.
+Litecoin Core Signet uses fixed difficulty (`207fffff`). The helper uses
+`--nbits` for scheduling. The block must always use the template's bits.
+For a single block, `--set-block-time=<unix-time>` works without a separate
+difficulty option. The helper reports a rejected submission as an error.
 
-    $MINER --cli="$CLI" generate --grind-cmd="$GRIND" --address="$ADDR" --nbits=$NBITS --ongoing
+Combine `--ongoing` with `--multiminer` to split work across miners. Give
+each miner its own assignment. For equal shares, use `--multiminer=1/3`,
+`--multiminer=2/3` and `--multiminer=3/3`. For shares of 10%, 45% and 45%,
+use `--multiminer=1-10/100`, `--multiminer=11-55/100` and
+`--multiminer=56-100/100`. The previous block hash determines who mines
+each subsequent block, so one miner can receive several turns in a row.
 
-Other options
--------------
+By default, a worker starts mining immediately, even when `--multiminer`
+assigns the next block to another worker. Until it mines its first accepted
+block, it ignores the schedule and `--backup-delay`. Workers that restart
+together may therefore compete for the same block. Set `--standby-delay`
+above zero to make a worker wait from startup.
 
-The --debug and --quiet options are available to control how noisy the signet miner's output is. Note that the --debug, --quiet and --cli parameters must all appear before the subcommand (generate, calibrate, etc) if used.
+Once the schedule applies, a backup miner waits five minutes after another
+miner's block is due before taking over. Set `--backup-delay` in seconds to
+stagger backups, for example 300 for the first and 360 for the second.
 
-Instead of specifying --ongoing, you can specify --max-blocks=N to mine N blocks and stop.
+Set `--standby-delay=<seconds>` to wait before mining as a backup. With
+only the genesis block present, the delay starts when the miner first sees
+genesis. It keeps checking the tip while waiting. If another miner finds
+the first block, the standby miner schedules from the new tip instead.
 
-The --set-block-time option is available to manually move timestamps forward or backward (subject to the rules that blocktime must be greater than mediantime, and dates can't be more than two hours in the future). It can only be used when mining a single block (ie, not when using --ongoing or --max-blocks greater than 1).
+## Inspect the signing steps
 
-Instead of using a single address, a ranged descriptor may be provided via the --descriptor parameter, with the reward for the block at height H being sent to the H'th address generated from the descriptor.
+A Signet template request must declare all three rules, including on long
+polls. MWEB remains disabled on Litecoin Core Signet. If a test template
+contains a separate MWEB payload, the helper preserves that payload and
+the final HogEx through PSBT signing.
 
-Instead of calculating a specific nbits value, --min-nbits can be specified instead, in which case the minimum signet difficulty will be targeted. Signet's minimum difficulty corresponds to --nbits=1e0377ae.
+Set `CLI` to the path of `litecoin-cli`, `MINER` to the path of this helper,
+`ADDR` to a reward address and `GRIND` to the `litecoin-util grind` command.
 
-By default, the signet miner mines blocks at fixed intervals with minimal variation. If you want blocks to appear more randomly, as they do in mainnet, specify the --poisson option.
-
-Using the --multiminer parameter allows mining to be distributed amongst multiple miners. For example, if you have 3 miners and want to share blocks between them, specify --multiminer=1/3 on one, --multiminer=2/3 on another, and --multiminer=3/3 on the last one. If you want one to do 10% of blocks and two others to do 45% each, --multiminer=1-10/100 on the first, and --multiminer=11-55 and --multiminer=56-100 on the others. Note that which miner mines which block is determined by the previous block hash, so occasional runs of one miner doing many blocks in a row is to be expected.
-
-When --multiminer is used, if a miner is down and does not mine a block within five minutes of when it is due, the other miners will automatically act as redundant backups ensuring the chain does not halt. The --backup-delay parameter can be used to change how long a given miner waits, allowing one to be the primary backup (after five minutes) and another to be the secondary backup (after six minutes, eg).
-
-The --standby-delay parameter can be used to make a backup miner that only mines if a block doesn't arrive on time. This can be combined with --multiminer if desired. Setting --standby-delay also prevents the first block from being mined immediately.
-
-Advanced usage
---------------
-
-The process generate follows internally is to get a block template, convert that into a PSBT, sign the PSBT, move the signature from the signed PSBT into the block template's coinbase, grind proof of work for the block, and then submit the block to the network.
-
-These steps can instead be done explicitly:
-
-    $CLI -signet getblocktemplate '{"rules": ["signet","segwit"]}' |
-      $MINER --cli="$CLI" genpsbt --address="$ADDR" |
-      $CLI -signet -stdin walletprocesspsbt |
+    "$CLI" -signet getblocktemplate '{"rules": ["signet","mweb","segwit"]}' |
+      "$MINER" --cli="$CLI" genpsbt --address="$ADDR" |
+      "$CLI" -signet -stdin walletprocesspsbt |
       jq -r .psbt |
-      $MINER --cli="$CLI" solvepsbt --grind-cmd="$GRIND" |
-      $CLI -signet -stdin submitblock
-
-This is intended to allow you to replace part of the pipeline for further experimentation (eg, to sign the block with a hardware wallet).
-
+      "$MINER" --cli="$CLI" solvepsbt --grind-cmd="$GRIND" |
+      "$CLI" -signet -stdin submitblock

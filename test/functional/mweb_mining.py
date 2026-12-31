@@ -4,10 +4,13 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test mining RPCs for MWEB blocks"""
 
+import runpy
 from decimal import Decimal
+from pathlib import Path
 
 from test_framework.blocktools import create_coinbase, NORMAL_GBT_REQUEST_PARAMS
 from test_framework.messages import CBlock, CTransaction, FromHex, MWEBBlock
+from test_framework.script import CScript, OP_TRUE
 from test_framework.test_framework import LitecoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.ltc_util import (
@@ -45,6 +48,7 @@ class MWEBMiningTest(LitecoinTestFramework):
         first_template = node.getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)
         assert "mweb" in first_template
         assert "mweb" in first_template["rules"]
+        self.check_signet_miner(first_template)
 
         first_mweb_block = node.generate(1, invalid_call=False)[0]
         first_hogex = get_hogex_tx(node, first_mweb_block)
@@ -96,6 +100,17 @@ class MWEBMiningTest(LitecoinTestFramework):
 
         self.log.info("Mine after MWEB mempool spend becomes stale across a reorg")
         self.mine_after_stale_mweb_spend_reorg()
+
+    def check_signet_miner(self, template):
+        # MWEB is disabled on Signet. Exercise the PSBT round trip with a real
+        # regtest activation template and a test-only challenge.
+        self.log.info("Preserve the MWEB block and final HogEx in the Signet miner PSBT")
+        miner = runpy.run_path(str(Path(self.config["environment"]["SRCDIR"]) / "contrib" / "signet" / "miner"))
+        psbt = miner["generate_psbt"](dict(template, signet_challenge="51"), CScript([OP_TRUE]))
+        block, _ = miner["do_decode_psbt"](psbt)
+        assert block.vtx[-1].hogex
+        assert_equal(block.vtx[-1].serialize().hex(), template["transactions"][-1]["data"])
+        assert_equal(block.mweb_block.serialize().hex(), template["mweb"])
 
     def test_generateblock(self, node):
         self.log.info("Keep HogEx last in empty and explicitly ordered generateblock templates")
