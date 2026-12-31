@@ -628,6 +628,57 @@ BOOST_FIXTURE_TEST_CASE(same_mweb_body_replacement_is_allowed, RBFMWEBMempoolTes
     CheckPool({replacement});
 }
 
+// A replacement needs a higher fee rate than the original, and both are compared like the block
+// assembler does it: without the flat MWEB fee. Its MWEB data has to be paid for on top.
+BOOST_FIXTURE_TEST_CASE(replacement_fees_with_mweb_data, RBFMWEBMempoolTestingSetup)
+{
+    // All transactions spend the same coin and get change, which sets the fee.
+    const COutPoint coin{InsecureRand256(), 0};
+    const CAmount coin_amount{2 * FUNDING_AMOUNT};
+    WITH_LOCK(cs_main, m_coins.AddCoin(coin,
+        Coin{CTxOut{coin_amount, P2WSH_OP_TRUE}, m_node.chainman->ActiveChain().Height(), false}, false));
+    const auto with_fee = [&](CMutableTransaction tx, const CAmount fee) {
+        tx.vin.assign(1, CTxIn{coin, CScript{}, CTxIn::SEQUENCE_FINAL - 2});
+        tx.vin.front().scriptWitness.stack = {WITNESS_STACK_ELEM_OP_TRUE};
+        const CAmount canonical_fee = fee - (tx.mweb_tx.IsNull() ? 0 : MWEB_FEE);
+        tx.vout.emplace_back(0, P2WSH_OP_TRUE);
+        tx.vout.back().nValue = coin_amount - CTransaction(tx).GetValueOut() - canonical_fee;
+        return MakeTransactionRef(tx);
+    };
+    const auto fee_at = [&](const CMutableTransaction& tx, const CAmount sat_per_vb) {
+        const auto ref = with_fee(tx, COIN);
+        return CFeeRate(sat_per_vb * 1000).GetFee(GetVirtualTransactionSize(*ref), ref->mweb_tx.GetMWEBWeight());
+    };
+
+    const CMutableTransaction normal;
+    const CMutableTransaction pegin{WithMWEB(Pegin())};
+    CMutableTransaction large;
+    large.vout.assign(50, CTxOut{COIN / 100, P2WSH_OP_TRUE});
+
+    const auto original = with_fee(normal, fee_at(normal, 100));
+    Accept(original, fee_at(normal, 100));
+
+    // The peg-in pays more in total, but the block assembler prefers the original.
+    BOOST_REQUIRE_GT(fee_at(pegin, 99), fee_at(normal, 100));
+    Reject(with_fee(pegin, fee_at(pegin, 99)), TxValidationResult::TX_MEMPOOL_POLICY, "insufficient fee", {original});
+    const auto replacement = with_fee(pegin, fee_at(pegin, 110));
+    Accept(replacement, fee_at(pegin, 110));
+    CheckPool({replacement});
+
+    // A larger normal transaction pays more too, but it needs a higher fee rate than the peg-in.
+    BOOST_REQUIRE_GT(fee_at(large, 109), fee_at(pegin, 110));
+    Reject(with_fee(large, fee_at(large, 109)), TxValidationResult::TX_MEMPOOL_POLICY, "insufficient fee", {replacement});
+
+    // The same peg-in again has to pay for its bytes and for its MWEB weight.
+    const CAmount relay_fee = m_pool.m_incremental_relay_feerate.GetFee(
+        GetVirtualTransactionSize(*replacement), replacement->mweb_tx.GetMWEBWeight());
+    BOOST_REQUIRE_GT(relay_fee, m_pool.m_incremental_relay_feerate.GetFee(GetVirtualTransactionSize(*replacement)));
+    Reject(with_fee(pegin, fee_at(pegin, 110) + relay_fee - 1), TxValidationResult::TX_MEMPOOL_POLICY, "insufficient fee", {replacement});
+    const auto last = with_fee(pegin, fee_at(pegin, 110) + relay_fee);
+    Accept(last, fee_at(pegin, 110) + relay_fee);
+    CheckPool({last});
+}
+
 // An MWEB output ID does not commit to its creating transaction, so a balanced transaction can
 // re-create an output someone else created. Such a copy can never be mined while the original
 // output exists and must be rejected whether the original is in the mempool or on chain.

@@ -42,6 +42,12 @@ CFeeRate::CFeeRate(const CAmount& nFeePaid, uint32_t num_bytes, uint32_t mweb_we
         nSatoshisPerK = 0;
 }
 
+CFeeRate GetMiningFeeRate(CAmount fee, uint32_t vsize, uint32_t mweb_weight)
+{
+    if (vsize == 0) return CFeeRate{fee, vsize, mweb_weight};
+    return CFeeRate{fee - GetMWEBFeeForWeight(mweb_weight), vsize};
+}
+
 CAmount CFeeRate::GetFee(uint32_t num_bytes, uint32_t mweb_weight) const
 {
     const int64_t nSize{num_bytes};

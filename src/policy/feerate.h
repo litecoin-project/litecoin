@@ -91,4 +91,10 @@ public:
     SERIALIZE_METHODS(CFeeRate, obj) { READWRITE(obj.nSatoshisPerK); }
 };
 
+/**
+ * The fee rate that the block assembler ranks a transaction by: without the flat MWEB fee.
+ * MWEB-only transactions have no vsize, so their MWEB weight is used instead.
+ */
+CFeeRate GetMiningFeeRate(CAmount fee, uint32_t vsize, uint32_t mweb_weight);
+
 #endif // BITCOIN_POLICY_FEERATE_H

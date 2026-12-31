@@ -7,7 +7,7 @@
 from decimal import Decimal
 
 from test_framework.test_framework import LitecoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error, try_rpc
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
 class WalletBumpFeeMWEBTest(LitecoinTestFramework):
@@ -71,16 +71,10 @@ class WalletBumpFeeMWEBTest(LitecoinTestFramework):
             if 'mweb_out' not in coin and coin != utxo:
                 sender.lockunspent(False, [{'txid': coin['txid'], 'vout': coin['vout']}])
         txid = sender.send(outputs={ltc_address: 1}, options=options)['txid']
-        # MWEB weight counts as virtual bytes, so a small increase would lower the fee rate.
-        too_low = "because MWEB coins are needed to pay the fee"
-        self.check_fails(sender, txid, too_low)
-
-        self.log.info("The lowest fee rate that the wallet accepts for it is also high enough for the mempool")
-        options = next({'fee_rate': rate} for rate in range(50, 1000) if not try_rpc(-4, too_low, sender.psbtbumpfee, txid, {'fee_rate': rate}))
-        assert options['fee_rate'] > 100
-        psbt = sender.walletprocesspsbt(sender.psbtbumpfee(txid, options)['psbt'])['psbt']
+        # The MWEB data has its own flat fee, so the smallest increase is enough for the mempool too.
+        psbt = sender.walletprocesspsbt(sender.psbtbumpfee(txid)['psbt'])['psbt']
         assert_equal(node.testmempoolaccept([node.finalizepsbt(psbt)['hex']])[0]['allowed'], True)
-        bumped_txid = sender.bumpfee(txid, options)['txid']
+        bumped_txid = sender.bumpfee(txid)['txid']
         assert_equal(node.getrawmempool(), [bumped_txid])
         self.generate(node, 1)
         assert_equal(recipient.getreceivedbyaddress(ltc_address), -sender.gettransaction(txid)['amount'])

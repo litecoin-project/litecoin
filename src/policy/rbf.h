@@ -98,12 +98,14 @@ std::optional<std::string> PaysMoreThanConflicts(const CTxMemPool::setEntries& i
  * @param[in]   replacement_vsize   Total virtual size of replacement transaction(s).
  * @param[in]   relay_fee           The node's minimum feerate for transaction relay.
  * @param[in]   txid                Transaction ID, included in the error message if violation occurs.
+ * @param[in]   replacement_mweb_weight  Total MWEB weight of replacement transaction(s).
  * @returns error string if fees are insufficient, otherwise std::nullopt.
  */
 std::optional<std::string> PaysForRBF(CAmount original_fees,
                                       CAmount replacement_fees,
                                       size_t replacement_vsize,
                                       CFeeRate relay_fee,
-                                      const uint256& txid);
+                                      const uint256& txid,
+                                      uint32_t replacement_mweb_weight = 0);
 
 #endif // BITCOIN_POLICY_RBF_H
