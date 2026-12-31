@@ -1159,6 +1159,65 @@ BOOST_FIXTURE_TEST_CASE(OutputIsChangeUsesPartialMWEBReceiveInfo, TestChain100Se
     TestUnloadWallet(std::move(wallet));
 }
 
+// Once another block has taken the place of the only block that showed a spend, the coin can be used again.
+BOOST_FIXTURE_TEST_CASE(MWEBSpendIsForgottenWithItsBlock, TestChain100Setup)
+{
+    const auto mine_block = [&](const CScript& script) {
+        CreateAndProcessBlock({}, script);
+        LOCK(Assert(m_node.chainman)->GetMutex());
+        const CBlockIndex* tip = m_node.chainman->ActiveChain().Tip();
+        return TxStateConfirmed{tip->GetBlockHash(), tip->nHeight, TxStateConfirmed::NO_POSITION_IN_BLOCK};
+    };
+    const TxStateConfirmed in_chain = mine_block(CScript() << OP_1);
+    const TxStateConfirmed replaced = mine_block(CScript() << OP_2);
+    const TxStateConfirmed above_tip = mine_block(CScript() << OP_3);
+    {
+        BlockValidationState state;
+        CBlockIndex* block = WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->m_blockman.LookupBlockIndex(replaced.confirmed_block_hash));
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, block));
+    }
+    BOOST_REQUIRE_EQUAL(mine_block(CScript() << OP_4).confirmed_block_height, replaced.confirmed_block_height);
+
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    auto wallet = TestLoadWallet(context);
+
+    const auto add_spent_coin = [&](int id, const TxState& spend_state) {
+        const StealthAddress address = std::get<StealthAddress>(*wallet->GetNewDestination(OutputType::MWEB, ""));
+        const auto keychain = wallet->GetScriptPubKeyMan(OutputType::MWEB, false)->GetMWEBKeychain();
+        mw::WalletCoin coin;
+        coin.amount = COIN;
+        coin.output_id = mw::Hash::ValueOf(id);
+        coin.address = address;
+        coin.address_index = *keychain->LookupAddressIndex(address);
+        coin.master_scan_key_id = PublicKey::From(keychain->GetScanSecret()).GetID();
+        BOOST_REQUIRE(WITH_LOCK(wallet->cs_wallet, return wallet->GetMWWallet()->SaveToWallet({coin})));
+        BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(), std::make_optional(MWEB::WalletTxInfo::Received(coin.output_id)), in_chain));
+        BOOST_REQUIRE(wallet->AddToWallet(MakeTransactionRef(), std::make_optional(MWEB::WalletTxInfo::Spent(coin.output_id)), spend_state));
+        return AnyOutputID{coin.output_id};
+    };
+    const AnyOutputID spent_in_chain = add_spent_coin(1, in_chain);
+    const AnyOutputID spent_in_unknown_block = add_spent_coin(2, TxStateConfirmed{InsecureRand256(), 1, TxStateConfirmed::NO_POSITION_IN_BLOCK});
+    const AnyOutputID spent_above_tip = add_spent_coin(3, above_tip);
+    const AnyOutputID spent_in_replaced_block = add_spent_coin(4, replaced);
+    const AnyOutputID spent_without_block = add_spent_coin(5, TxStateInactive{});
+
+    TestUnloadWallet(std::move(wallet));
+    wallet = TestLoadWallet(context);
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsSpent(spent_in_chain));
+        BOOST_CHECK(wallet->IsSpent(spent_in_unknown_block));
+        BOOST_CHECK(wallet->IsSpent(spent_above_tip));
+        BOOST_CHECK(!wallet->IsSpent(spent_in_replaced_block));
+        BOOST_CHECK(!wallet->IsSpent(spent_without_block));
+        BOOST_CHECK_EQUAL(wallet->mapWallet.size(), 8U);
+    }
+    BOOST_CHECK_EQUAL(GetBalance(*wallet).m_mine_trusted, 2 * COIN);
+    TestUnloadWallet(std::move(wallet));
+}
+
 BOOST_FIXTURE_TEST_CASE(UpgradePartialMWEBReceiveToFullTransaction, TestChain100Setup)
 {
     WalletContext context;
