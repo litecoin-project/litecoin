@@ -726,6 +726,16 @@ class WalletMigrationTest(LitecoinTestFramework):
         default.backupwallet(os.path.join(node.datadir, "default.bak"))
         default.getnewaddress()
 
+    def test_subdirectory(self):
+        self.log.info("Test migration of a wallet in a subdirectory")
+        wallet = self.create_legacy_wallet("folder/subfolder")
+        info = wallet.migratewallet()
+        self.assert_is_sqlite("folder/subfolder")
+        wallet_path = os.path.join(self.nodes[0].datadir, "regtest", "wallets", "folder", "subfolder")
+        assert_equal(os.path.dirname(info["backup_path"]), wallet_path)
+        assert os.path.basename(info["backup_path"]).startswith("subfolder-")
+        assert os.path.isfile(info["backup_path"])
+
     # Failed migrations restore named and unnamed legacy wallets in place, retain
     # their backups and unrelated files, and remove only newly created wallets.
     def test_failed_migration(self):
@@ -904,6 +914,7 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_load_during_migration()
         self.test_refused_migration()
         self.test_direct_file()
+        self.test_subdirectory()
         self.test_failed_migration()
         self.test_migrate_raw_p2sh()
         self.test_uncompressed_multisig()
