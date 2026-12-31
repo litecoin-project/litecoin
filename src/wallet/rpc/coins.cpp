@@ -737,16 +737,16 @@ RPCHelpMan listunspent()
             }
         }
 
+        const bool reused = avoid_reuse && fValidAddress && pwallet->IsSpentKey(address);
         if (output_coin.IsMWEB()) {
             PushParentDescriptors(*pwallet, address, entry);
+            if (avoid_reuse) entry.pushKV("reused", reused);
             results.push_back(entry);
             continue;
         }
         
         const CWalletUTXO& out = std::get<CWalletUTXO>(output_coin.m_output);
         const CScript& scriptPubKey = out.txout.scriptPubKey;
-
-        bool reused = avoid_reuse && fValidAddress && pwallet->IsSpentKey(address);
 
         if (fValidAddress) {
             std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(scriptPubKey);
