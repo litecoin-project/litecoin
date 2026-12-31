@@ -134,7 +134,10 @@ WalletTx MakeWalletTx(CWallet& wallet, const CWalletTx& wtx)
     for (const AnyOutputID& output_id : wtx.GetOutputIDs()) {
         // MWEB Peg-in output pubkey scripts are anyone-can-spend, so don't really have an owner.
         // In order for peg-ins to your own address to show up as SendToSelf txs, we need to filter these out.
-        if (!output_id.IsMWEB() && wtx.tx->vout[output_id.ToOutPoint().n].scriptPubKey.IsMWEBPegin()) {
+        // If we don't have the MWEB peg-in tx, the peg-in is all we know about the payment, so keep it.
+        mw::Hash kernel_id;
+        if (!output_id.IsMWEB() && wtx.tx->vout[output_id.ToOutPoint().n].scriptPubKey.IsMWEBPegin(&kernel_id) &&
+            wtx.tx->HasMWEBTx() && wtx.tx->mweb_tx.GetKernelIDs().count(kernel_id) > 0) {
             continue;
         }
 
