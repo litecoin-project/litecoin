@@ -610,13 +610,14 @@ class WalletMigrationTest(LitecoinTestFramework):
         assert_raises_rpc_error(-15, "Error: migratewallet on encrypted wallets is currently unsupported.", wallet.migratewallet)
         # TODO: Fix migratewallet so that we can actually migrate encrypted wallets
 
-    def test_interrupted_migration(self):
-        self.log.info("Test that an interrupted migration keeps the legacy wallet")
+    def test_interrupted_migration(self, wallet_name, kill):
+        self.log.info(f"Test that the legacy wallet is kept if the node gets {'killed' if kill else 'stopped'} during migration")
         node = self.nodes[0]
-        wallet_name = "interrupted"
+        self.generate(node, 1)
         wallet = self.create_legacy_wallet(wallet_name)
         address = wallet.getnewaddress()
         private_key = wallet.dumpprivkey(address)
+        self.generate(node, 1)  # The migrated wallet has to rescan this block, and stopping the node interrupts that
         wallet.keypoolrefill(500)  # Makes the migration take longer
         wallet_file = os.path.join(node.datadir, "regtest", "wallets", wallet_name, "wallet.dat")
 
@@ -624,14 +625,19 @@ class WalletMigrationTest(LitecoinTestFramework):
             try:
                 get_rpc_proxy(f"{node.url}/wallet/{wallet_name}", 0, timeout=600).migratewallet()
             except (JSONRPCException, OSError, http.client.HTTPException):
-                pass  # The node gets killed
+                pass  # The node gets killed or stopped
 
         thread = threading.Thread(target=migrate)
         thread.start()
-        # Kill the node while it writes the new database
+        # Interrupt it while it writes the new database
         self.wait_until(lambda: glob.glob(wallet_file + "?*") or not thread.is_alive())
-        node.process.kill()
-        node.process.wait()
+        if kill:
+            node.process.kill()
+            node.process.wait()
+        else:
+            self.stop_node(0)
+            # The migrated wallet has to be closed before the original one is put back
+            assert_equal(glob.glob(wallet_file + "?*"), [])
         thread.join()
 
         self.start_node(0)
@@ -641,7 +647,7 @@ class WalletMigrationTest(LitecoinTestFramework):
             assert_equal(wallet.dumpprivkey(address), private_key)
             wallet.migratewallet()
         else:
-            self.log.warning("The migration was done before the node got killed")
+            self.log.warning("The migration was done before it got interrupted")
         assert_equal(glob.glob(wallet_file + ".migrating*"), [])
         self.assert_is_sqlite(wallet_name)
         assert_equal(wallet.getwalletinfo()["descriptors"], True)
@@ -910,7 +916,8 @@ class WalletMigrationTest(LitecoinTestFramework):
         self.test_no_privkeys()
         self.test_pk_coinbases()
         self.test_encrypted()
-        self.test_interrupted_migration()
+        self.test_interrupted_migration("stopped", kill=False)
+        self.test_interrupted_migration("killed", kill=True)
         self.test_load_during_migration()
         self.test_refused_migration()
         self.test_direct_file()
