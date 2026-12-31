@@ -259,6 +259,9 @@ private:
     /** Mark a transaction's inputs dirty, thus forcing the outputs to be recomputed */
     void MarkInputsDirty(const CTransactionRef& tx, const std::optional<MWEB::WalletTxInfo>& mweb_wtx_info) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    /** Txids of all wallet transactions that have one of these kernels, outputs or inputs. */
+    std::set<uint256> FindMWEBTxids(const std::set<mw::Hash>& kernel_ids, const std::set<mw::Hash>& output_ids, const std::set<mw::Hash>& spent_ids) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     /** Reconcile the MWEB portion of a connected block with known and partial wallet transactions. */
     void SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int block_height, bool update_tx, bool rescanning_old_block, bool update_mempool_status) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
@@ -957,6 +960,10 @@ public:
     bool HasContestedMWEBOutput(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     const CWalletTx* FindWalletTxByKernelId(const mw::Hash& kernel_id) const;
+
+    /** Wallet transactions that are only in the MWEB part of the block, so not in block.vtx. */
+    std::vector<const CWalletTx*> FindMWEBOnlyTxs(const CBlock& block) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     const CWalletTx* FindWalletTx(const AnyOutputID& output) const;
     const CWalletTx* FindPrevTx(const AnyInput& input) const;
     CWalletTx* FindPrevTx(const AnyInput& input);

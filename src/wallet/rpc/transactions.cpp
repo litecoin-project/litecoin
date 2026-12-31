@@ -710,7 +710,9 @@ RPCHelpMan listsinceblock()
                                     "\"orphan\"                Orphaned coinbase transactions received."},
                                 {RPCResult::Type::STR_AMOUNT, "amount", "The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and is positive\n"
                                     "for all other categories"},
-                                {RPCResult::Type::NUM, "vout", "the vout value"},
+                                {RPCResult::Type::NUM, "vout", /*optional=*/true, "the vout value"},
+                                {RPCResult::Type::STR_HEX, "mweb_out", /*optional=*/true, "the MWEB output ID"},
+                                {RPCResult::Type::STR, "pegout", /*optional=*/true, "the MWEB pegout kernel and position (format: \"kernel_id:position\")"},
                                 {RPCResult::Type::STR_AMOUNT, "fee", /*optional=*/true, "The amount of the fee in " + CURRENCY_UNIT + ". This is negative and only available for the\n"
                                      "'send' category of transactions."},
                             },
@@ -801,6 +803,9 @@ RPCHelpMan listsinceblock()
                 // even negative confirmation ones, hence the big negative.
                 ListTransactions(wallet, it->second, -100000000, true, removed, filter, nullptr /* filter_label */, /*include_change=*/include_change);
             }
+        }
+        for (const CWalletTx* wtx : wallet.FindMWEBOnlyTxs(block)) {
+            ListTransactions(wallet, *wtx, -100000000, true, removed, filter, nullptr /* filter_label */, /*include_change=*/include_change);
         }
         blockId = block.hashPrevBlock;
         --*altheight;
