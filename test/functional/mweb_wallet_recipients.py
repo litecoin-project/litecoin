@@ -49,6 +49,7 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
         self.test_uneconomic_mweb_change(sender, receiver)
         self.test_minimum_fee(sender, receiver)
         self.test_sendall_mixed_recipients(sender, receiver)
+        self.test_data_limit(sender)
 
     def test_selective_fee_subtraction(self, sender, receiver, coin):
         """Both RPCs charge the selected recipient and report the same fee through PSBT decoding and analysis."""
@@ -392,6 +393,18 @@ class MWEBWalletRecipientPolicyTest(LitecoinTestFramework):
     def wallet_total(self, wallet):
         balances = wallet.getbalances()['mine']
         return balances['trusted'] + balances['immature']
+
+    def test_data_limit(self, node):
+        self.log.info("send refuses data that nodes wouldn't relay from MWEB coins")
+        funder = node.get_wallet_rpc(self.default_wallet_name)
+        node.createwallet('mweb_only')
+        wallet = node.get_wallet_rpc('mweb_only')
+        funder.sendtoaddress(wallet.getnewaddress(address_type='mweb'), 2)
+        self.generate(node, 1)
+
+        assert_raises_rpc_error(-4, 'Too much data. At most 80 bytes can be sent from MWEB coins.', wallet.send, [{'data': 'ab' * 81}])
+        assert_equal(wallet.getbalance(), 2)
+        assert wallet.send([{'data': 'ab' * 80}])['txid'] in node.getrawmempool()
 
 
 if __name__ == '__main__':

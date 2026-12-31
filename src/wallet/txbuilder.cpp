@@ -237,6 +237,13 @@ util::Result<CreatedTransactionResult> TxBuilder::BuildCandidate(const std::opti
     if (m_tx.mweb_tx.GetMWEBWeight() > MWEB::MAX_STANDARD_MWEB_TX_WEIGHT) {
         return util::Error{_("Transaction too large")};
     }
+    for (const PegOutCoin& pegout : m_tx.mweb_tx.GetPegOutCoins()) {
+        const CScript& script = pegout.GetScriptPubKey();
+        if (script.IsUnspendable() && script.size() > MWEB::MAX_PEGOUT_OP_RETURN_RELAY) {
+            // OP_RETURN, the push opcode and the length take 3 bytes.
+            return util::Error{strprintf(_("Too much data. At most %u bytes can be sent from MWEB coins."), MWEB::MAX_PEGOUT_OP_RETURN_RELAY - 3)};
+        }
+    }
 
     // Give up if change keypool ran out and change is required
     if (m_change.script_or_address.IsEmpty() && !m_change.change_position.IsNull()) {
