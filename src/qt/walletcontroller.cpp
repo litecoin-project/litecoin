@@ -59,9 +59,14 @@ WalletController::WalletController(ClientModel& client_model, const PlatformStyl
 // available in the header, just forward declared.
 WalletController::~WalletController()
 {
+    m_handler_load_wallet.reset();
     m_activity_thread->quit();
     m_activity_thread->wait();
     delete m_activity_worker;
+    // The other models are deleted by Qt, because they are children of this object.
+    for (WalletModel* wallet_model : m_wallets) {
+        if (!wallet_model->parent()) delete wallet_model;
+    }
 }
 
 std::map<std::string, bool> WalletController::listWalletDir() const
@@ -135,10 +140,6 @@ WalletModel* WalletController::getOrCreateWallet(std::unique_ptr<interfaces::Wal
     // This ensures queued signals sent to the WalletModel object will be
     // handled on the GUI event loop.
     wallet_model->moveToThread(thread());
-    // setParent(parent) must be called in the thread which created the parent object. More details in #18948.
-    QMetaObject::invokeMethod(this, [wallet_model, this] {
-        wallet_model->setParent(this);
-    }, GUIUtil::blockingGUIThreadConnection());
 
     m_wallets.push_back(wallet_model);
 
@@ -165,7 +166,13 @@ WalletModel* WalletController::getOrCreateWallet(std::unique_ptr<interfaces::Wal
     // Re-emit coinsSent signal from wallet model.
     connect(wallet_model, &WalletModel::coinsSent, this, &WalletController::coinsSent);
 
-    Q_EMIT walletAdded(wallet_model);
+    // setParent(parent) must be called in the thread which created the parent object. More details in #18948.
+    // Don't wait for that thread, because it can be waiting for m_mutex or for the
+    // wallets mutex, which is locked while the load handler runs.
+    QMetaObject::invokeMethod(wallet_model, [wallet_model, this] {
+        wallet_model->setParent(this);
+        Q_EMIT walletAdded(wallet_model);
+    });
 
     return wallet_model;
 }
