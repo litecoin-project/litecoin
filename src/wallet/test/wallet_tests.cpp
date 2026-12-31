@@ -1440,6 +1440,7 @@ enum class FaultPoint {
     WRITE_COIN,
     WRITE_TX,
     ERASE_TX,
+    ERASE_KEY,
     ERASE_SCRUB,
     COMMIT,
     REWRITE,
@@ -1527,6 +1528,7 @@ class FaultBatch : public DatabaseBatch
         const TestDatabaseBytes key_bytes{key.begin(), key.end()};
         const std::string type = KeyType(key_bytes);
         if ((type == DBKeys::TX && Fail(FaultPoint::ERASE_TX)) ||
+            (type == DBKeys::KEY && Fail(FaultPoint::ERASE_KEY)) ||
             (type == DBKeys::MWEB_SPEND_KEY_SCRUB && Fail(FaultPoint::ERASE_SCRUB))) {
             return false;
         }
@@ -2162,6 +2164,22 @@ BOOST_FIXTURE_TEST_CASE(MWEBV21CoinMigrationUsesValidatedActiveKeychain, Testing
     const std::optional<SecretKey> mismatched_spend_key = keychain->CalculateOutputSpendKey(migrated_mismatch);
     BOOST_REQUIRE(mismatched_spend_key);
     BOOST_CHECK(PublicKey::From(*mismatched_spend_key) == mismatched_output_pubkey);
+}
+
+BOOST_FIXTURE_TEST_CASE(EraseRecordsFailure, TestingSetup)
+{
+    auto state = std::make_shared<FaultDatabaseState>();
+    FaultDatabase database{state};
+    WalletBatch batch{database};
+    CKey key;
+    key.MakeNewKey(/*fCompressed=*/true);
+    BOOST_REQUIRE(batch.WriteKey(key.GetPubKey(), key.GetPrivKey(), CKeyMetadata{}));
+
+    state->fault = FaultPoint::ERASE_KEY;
+    BOOST_CHECK(!batch.EraseRecords(DBKeys::LEGACY_TYPES));
+    BOOST_CHECK(!state->records.empty());
+    BOOST_CHECK(batch.EraseRecords(DBKeys::LEGACY_TYPES));
+    BOOST_CHECK(state->records.empty());
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
