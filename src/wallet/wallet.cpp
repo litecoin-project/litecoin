@@ -1685,6 +1685,52 @@ void CWallet::SyncCanonicalBlockTransaction(const CTransactionRef& tx, const CBl
     SyncTransaction(tx, std::nullopt, TxStateConfirmed{block_hash, block_height, index}, update_tx, rescanning_old_block);
 }
 
+std::set<uint256> CWallet::FindMWEBTxids(const std::set<mw::Hash>& kernel_ids, const std::set<mw::Hash>& output_ids, const std::set<mw::Hash>& spent_ids) const
+{
+    AssertLockHeld(cs_wallet);
+
+    std::set<uint256> txids;
+    for (const mw::Hash& kernel_id : kernel_ids) {
+        const auto range = mapKernelsMWEB.equal_range(kernel_id);
+        for (auto origin = range.first; origin != range.second; ++origin) txids.insert(origin->second);
+    }
+    for (const mw::Hash& output_id : output_ids) {
+        const auto range = mapOutputsMWEB.equal_range(output_id);
+        for (auto origin = range.first; origin != range.second; ++origin) txids.insert(origin->second);
+    }
+    for (const mw::Hash& spent_id : spent_ids) {
+        const auto range = mapTxSpends.equal_range(spent_id);
+        for (auto spend = range.first; spend != range.second; ++spend) txids.insert(spend->second);
+    }
+    return txids;
+}
+
+std::vector<const CWalletTx*> CWallet::FindMWEBOnlyTxs(const CBlock& block) const
+{
+    AssertLockHeld(cs_wallet);
+
+    std::vector<const CWalletTx*> wtxs;
+    if (block.mweb_block.IsNull()) return wtxs;
+
+    const std::set<mw::Hash> block_kernel_ids = block.mweb_block.GetKernelIDs();
+    const auto output_ids = block.mweb_block.GetOutputIDs();
+    const auto spent_ids = block.mweb_block.GetSpentIDs();
+    const std::set<mw::Hash> block_output_ids(output_ids.begin(), output_ids.end());
+    const std::set<mw::Hash> block_spent_ids(spent_ids.begin(), spent_ids.end());
+
+    for (const uint256& txid : FindMWEBTxids(block_kernel_ids, block_output_ids, block_spent_ids)) {
+        const auto entry = mapWallet.find(txid);
+        // A transaction with transparent inputs or outputs is in block.vtx.
+        if (entry == mapWallet.end() || !entry->second.tx->IsNull()) continue;
+
+        const CWalletTx& wtx = entry->second;
+        if (wtx.IsPartialMWEB() || MWEBTxMatchesBlock(wtx, block, block_kernel_ids, block_output_ids, block_spent_ids)) {
+            wtxs.push_back(&wtx);
+        }
+    }
+    return wtxs;
+}
+
 void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int block_height, bool update_tx, bool rescanning_old_block, bool update_mempool_status)
 {
     AssertLockHeld(cs_wallet);
@@ -1702,19 +1748,7 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
     // its txid with the block can be mined by it, or have been recorded as
     // mined by it. Look those up instead of walking the whole wallet, which a
     // rescan would otherwise do once per block.
-    std::set<uint256> candidate_txids;
-    for (const mw::Hash& kernel_id : block_kernel_ids) {
-        const auto range = mapKernelsMWEB.equal_range(kernel_id);
-        for (auto origin = range.first; origin != range.second; ++origin) candidate_txids.insert(origin->second);
-    }
-    for (const mw::Hash& output_id : block_output_ids) {
-        const auto range = mapOutputsMWEB.equal_range(output_id);
-        for (auto origin = range.first; origin != range.second; ++origin) candidate_txids.insert(origin->second);
-    }
-    for (const mw::Hash& spent_id : block_spent_ids) {
-        const auto range = mapTxSpends.equal_range(spent_id);
-        for (auto spend = range.first; spend != range.second; ++spend) candidate_txids.insert(spend->second);
-    }
+    std::set<uint256> candidate_txids = FindMWEBTxids(block_kernel_ids, block_output_ids, block_spent_ids);
     for (const CTransactionRef& tx : block.vtx) {
         candidate_txids.insert(tx->GetHash());
     }

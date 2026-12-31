@@ -120,7 +120,7 @@ class MWEBWalletTxListTest(LitecoinTestFramework):
         # Unconfirmed coins from somebody else aren't safe to spend, but our own change is.
         assert_equal([utxo["safe"] for utxo in node1_wallet.listunspent(minconf=0)], [True])
         assert_equal([utxo["safe"] for utxo in node2_wallet.listunspent(minconf=0)], [False])
-        self.mine_and_sync(node0)
+        mweb_send_block = self.mine_and_sync(node0)
         assert_equal([utxo["safe"] for utxo in node2_wallet.listunspent()], [True])
         self.assert_entry(
             node1_wallet,
@@ -432,6 +432,11 @@ class MWEBWalletTxListTest(LitecoinTestFramework):
         )
 
         # ----------------------------------------------------------------------------
+        self.log.info("Everything in a removed block is listed as removed")
+        self.assert_removed(node1, mweb_send_block, [node1_wallet, *pegin_wallets.values(), *pegin_pegout_wallets.values()])
+        self.assert_removed(node2, mweb_send_block, [node2_wallet])
+
+        # ----------------------------------------------------------------------------
         self.log.info("Restore wallets and validate no-history behavior")
         restored_names = [snapshot_names[name] for name in wallet_names]
         restored_wallets = self.load_wallets(node1, restored_names)
@@ -617,6 +622,20 @@ class MWEBWalletTxListTest(LitecoinTestFramework):
         for entry in entries:
             if entry.get("txid") == txid:
                 raise AssertionError(f"Found unexpected txid {txid}")
+
+    def assert_removed(self, node, first_block, wallets):
+        def entries(txs):
+            return sorted((tx["txid"], tx["amount"], str(tx.get("vout")), tx.get("mweb_out", ""), tx.get("pegout", "")) for tx in txs)
+
+        tip = node.getbestblockhash()
+        before = node.getblockheader(first_block)["previousblockhash"]
+        confirmed = [entries(tx for tx in wallet.listsinceblock(before)["transactions"] if tx["confirmations"] > 0) for wallet in wallets]
+        assert all(confirmed)
+
+        node.invalidateblock(first_block)
+        for wallet, expected in zip(wallets, confirmed):
+            assert_equal(entries(wallet.listsinceblock(blockhash=tip, include_removed=True)["removed"]), expected)
+        node.reconsiderblock(first_block)
 
     def print_wallets(self, nodes):
         for node_index, node in nodes:
