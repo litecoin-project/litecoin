@@ -1731,13 +1731,12 @@ static TestDatabaseBytes LegacyV3MWEBWalletCoinValue(const mw::WalletCoin& coin,
     return {stream.begin(), stream.end()};
 }
 
-static TestDatabaseBytes LegacyV2MWEBWalletCoinValue(const mw::WalletCoin& coin, const SecretKey& spend_key)
+static TestDatabaseBytes LegacyV2MWEBWalletCoinValue(const mw::WalletCoin& coin, const std::optional<SecretKey>& persisted_spend_key)
 {
     CDataStream stream(SER_DISK, CLIENT_VERSION);
     uint8_t version{2};
     uint32_t address_index{coin.address_index};
     CAmount amount{coin.amount};
-    const std::optional<SecretKey> persisted_spend_key{spend_key};
     stream << version << VARINT(address_index) << persisted_spend_key << coin.blind
            << VARINT_MODE(amount, VarIntMode::NONNEGATIVE_SIGNED) << coin.output_id
            << coin.sender_key << coin.address << coin.shared_secret;
@@ -2350,6 +2349,64 @@ BOOST_FIXTURE_TEST_CASE(UnfinishedMigrationIsCorruption, TestingSetup)
     }
     CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
     BOOST_CHECK(wallet.LoadWallet() == DBErrors::LOAD_OK);
+}
+
+// A wallet with an unreadable label or transaction still opens, so its MWEB coins have to work too
+BOOST_FIXTURE_TEST_CASE(MWEBKeysWithToleratedErrors, TestingSetup)
+{
+    for (const bool descriptors : {false, true}) {
+        for (const auto& [unreadable_type, expected_result] : std::vector<std::pair<std::string, DBErrors>>{
+                 {DBKeys::NAME, DBErrors::NONCRITICAL_ERROR},
+                 {DBKeys::TX, DBErrors::NEED_RESCAN},
+             }) {
+            auto state = std::make_shared<FaultDatabaseState>();
+            StealthAddress address;
+            const auto receive = [&address](CWallet& wallet, const CAmount amount) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) {
+                const test::Tx tx = test::TxBuilder().AddPeginKernel(amount, 0).AddOutput(amount, SecretKey::Random(), address).Build();
+                const mw::Output& output = tx.GetOutputs().front().GetOutput();
+                BOOST_REQUIRE(wallet.GetMWWallet()->RewindOutput(output));
+                mw::WalletCoin coin;
+                BOOST_REQUIRE(wallet.GetMWEBWalletCoin(output.GetOutputID(), coin));
+                return coin;
+            };
+            mw::WalletCoin old_coin;
+            {
+                CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+                BOOST_REQUIRE(wallet.SetMinVersion(FEATURE_MWEB));
+                if (descriptors) {
+                    LOCK(wallet.cs_wallet);
+                    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+                    wallet.SetupDescriptorScriptPubKeyMans();
+                } else {
+                    wallet.SetupLegacyScriptPubKeyMan();
+                    LegacyScriptPubKeyMan* spk_man = Assert(wallet.GetLegacyScriptPubKeyMan());
+                    LOCK(spk_man->cs_KeyStore);
+                    spk_man->SetHDSeed(spk_man->GenerateNewSeed());
+                }
+                const util::Result<CTxDestination> destination = wallet.GetNewDestination(OutputType::MWEB, "");
+                BOOST_REQUIRE(destination);
+                address = std::get<StealthAddress>(*destination);
+
+                // Coins of older versions don't say which keychain they belong to
+                old_coin = WITH_LOCK(wallet.cs_wallet, return receive(wallet, 1'000'000));
+                BOOST_REQUIRE(old_coin.master_scan_key_id);
+                state->records[MWEBWalletCoinDatabaseKey(old_coin.output_id)] = LegacyV2MWEBWalletCoinValue(old_coin, std::nullopt);
+                BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Write(std::make_pair(unreadable_type, uint256::ONE), uint8_t{0xff}));
+            }
+
+            CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+            BOOST_CHECK(wallet.LoadWallet() == expected_result);
+
+            LOCK(wallet.cs_wallet);
+            const mw::Keychain::Ptr keychain = wallet.GetMWWallet()->GetActiveKeychain();
+            BOOST_REQUIRE(keychain);
+            mw::WalletCoin coin;
+            BOOST_REQUIRE(wallet.GetMWEBWalletCoin(old_coin.output_id, coin));
+            BOOST_CHECK(coin.master_scan_key_id == old_coin.master_scan_key_id);
+            BOOST_CHECK(keychain->CalculateOutputSpendKey(coin).has_value());
+            receive(wallet, 2'000'000);
+        }
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBWalletDatabaseWriteFailures, TestingSetup)
