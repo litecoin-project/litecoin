@@ -113,6 +113,14 @@ struct MwebWalletUTXO
     StealthAddress address;
     bool spendable;
     bool solvable;
+
+    /**
+     * Whether this output is considered safe to spend. Unconfirmed transactions
+     * from outside keys and unconfirmed replacement transactions are considered unsafe
+     * and will not be used to fund new spending transactions.
+     */
+    bool safe;
+
     bool from_me;
     uint256 wtx_hash;
 
@@ -160,7 +168,7 @@ struct AnyWalletUTXO
 
     bool IsSafe() const
     {
-        if (IsMWEB()) return true;
+        if (IsMWEB()) return std::get<MwebWalletUTXO>(m_output).safe;
         return std::get<CWalletUTXO>(m_output).safe;
     }
 
