@@ -286,12 +286,13 @@ RPCHelpMan addmultisigaddress()
         std::optional<OutputType> parsed = ParseOutputType(request.params[3].get_str());
         if (!parsed) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Unknown address type '%s'", request.params[3].get_str()));
-        } else if (parsed.value() == OutputType::BECH32M) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Bech32m multisig addresses cannot be created with legacy wallets");
-        } else if (parsed.value() == OutputType::MWEB) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Cannot create MWEB multisig addresses");
         }
         output_type = parsed.value();
+    }
+    if (output_type == OutputType::BECH32M) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Bech32m multisig addresses cannot be created with legacy wallets");
+    } else if (output_type == OutputType::MWEB) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Cannot create MWEB multisig addresses");
     }
 
     // Construct using pay-to-script-hash:
