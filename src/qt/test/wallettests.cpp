@@ -1015,6 +1015,13 @@ void TestGUI(interfaces::Node& node)
     QVERIFY(FindTx(*transactionTableModel, txid2).isValid());
     check_recent();
 
+    // The list shows sent amounts with the fee, like it sorts them.
+    const QModelIndex sent = FindTx(*transactionTableModel, txid1);
+    const CAmount sent_with_fee = sent.data(TransactionTableModel::AmountRole).toLongLong();
+    QVERIFY(sent_with_fee < -5 * COIN);
+    QCOMPARE(sent.data(TransactionTableModel::FormattedAmountRole).toString(),
+             BitcoinUnits::format(optionsModel.getDisplayUnit(), sent_with_fee, false, BitcoinUnits::SeparatorStyle::NEVER));
+
     // Call bumpfee. Test disabled, canceled, enabled, then failing cases.
     // Litecoin: Disable BumpFee tests
     //BumpFee(transactionView, txid1, true /* expect disabled */, "not BIP 125 replaceable" /* expected error */, false /* cancel */);
