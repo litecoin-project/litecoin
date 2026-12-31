@@ -27,11 +27,13 @@
 #include <qt/sendcoinsentry.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
+#include <qt/walletcontroller.h>
 #include <qt/walletframe.h>
 #include <qt/walletmodel.h>
 #include <qt/walletmodeltransaction.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
+#include <validationinterface.h>
 #include <wallet/coincontrol.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
@@ -40,7 +42,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1107,6 +1111,57 @@ void TestGUI(interfaces::Node& node)
     TestSendCoinsCreateUnsigned(walletModel, *wallet, clientModel, platformStyle.get());
 }
 
+//! Another thread can add a wallet while the GUI thread is busy.
+void TestAddWalletFromOtherThread(interfaces::Node& node)
+{
+    TestingSetup test;
+    test.m_node.args->ForceSetArg("-unsafesqlitesync", "1");
+    auto wallet_loader = interfaces::MakeWalletLoader(*test.m_node.chain, *Assert(test.m_node.args));
+    test.m_node.wallet_loader = wallet_loader.get();
+    node.setContext(&test.m_node);
+    OptionsModel options_model(node);
+    bilingual_str error;
+    QVERIFY(options_model.Init(error));
+    ClientModel client_model(node, &options_model);
+    std::unique_ptr<const PlatformStyle> platform_style(PlatformStyle::instantiate("other"));
+
+    std::vector<WalletModel*> added;
+    {
+        WalletController controller(client_model, platform_style.get(), nullptr);
+        QObject::connect(&controller, &WalletController::walletAdded, &controller, [&](WalletModel* wallet_model) { added.push_back(wallet_model); });
+        // No events are handled while this waits, so it returns false if the other thread waits for this one.
+        const auto create_wallet = [&](const std::string& name) {
+            std::promise<void> promise;
+            std::future<void> done{promise.get_future()};
+            std::thread other_thread([&] {
+                std::vector<bilingual_str> warnings;
+                wallet_loader->createWallet(name, "", WALLET_FLAG_DESCRIPTORS, warnings);
+                promise.set_value();
+            });
+            const bool finished{done.wait_for(std::chrono::seconds{20}) == std::future_status::ready};
+            while (done.wait_for(std::chrono::milliseconds{finished ? 0 : 10}) != std::future_status::ready) {
+                QCoreApplication::processEvents();
+            }
+            other_thread.join();
+            return finished;
+        };
+        QVERIFY(create_wallet("first"));
+        QCoreApplication::processEvents();
+        QCOMPARE(added.size(), size_t{1});
+        QCOMPARE(added[0]->parent(), &controller);
+        // The controller also has to delete a model that the GUI thread didn't get to see.
+        QVERIFY(create_wallet("second"));
+    }
+    QCOMPARE(added.size(), size_t{1});
+    SyncWithValidationInterfaceQueue();
+    WalletContext& context = *wallet_loader->context();
+    QCOMPARE(wallet::GetWallets(context).size(), size_t{2});
+    for (const auto& wallet : wallet::GetWallets(context)) {
+        RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+        QCOMPARE(wallet.use_count(), 1L);
+    }
+}
+
 } // namespace
 
 void WalletTests::walletTests()
@@ -1123,4 +1178,5 @@ void WalletTests::walletTests()
     }
 #endif
     TestGUI(m_node);
+    TestAddWalletFromOtherThread(m_node);
 }
