@@ -5,6 +5,7 @@
 
 #include <core_io.h>
 #include <key_io.h>
+#include <mweb/mweb_wallet.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
 #include <util/translation.h>
@@ -651,8 +652,8 @@ RPCHelpMan simulaterawtransaction()
 
     const auto& txs = request.params[0].get_array();
     CAmount changes{0};
-    std::map<COutPoint, CAmount> new_utxos; // UTXO:s that were made available in transaction array
-    std::set<COutPoint> spent;
+    std::map<AnyOutputID, CAmount> new_utxos; // UTXO:s that were made available in transaction array
+    std::set<AnyOutputID> spent;
 
     for (size_t i = 0; i < txs.size(); ++i) {
         CMutableTransaction mtx;
@@ -669,21 +670,21 @@ RPCHelpMan simulaterawtransaction()
 
         // Fetch debit; we are *spending* these; if the transaction is signed and
         // broadcast, we will lose everything in these
-        for (const auto& txin : mtx.vin) {
-            const auto& outpoint = txin.prevout;
-            if (spent.count(outpoint)) {
+        for (const AnyInput& txin : mtx.GetInputs()) {
+            const AnyOutputID output_id = txin.GetID();
+            if (spent.count(output_id)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Transaction(s) are spending the same output more than once");
             }
-            if (new_utxos.count(outpoint)) {
-                changes -= new_utxos.at(outpoint);
-                new_utxos.erase(outpoint);
+            if (new_utxos.count(output_id)) {
+                changes -= new_utxos.at(output_id);
+                new_utxos.erase(output_id);
             } else {
-                if (coins.at(outpoint).IsSpent()) {
+                if (coins.at(output_id).IsSpent()) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "One or more transaction inputs are missing or have been spent already");
                 }
                 changes -= wallet.GetDebit(txin, filter);
             }
-            spent.insert(outpoint);
+            spent.insert(output_id);
         }
 
         // Iterate over outputs; we are *receiving* these, if the wallet considers
@@ -697,6 +698,16 @@ RPCHelpMan simulaterawtransaction()
             COutPoint outpoint(hash, i);
             bool is_mine = 0 < (wallet.IsMine(AnyOutput(outpoint, txout)) & filter);
             changes += new_utxos[outpoint] = is_mine ? txout.nValue : 0;
+        }
+
+        const MWEB::Tx mweb_tx{mtx.mweb_tx};
+        if (!mweb_tx.IsNull()) {
+            for (const mw::Output& output : mweb_tx.m_transaction->GetOutputs()) {
+                changes += new_utxos[output.GetOutputID()] = wallet.GetMWWallet()->GetReceivedAmount(output).value_or(0);
+            }
+            for (const PegOutCoin& pegout : mweb_tx.GetPegOuts()) {
+                if (wallet.IsMine(GenericAddress{pegout.GetScriptPubKey()}) & filter) changes += pegout.GetAmount();
+            }
         }
     }
 

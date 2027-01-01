@@ -125,5 +125,68 @@ class SimulateTxTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "One or more transaction inputs are missing or have been spent already", w1.simulaterawtransaction, [tx1, tx2])
         assert_raises_rpc_error(-8, "One or more transaction inputs are missing or have been spent already", w2.simulaterawtransaction, [tx1, tx2])
 
+        self.test_mweb(node)
+
+    def test_mweb(self, node):
+        self.log.info("MWEB inputs, outputs and peg-outs are counted")
+        node.createwallet(wallet_name='sender')
+        node.createwallet(wallet_name='receiver', passphrase='passphrase')
+        sender = node.get_wallet_rpc('sender')
+        receiver = node.get_wallet_rpc('receiver')
+        other = node.get_wallet_rpc('w0')
+        receiver.walletpassphrase('passphrase', 60)
+        receiver.keypoolrefill(10)
+        receiver.walletlock()
+
+        self.generatetoaddress(node, 431 - node.getblockcount(), sender.getnewaddress(), sync_fun=self.no_op)
+        sender.sendtoaddress(sender.getnewaddress(address_type='mweb'), 20)
+        self.generatetoaddress(node, 1, other.getnewaddress(), sync_fun=self.no_op)
+
+        def payment(wallet, coin, address_type, amount):
+            coin_id = {'mweb_out': coin['mweb_out']} if 'mweb_out' in coin else {'txid': coin['txid'], 'vout': coin['vout']}
+            address = (receiver if wallet == sender else sender).getnewaddress(address_type=address_type)
+            psbt = wallet.walletcreatefundedpsbt([coin_id], [{address: amount}], 0, {'add_inputs': False, 'include_unsafe': True})
+            if wallet == receiver:
+                wallet.walletpassphrase('passphrase', 60)
+            signed = wallet.walletprocesspsbt(psbt['psbt'])
+            if wallet == receiver:
+                wallet.walletlock()
+            return node.finalizepsbt(signed['psbt'])['hex'], psbt['fee']
+
+        for from_mweb in (True, False):
+            for address_type in ('mweb', 'bech32'):
+                coin = next(c for c in sender.listunspent() if ('mweb_out' in c) == from_mweb and c['amount'] > 2)
+                tx, fee = payment(sender, coin, address_type, 1)
+                assert_equal(sender.simulaterawtransaction([tx])['balance_change'], -1 - fee)
+                assert_equal(receiver.simulaterawtransaction([tx])['balance_change'], 1)
+                assert_equal(other.simulaterawtransaction([tx])['balance_change'], 0)
+                assert_raises_rpc_error(-8, "Transaction(s) are spending the same output more than once", sender.simulaterawtransaction, [tx, tx])
+
+                # It's what really happens
+                txid = node.sendrawtransaction(tx)
+                assert_equal(sender.gettransaction(txid)['amount'] + sender.gettransaction(txid)['fee'], -1 - fee)
+                assert_equal(receiver.gettransaction(txid)['amount'], 1)
+
+                self.generatetoaddress(node, 1, other.getnewaddress(), sync_fun=self.no_op)
+                assert_raises_rpc_error(-8, "One or more transaction inputs are missing or have been spent already", sender.simulaterawtransaction, [tx])
+
+        self.log.info("A later transaction can spend an MWEB coin of an earlier one")
+        coin = next(c for c in sender.listunspent() if 'mweb_out' in c and c['amount'] > 2)
+        tx, fee = payment(sender, coin, 'mweb', 1)
+        node.sendrawtransaction(tx)
+        coin = next(c for c in receiver.listunspent(0) if c['confirmations'] == 0)
+        tx2, fee2 = payment(receiver, coin, 'mweb', Decimal('0.4'))
+        assert_equal(receiver.simulaterawtransaction([tx2])['balance_change'], Decimal('-0.4') - fee2)
+
+        self.restart_node(0, extra_args=['-persistmempool=0', '-walletbroadcast=0'])
+        node.loadwallet('sender')
+        node.loadwallet('receiver')
+        sender = node.get_wallet_rpc('sender')
+        receiver = node.get_wallet_rpc('receiver')
+        assert_equal(node.getrawmempool(), [])
+        assert_equal(receiver.simulaterawtransaction([tx, tx2])['balance_change'], Decimal('0.6') - fee2)
+        assert_equal(sender.simulaterawtransaction([tx, tx2])['balance_change'], Decimal('-0.6') - fee)
+        assert_raises_rpc_error(-8, "One or more transaction inputs are missing or have been spent already", receiver.simulaterawtransaction, [tx2])
+
 if __name__ == '__main__':
     SimulateTxTest().main()
