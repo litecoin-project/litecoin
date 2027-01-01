@@ -192,6 +192,14 @@
   { "exec": "./litecoin-tx",
     "args":
     ["-create",
+     "outaddr=1:ltcmweb1qqfumuen7l8wthtz45p3ftn58pvrs9xlumvkuu2xet8egzkcklqtesqkxq3legs0d04knq32qd62uqlxct3mcujuvau7202avpxu4cuy7u5l7dx6j"],
+    "return_code": 1,
+    "error_txt": "error: MWEB outputs cannot be represented in raw transaction hex",
+    "description": "MWEB address in the outaddr argument. Expected to fail."
+  },
+  { "exec": "./litecoin-tx",
+    "args":
+    ["-create",
      "outpubkey=0"],
     "return_code": 1,
     "error_txt": "error: TX output missing or too many separators",
