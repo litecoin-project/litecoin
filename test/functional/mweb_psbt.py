@@ -45,7 +45,7 @@ from test_framework.psbt import (
 )
 from test_framework.script import CScript, OP_9
 from test_framework.test_framework import LitecoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import assert_approx, assert_equal, assert_raises_rpc_error
 
 
 class MWEBPsbtTest(LitecoinTestFramework):
@@ -180,11 +180,18 @@ class MWEBPsbtTest(LitecoinTestFramework):
             assert funded['fee'] > 0
             decoded = receiver.decodepsbt(funded['psbt'])
             assert_equal(decoded['fee'], funded['fee'])
-            assert_equal(decoded['fee'], receiver.analyzepsbt(funded['psbt'])['fee'])
+            analysis = receiver.analyzepsbt(funded['psbt'])
+            assert_equal(decoded['fee'], analysis['fee'])
 
             signed = sender.walletprocesspsbt(funded['psbt'])
             assert signed['complete']
             assert_equal(receiver.decodepsbt(signed['psbt'])['fee'], funded['fee'])
+
+            # The estimate is right before and after signing. The real size can differ by one, because signatures aren't all equally long.
+            final_tx = receiver.decoderawtransaction(receiver.finalizepsbt(signed['psbt'])['hex'])
+            for estimate in (analysis, receiver.analyzepsbt(signed['psbt'])):
+                assert_approx(estimate['estimated_vsize'], final_tx['vsize'], 1)
+                assert_equal(estimate['estimated_mweb_weight'], final_tx['mweb_weight'])
 
             for index, txin in enumerate(decoded['inputs']):
                 incomplete = PSBT.from_base64(funded['psbt'])
