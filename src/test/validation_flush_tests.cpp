@@ -2,9 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
+#include <shutdown.h>
 #include <sync.h>
 #include <test/util/setup_common.h>
+#include <util/system.h>
 #include <validation.h>
+#include <warnings.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -157,5 +160,58 @@ BOOST_AUTO_TEST_CASE(getcoinscachesizestate)
         chainstate.GetCoinsCacheSizeState(MAX_COINS_CACHE_BYTES, 0),
         CoinsCacheSizeState::CRITICAL);
 }
+
+#ifndef WIN32 // Windows can't rename a directory with open files
+//! When a write fails, the coins that were being written are gone from the
+//! cache. A later flush must not mark the database as complete without them.
+BOOST_FIXTURE_TEST_CASE(no_flush_after_failed_write, ChainTestingSetup)
+{
+    BOOST_REQUIRE(InitShutdownState());
+    Chainstate& chainstate = WITH_LOCK(::cs_main, return m_node.chainman->InitializeChainstate(m_node.mempool.get()));
+    chainstate.InitCoinsDB(/*cache_size_bytes=*/0, /*in_memory=*/false, /*should_wipe=*/false);
+    WITH_LOCK(::cs_main, chainstate.InitCoinsCache(1 << 23));
+    BOOST_REQUIRE(chainstate.LoadGenesisBlock());
+
+    const auto add_coins = [&] {
+        LOCK(::cs_main);
+        COutPoint outpoint;
+        for (int i = 0; i < 2000; ++i) {
+            outpoint = COutPoint{InsecureRand256(), 0};
+            chainstate.CoinsTip().AddCoin(outpoint, Coin{CTxOut{1, CScript{} << OP_TRUE}, 1, false}, false);
+        }
+        chainstate.CoinsTip().SetBestBlock(InsecureRand256());
+        return std::make_pair(outpoint, chainstate.CoinsTip().GetBestBlock());
+    };
+    const auto check_disk = [&](const auto& coins, bool saved) {
+        LOCK(::cs_main);
+        BOOST_CHECK_EQUAL(chainstate.CoinsDB().HaveCoin(coins.first), saved);
+        BOOST_CHECK_EQUAL(chainstate.CoinsDB().GetBestBlock() == coins.second, saved);
+    };
+
+    const auto first = add_coins();
+    chainstate.ForceFlushStateToDisk();
+    check_disk(first, true);
+
+    // LevelDB's log is full, so it needs a new file for the next write.
+    const auto second = add_coins();
+    const fs::path db = gArgs.GetDataDirNet() / "chainstate";
+    fs::rename(db, db + "_moved");
+    chainstate.ForceFlushStateToDisk();
+    fs::rename(db + "_moved", db);
+    BOOST_CHECK(ShutdownRequested());
+    check_disk(second, false);
+
+    // The disk works again, and the node flushes once more while shutting down.
+    BlockValidationState state;
+    BOOST_CHECK(!WITH_LOCK(::cs_main, return chainstate.FlushStateToDisk(state, FlushStateMode::ALWAYS)));
+    // Until then, blocks can still be connected in memory.
+    BOOST_CHECK(WITH_LOCK(::cs_main, return chainstate.FlushStateToDisk(state, FlushStateMode::IF_NEEDED)));
+    check_disk(first, true);
+    check_disk(second, false);
+
+    AbortShutdown();
+    SetMiscWarning({});
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
