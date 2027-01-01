@@ -181,4 +181,18 @@ BOOST_AUTO_TEST_CASE(flush_without_block_files)
     chainstate.ForceFlushStateToDisk();
 }
 
+//! VerifyDB must not reconnect blocks at level 4 that it didn't disconnect at
+//! level 3 because the cache is too small.
+BOOST_FIXTURE_TEST_CASE(verifydb_small_cache, TestChain100Setup)
+{
+    LOCK(::cs_main);
+    Chainstate& chainstate = Assert(m_node.chainman)->ActiveChainstate();
+    const auto verify = [&] {
+        return CVerifyDB().VerifyDB(chainstate, Params().GetConsensus(), chainstate.CoinsTip(), /*nCheckLevel=*/4, /*nCheckDepth=*/10);
+    };
+    BOOST_CHECK(verify());
+    chainstate.m_coinstip_cache_size_bytes = 0;
+    BOOST_CHECK(verify());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
