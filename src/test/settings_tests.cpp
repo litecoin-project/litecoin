@@ -104,6 +104,16 @@ BOOST_AUTO_TEST_CASE(ReadWrite)
     BOOST_CHECK_EQUAL_COLLECTIONS(errors.begin(), errors.end(), fail_parse.begin(), fail_parse.end());
 }
 
+#ifdef __linux__
+//! A write error has to be reported, or the old file would be replaced by an empty one.
+BOOST_AUTO_TEST_CASE(WriteError)
+{
+    std::vector<std::string> errors;
+    BOOST_CHECK(!util::WriteSettings("/dev/full", {{"setting", "value"}}, errors));
+    BOOST_CHECK_EQUAL(errors.size(), 1U);
+}
+#endif
+
 //! Check settings struct contents against expected json strings.
 static void CheckValues(const util::Settings& settings, const std::string& single_val, const std::string& list_val)
 {
