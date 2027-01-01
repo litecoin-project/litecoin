@@ -32,6 +32,7 @@ class MWEBReorgTest(LitecoinTestFramework):
         self.basic_reorg_test()
         self.multiple_blocks_reorg_test()
         self.recreated_output_reorg_test()
+        self.mined_again_reorg_test()
         self.closed_wallet_reorg_test()
 
     def basic_reorg_test(self):
@@ -151,6 +152,40 @@ class MWEBReorgTest(LitecoinTestFramework):
         assert_equal(node1.getrawmempool(), [])
         assert parent_txid in node1.getblock(block_hash)['tx']
         assert_equal(node1.gettransaction(spend_txid)['confirmations'], 1)
+
+    def mined_again_reorg_test(self):
+        node0 = self.nodes[0]
+        node1 = self.nodes[1]
+
+        self.log.info("Fund a wallet on node0 that has only MWEB coins")
+        miner = node0.get_wallet_rpc(self.default_wallet_name)
+        node0.createwallet('sender')
+        sender = node0.get_wallet_rpc('sender')
+        node1.createwallet('receiver')
+        receiver = node1.get_wallet_rpc('receiver')
+        miner.sendtoaddress(sender.getnewaddress(address_type='mweb'), 10)
+        self.generate(node0, 1)
+
+        self.log.info("Mine the same MWEB payment on both sides of a fork")
+        payment_txid = sender.sendtoaddress(receiver.getnewaddress(address_type='mweb'), 5)
+        assert all('output_id' in vin for vin in node0.getrawtransaction(payment_txid, True)['vin'])
+        self.disconnect_nodes(0, 1)
+        node1.sendrawtransaction(node0.getrawtransaction(payment_txid))
+        self.generate(node0, 2, sync_fun=self.no_op)
+        self.generate(node1, 1, sync_fun=self.no_op)
+        assert_equal(receiver.gettransaction(payment_txid)['confirmations'], 1)
+
+        self.log.info("Spend it on node1 and reorg node1 to the longer chain. The second payment should stay in the mempool")
+        spend_txid = receiver.sendtoaddress(receiver.getnewaddress(address_type='mweb'), 2)
+        balances = receiver.getbalances()
+        assert_equal(node1.getrawmempool(), [spend_txid])
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        assert_equal(receiver.gettransaction(payment_txid)['confirmations'], 2)
+        assert_equal(node1.getrawmempool(), [spend_txid])
+        assert_equal(receiver.getbalances(), balances)
+        self.generate(node1, 1)
+        assert_equal(receiver.gettransaction(spend_txid)['confirmations'], 1)
 
     def closed_wallet_reorg_test(self):
         node0 = self.nodes[0]

@@ -1068,6 +1068,18 @@ void CTxMemPool::removeForBlock(const CBlock& block, unsigned int nBlockHeight, 
     blockSinceLastRollingFeeBump = true;
 
     if (disconnectpool) {
+        // MWEB-only transactions aren't in block.vtx. If all kernels of one are mined again, it's confirmed and doesn't
+        // have to be restored after the reorg. Trying it would fail and take its children out of the mempool.
+        if (!block.mweb_block.IsNull() && !disconnectpool->queuedTx.empty()) {
+            const auto block_kernels = block.mweb_block.GetKernelIDs();
+            for (const CTransactionRef& tx : disconnectpool->queuedTx) {
+                if (!tx->IsMWEBOnly()) continue;
+                const auto tx_kernels = tx->mweb_tx.GetKernelIDs();
+                if (std::includes(block_kernels.begin(), block_kernels.end(), tx_kernels.begin(), tx_kernels.end())) {
+                    txs.push_back(tx);
+                }
+            }
+        }
         disconnectpool->removeForBlock(txs);
     }
 }

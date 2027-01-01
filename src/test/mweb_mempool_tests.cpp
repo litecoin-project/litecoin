@@ -418,6 +418,25 @@ public:
         BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, tip), state.ToString());
     }
 
+    // Mine two blocks, take them back and return the first one, so Reconsider() can switch to them later.
+    CBlockIndex* MineFork()
+    {
+        MineBlock(m_node, P2WSH_OP_TRUE);
+        CBlockIndex* fork = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+        MineBlock(m_node, P2WSH_OP_TRUE);
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, fork), state.ToString());
+        return fork;
+    }
+
+    void Reconsider(CBlockIndex* fork)
+    {
+        WITH_LOCK(cs_main, m_node.chainman->ActiveChainstate().ResetBlockFailureFlags(fork));
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().ActivateBestChain(state), state.ToString());
+        BOOST_REQUIRE(WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Contains(fork)));
+    }
+
     PackageMempoolAcceptResult SubmitPackage(const std::vector<CTransactionRef>& transactions, const bool test_accept = false)
     {
         LOCK(cs_main);
@@ -1491,6 +1510,57 @@ BOOST_AUTO_TEST_CASE(reorg_restores_aggregate_with_multiple_outputs_spent_by_chi
     CheckPool({aggregate, child});
     CheckGraph(aggregate, {aggregate}, {aggregate, child});
     CheckGraph(child, {aggregate, child}, {child});
+}
+
+// If the new chain contains the parent too, it's confirmed again and its unconfirmed child stays in the mempool.
+BOOST_AUTO_TEST_CASE(reorg_keeps_child_of_parent_mined_again)
+{
+    const auto funding = FundMWEB();
+    PrepareMining();
+    const auto parent_mweb = Spend(funding.GetOutputs().front());
+    const auto parent = MakeTransactionRef(WithMWEB(parent_mweb));
+    Accept(parent);
+    CBlockIndex* fork = MineFork();
+    CheckPool({parent});
+
+    MineBlock(m_node, CScript() << OP_TRUE);
+    CheckPool({});
+    const auto child_mweb = Spend(parent_mweb.GetOutputs().front());
+    const auto child = MakeTransactionRef(WithMWEB(child_mweb));
+    const auto grandchild = MakeTransactionRef(WithMWEB(Spend(child_mweb.GetOutputs().front())));
+    Accept(child);
+    Accept(grandchild);
+
+    Reconsider(fork);
+    BOOST_CHECK(m_view->HasCoin(parent_mweb.GetOutputs().front().GetOutputID()));
+    CheckPool({child, grandchild});
+    CheckGraph(child, {child}, {child, grandchild});
+    CheckGraph(grandchild, {child, grandchild}, {grandchild});
+}
+
+// Kernels do not commit to outputs. If the new chain has the parent's kernel with another output, the child must go.
+BOOST_AUTO_TEST_CASE(reorg_removes_child_if_parent_is_mined_again_with_another_output)
+{
+    const auto funding = FundMWEB();
+    PrepareMining();
+    const auto parent_mweb = Spend(funding.GetOutputs().front());
+    const auto& output = parent_mweb.GetOutputs().front();
+    const auto replacement = test::TxOutput::Create(m_sender_key, StealthAddress::Random(), output.GetAmount());
+    const auto variant = MakeTransactionRef(WithMWEB(WithOutputReplaced(parent_mweb, 0, replacement)));
+    Accept(variant);
+    CBlockIndex* fork = MineFork();
+    Remove(variant);
+
+    Accept(MakeTransactionRef(WithMWEB(parent_mweb)));
+    MineBlock(m_node, CScript() << OP_TRUE);
+    const auto child = MakeTransactionRef(WithMWEB(Spend(output)));
+    Accept(child);
+    CheckPool({child});
+
+    Reconsider(fork);
+    BOOST_CHECK(m_view->HasCoin(replacement.GetOutputID()));
+    BOOST_CHECK(!m_view->HasCoin(output.GetOutputID()));
+    CheckPool({});
 }
 
 // Disconnecting several blocks restores all MWEB ancestors and repairs the surviving descendant links.
