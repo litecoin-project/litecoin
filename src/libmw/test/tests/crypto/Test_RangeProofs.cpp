@@ -8,6 +8,10 @@
 
 #include <test_framework/TestMWEB.h>
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 typedef struct {
     uint64_t d[4];
 } secp256k1_scalar;
@@ -163,6 +167,24 @@ BOOST_AUTO_TEST_CASE(RangeProofs)
     std::vector<ProofData> rangeProofs;
     rangeProofs.push_back(ProofData{ commit, pRangeProof, extraData });
     BOOST_REQUIRE(Bulletproofs::BatchVerify(rangeProofs));
+}
+
+// Several wallets can send MWEB payments at the same time, so proofs are made and verified in parallel.
+BOOST_AUTO_TEST_CASE(RangeProofsInParallel)
+{
+    std::atomic<int> valid{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&valid] {
+            for (uint64_t value = 1; value <= 25; ++value) {
+                const BlindingFactor blind = BlindingFactor::Random();
+                const RangeProof::CPtr proof = Bulletproofs::Generate(value, SecretKey(blind.vec()), SecretKey::Random(), BigInt<32>(), {});
+                if (Bulletproofs::BatchVerify({ProofData{Commitment::Blinded(blind, value), proof, {}}})) ++valid;
+            }
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    BOOST_CHECK_EQUAL(valid, 8 * 25);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
