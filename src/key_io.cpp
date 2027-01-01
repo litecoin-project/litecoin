@@ -150,6 +150,10 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
                 error_str = "Empty Bech32 data section";
                 return CNoDestination();
             }
+            if (decoded.data[0] != 0) {
+                error_str = "Unsupported MWEB address version";
+                return CNoDestination();
+            }
             std::vector<uint8_t> converted;
             converted.reserve(((decoded.data.size() - 1) * 5) / 8);
 

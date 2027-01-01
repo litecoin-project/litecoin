@@ -5,6 +5,7 @@
 #include <test/data/key_io_invalid.json.h>
 #include <test/data/key_io_valid.json.h>
 
+#include <bech32.h>
 #include <key.h>
 #include <key_io.h>
 #include <script/script.h>
@@ -142,6 +143,29 @@ BOOST_AUTO_TEST_CASE(key_io_invalid)
             BOOST_CHECK_MESSAGE(!IsValidDestination(destination), "IsValid pubkey in mainnet:" + strTest);
             privkey = DecodeSecret(exp_base58string);
             BOOST_CHECK_MESSAGE(!privkey.IsValid(), "IsValid privkey in mainnet:" + strTest);
+        }
+    }
+}
+
+// The first value of an MWEB address is its version. Only version 0 exists so far.
+BOOST_AUTO_TEST_CASE(key_io_mweb_address_version)
+{
+    SelectParams(CBaseChainParams::MAIN);
+    const StealthAddress address = StealthAddress::Random();
+    const bech32::DecodeResult decoded = bech32::Decode(EncodeDestination(address), /*ignore_length_limit=*/true);
+    BOOST_REQUIRE(decoded.encoding == bech32::Encoding::BECH32);
+    BOOST_REQUIRE_EQUAL(decoded.data[0], 0);
+
+    for (uint8_t version = 0; version < 32; ++version) {
+        std::vector<uint8_t> data = decoded.data;
+        data[0] = version;
+        std::string error;
+        const CTxDestination destination = DecodeDestination(bech32::Encode(decoded.encoding, decoded.hrp, data), error);
+        if (version == 0) {
+            BOOST_CHECK(destination == CTxDestination{address});
+        } else {
+            BOOST_CHECK(!IsValidDestination(destination));
+            BOOST_CHECK_EQUAL(error, "Unsupported MWEB address version");
         }
     }
 }
