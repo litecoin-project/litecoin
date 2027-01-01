@@ -2274,6 +2274,9 @@ static RPCHelpMan scantxoutset()
             FlatSigningProvider provider;
             auto scripts = EvalDescriptorStringOrObject(scanobject, provider);
             for (GenericAddress& script : scripts) {
+                if (script.IsMWEB()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "scantxoutset only searches transparent outputs, so it can't find MWEB coins");
+                }
                 std::string inferred = InferDescriptor(script, provider)->ToString();
                 needles.emplace(script);
                 descriptors.emplace(std::move(script), std::move(inferred));

@@ -19,6 +19,7 @@
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
 #include <qt/psbtoperationsdialog.h>
+#include <qt/qrimagewidget.h>
 #include <qt/qvalidatedlineedit.h>
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
@@ -311,6 +312,19 @@ void TestMWEBCoinControl(WalletModel& wallet_model, CWallet& wallet, const Platf
         wallet.MarkDirty();
     }
 
+    // The wallet has no transaction for these coins, so the details show no size.
+    uint256 txid;
+    {
+        LOCK(wallet.cs_wallet);
+        for (const auto& [hash, wtx] : wallet.mapWallet) {
+            if (wtx.tx->IsNull()) txid = hash;
+        }
+    }
+    QApplication::processEvents();
+    const QString details = FindTx(*wallet_model.getTransactionTableModel(), txid).data(TransactionTableModel::LongDescriptionRole).toString();
+    QVERIFY(details.contains("Transaction ID"));
+    QVERIFY(!details.contains("Transaction total size"));
+
     CKey recipient_key;
     recipient_key.MakeNewKey(true);
     const CScript recipient_script = GetScriptForDestination(WitnessV0KeyHash(recipient_key.GetPubKey()));
@@ -425,6 +439,23 @@ void TestMWEBCoinControl(WalletModel& wallet_model, CWallet& wallet, const Platf
         }
     }
     CoinControlDialog::payAmounts.clear();
+
+    // A spent coin gets unselected, also if a coin that the wallet doesn't know comes first.
+    std::optional<COutPoint> spent;
+    {
+        LOCK(wallet.cs_wallet);
+        for (const auto& [txid, wtx] : wallet.mapWallet) {
+            if (!wtx.tx->vout.empty() && wallet.IsSpent(COutPoint{txid, 0})) spent = COutPoint{txid, 0};
+        }
+    }
+    QVERIFY(spent);
+    const COutPoint unknown{uint256::ZERO, 0};
+    wallet::CCoinControl selection;
+    selection.Select(unknown);
+    selection.Select(*spent);
+    CoinControlDialog::updateLabels(selection, &wallet_model, &send_dialog);
+    QVERIFY(selection.IsSelected(unknown));
+    QVERIFY(!selection.IsSelected(*spent));
 }
 
 // Payment requests must preserve both address types, allow multiple recipients, and subtract fees when using the balance.
@@ -1011,6 +1042,13 @@ void TestGUI(interfaces::Node& node)
     QVERIFY(FindTx(*transactionTableModel, txid2).isValid());
     check_recent();
 
+    // The list shows sent amounts with the fee, like it sorts them.
+    const QModelIndex sent = FindTx(*transactionTableModel, txid1);
+    const CAmount sent_with_fee = sent.data(TransactionTableModel::AmountRole).toLongLong();
+    QVERIFY(sent_with_fee < -5 * COIN);
+    QCOMPARE(sent.data(TransactionTableModel::FormattedAmountRole).toString(),
+             BitcoinUnits::format(optionsModel.getDisplayUnit(), sent_with_fee, false, BitcoinUnits::SeparatorStyle::NEVER));
+
     // Call bumpfee. Test disabled, canceled, enabled, then failing cases.
     // Litecoin: Disable BumpFee tests
     //BumpFee(transactionView, txid1, true /* expect disabled */, "not BIP 125 replaceable" /* expected error */, false /* cancel */);
@@ -1021,6 +1059,17 @@ void TestGUI(interfaces::Node& node)
     // Check current balance on OverviewPage
     walletModel.pollBalanceChanged(); // Manual balance polling update
     CompareBalance(walletModel, walletModel.wallet().getBalance(), overviewPage.findChild<QLabel*>("labelBalance"));
+
+    // Check that a long address below the QR code isn't cut off
+    QRImageWidget qr_image;
+    const QString mweb_address = QString::fromStdString(EncodeDestination(*wallet->GetNewDestination(OutputType::MWEB, "")));
+    if (qr_image.setQR("litecoin:" + mweb_address, mweb_address)) { // Fails if it was built without QR codes
+        const QImage image = qr_image.exportImage();
+        for (int y = QR_IMAGE_SIZE; y < image.height(); ++y) {
+            QCOMPARE(image.pixel(QR_IMAGE_TEXT_MARGIN / 2, y), qRgb(255, 255, 255));
+            QCOMPARE(image.pixel(image.width() - QR_IMAGE_TEXT_MARGIN / 2, y), qRgb(255, 255, 255));
+        }
+    }
 
     // Check Request Payment button
     ReceiveCoinsDialog receiveCoinsDialog(platformStyle.get());

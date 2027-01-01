@@ -39,6 +39,9 @@ class SignMessagesWithAddressTest(BitcoinTestFramework):
             assert_raises_rpc_error(-1, "signmessage", self.nodes[0].signmessage, *param_list)
         # invalid key or address provided
         assert_raises_rpc_error(-5, "Invalid address", self.nodes[0].signmessage, "invalid_addr", message)
+        # only legacy addresses can sign
+        for address_type, error in (("bech32", "Address does not refer to key"), ("mweb", "MWEB addresses can't sign messages. Use a legacy address instead")):
+            assert_raises_rpc_error(-3, error, self.nodes[0].signmessage, self.nodes[0].getnewaddress(address_type=address_type), message)
 
 
 if __name__ == '__main__':

@@ -46,6 +46,7 @@ class MWEBWalletCoinControlTest(LitecoinTestFramework):
         self.test_createpsbt(funding_node, wallet_node, coins[:3])
         self.test_spent_input(funding_node, wallet_node, coins[-1])
         self.test_block_only_inputs(funding_node, wallet_node)
+        self.test_reused_address(funding_node, wallet_node)
 
     # Reject both forms of legacy seed rotation, preserve wallet state across restart,
     # and verify that an existing MWEB output still signs and confirms a spend.
@@ -629,6 +630,23 @@ class MWEBWalletCoinControlTest(LitecoinTestFramework):
             else:
                 result.add(('ltc', output['txid'], output['vout']))
         return result
+
+    def test_reused_address(self, funding_node, wallet_node):
+        self.log.info("listunspent shows which MWEB coins are on a reused address")
+        wallet_node.createwallet("avoid_reuse", avoid_reuse=True)
+        wallet = wallet_node.get_wallet_rpc("avoid_reuse")
+        address = wallet.getnewaddress(address_type='mweb')
+        for amount in (1, 2):
+            funding_node.sendtoaddress(address, amount)
+        self.generate(funding_node, 1)
+        coins = wallet.listunspent()
+        assert_equal([coin['reused'] for coin in coins], [False, False])
+
+        wallet.sendall(recipients=[funding_node.getnewaddress()], options={'inputs': [{'mweb_out': coins[0]['mweb_out']}]})
+        self.generate(wallet_node, 1)
+        coin, = wallet.listunspent()
+        assert_equal(coin['mweb_out'], coins[1]['mweb_out'])
+        assert_equal(coin['reused'], True)
 
 
 if __name__ == '__main__':

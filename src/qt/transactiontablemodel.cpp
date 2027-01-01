@@ -445,7 +445,7 @@ QVariant TransactionTableModel::addressColor(const wallet::WalletTxRecord *wtx) 
 
 QString TransactionTableModel::formatTxAmount(const wallet::WalletTxRecord *wtx, bool showUnconfirmed, BitcoinUnits::SeparatorStyle separators) const
 {
-    QString str = BitcoinUnits::format(walletModel->getOptionsModel()->getDisplayUnit(), wtx->credit + wtx->debit, false, separators);
+    QString str = BitcoinUnits::format(walletModel->getOptionsModel()->getDisplayUnit(), wtx->GetNet(), false, separators);
     if(showUnconfirmed)
     {
         if(!wtx->status.countsForBalance)

@@ -105,7 +105,6 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
                     {RPCResult::Type::STR_HEX, "hex", "hex-encoded witness data (if any)"},
                 }},
                 {RPCResult::Type::NUM, "sequence", /*optional=*/true, "The script sequence number"},
-                {RPCResult::Type::BOOL, "ismweb", /*optional=*/true, "If this is an MWEB input"},
                 {RPCResult::Type::STR_HEX, "output_id", /*optional=*/true, "The spent MWEB output identifier"},
                 {RPCResult::Type::STR_AMOUNT, "value", /*optional=*/true, "The MWEB amount disclosed by a switch opening in " + CURRENCY_UNIT},
             }},
@@ -125,7 +124,6 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
                     {RPCResult::Type::STR, "address", /*optional=*/true, "The Litecoin address (only if a well-defined address exists)"},
                 }},
                 {RPCResult::Type::STR_HEX, "output_id", /*optional=*/true, "The MWEB output identifier"},
-                {RPCResult::Type::BOOL, "ismweb", /*optional=*/true, "If this is an MWEB output"},
             }},
         }},
         {RPCResult::Type::ARR, "vkern", /*optional=*/true, "",
@@ -171,7 +169,7 @@ static std::vector<RPCArg> CreateTxDoc(bool allow_mweb = false)
             },
         },
         {"locktime", RPCArg::Type::NUM, RPCArg::Default{0}, "Raw locktime. Non-0 value also locktime-activates inputs"},
-        {"replaceable", RPCArg::Type::BOOL, RPCArg::Default{false}, "Marks this transaction as BIP125-replaceable.\n"
+        {"replaceable", RPCArg::Type::BOOL, RPCArg::Default{true}, "Marks this transaction as BIP125-replaceable.\n"
                 "Allows this transaction to be replaced by a transaction with higher fees. If provided, it is an error if explicit sequence numbers are incompatible."},
     };
 }
@@ -1964,6 +1962,10 @@ static RPCHelpMan converttopsbt()
     const bool try_no_witness = witness_specified ? !iswitness : true;
     if (!DecodeHexTx(tx, request.params[0].get_str(), try_no_witness, try_witness)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    }
+
+    if (!tx.mweb_tx.IsNull()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "converttopsbt does not support MWEB transaction hex; use createpsbt or walletcreatefundedpsbt for MWEB transaction drafts");
     }
 
     // Remove all scriptSigs and scriptWitnesses from inputs

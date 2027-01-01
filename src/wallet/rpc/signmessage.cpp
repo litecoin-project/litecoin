@@ -50,6 +50,10 @@ RPCHelpMan signmessage()
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
             }
 
+            if (std::holds_alternative<StealthAddress>(dest)) {
+                throw JSONRPCError(RPC_TYPE_ERROR, "MWEB addresses can't sign messages. Use a legacy address instead");
+            }
+
             const PKHash* pkhash = std::get_if<PKHash>(&dest);
             if (!pkhash) {
                 throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");

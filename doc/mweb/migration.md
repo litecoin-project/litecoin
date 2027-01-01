@@ -618,9 +618,9 @@ successful migration from silently dropping transaction history.
 Given a legacy MWEB-capable HD wallet, private keys enabled, no inactive HD chains, no imports, and no extra scripts.
 
 - Before migration: `1` `LegacyScriptPubKeyMan`.
-- After migration: `12` total `DescriptorScriptPubKeyMan`s in `m_spk_managers`.
+- After migration: `13` total `DescriptorScriptPubKeyMan`s in `m_spk_managers`.
 
-Active maps reference 9 of those 12:
+Active maps reference 10 of those 13:
 
 - `m_external_spk_managers`: `5`
   - `LEGACY`
@@ -629,11 +629,12 @@ Active maps reference 9 of those 12:
   - `BECH32M`
   - `MWEB`
 
-- `m_internal_spk_managers`: `4`
+- `m_internal_spk_managers`: `5`
   - `LEGACY`
   - `P2SH_SEGWIT`
   - `BECH32`
   - `BECH32M`
+  - `MWEB`
 
 Inactive/unreferenced by active maps: `3`
 
@@ -641,7 +642,7 @@ Inactive/unreferenced by active maps: `3`
 - migrated legacy external `combo(master_xpub/0'/0'/*)`
 - migrated legacy internal `combo(master_xpub/0'/1'/*)`
 
-Important nuance: the active external `MWEB` SPKM is the migrated legacy MWEB descriptor, not a newly created one.
+Important nuance: the active external `MWEB` SPKM is the migrated legacy MWEB descriptor, not a newly created one. The internal one for change is new.
 
 ## Compatibility Notes
 

@@ -5,6 +5,7 @@
 """Test the dumpwallet RPC."""
 import datetime
 import os
+import re
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -166,6 +167,9 @@ class WalletDumpTest(BitcoinTestFramework):
         assert_equal(dump_time_str, next(c for c in found_comments if c.startswith('# * Created on')))
         assert_equal(dump_best_block_1, next(c for c in found_comments if c.startswith('# * Best block')))
         assert_equal(dump_best_block_2, next(c for c in found_comments if c.startswith('#   mined on')))
+        view_keys = [c for c in found_comments if c.startswith('# mweb view keys: ')]
+        assert_equal(len(view_keys), 1)
+        assert re.fullmatch('# mweb view keys: [0-9a-f]{64} 0[23][0-9a-f]{64}', view_keys[0])
         assert_equal(found_legacy_addr, test_addr_count)  # all keys must be in the dump
         assert_equal(found_p2sh_segwit_addr, test_addr_count)  # all keys must be in the dump
         assert_equal(found_bech32_addr, test_addr_count)  # all keys must be in the dump
@@ -187,6 +191,7 @@ class WalletDumpTest(BitcoinTestFramework):
         assert_equal(dump_time_str, next(c for c in found_comments if c.startswith('# * Created on')))
         assert_equal(dump_best_block_1, next(c for c in found_comments if c.startswith('# * Best block')))
         assert_equal(dump_best_block_2, next(c for c in found_comments if c.startswith('#   mined on')))
+        assert_equal(view_keys, [c for c in found_comments if c.startswith('# mweb view keys: ')])
         assert_equal(found_legacy_addr, test_addr_count)  # all keys must be in the dump
         assert_equal(found_p2sh_segwit_addr, test_addr_count)  # all keys must be in the dump
         assert_equal(found_bech32_addr, test_addr_count)  # all keys must be in the dump
@@ -225,6 +230,17 @@ class WalletDumpTest(BitcoinTestFramework):
         w3.unloadwallet()
         self.nodes[0].loadwallet("w3")
         w3.dumpwallet(os.path.join(self.nodes[0].datadir, "w3.dump"))
+
+        self.log.info("Test dumpwallet with keys that have no address of the default type")
+        for address_type in ["bech32m", "mweb"]:
+            self.restart_node(0, extra_args=["-keypool=1", f"-addresstype={address_type}"])
+            self.nodes[0].createwallet(f"no_{address_type}", blank=True)
+            wallet = self.nodes[0].get_wallet_rpc(f"no_{address_type}")
+            wallet.importwallet(wallet_unenc_dump)
+            dump = os.path.join(self.nodes[0].datadir, f"no_{address_type}.dump")
+            wallet.dumpwallet(dump)
+            with open(dump, encoding="utf8") as f:
+                assert f.read().endswith("# End of dump\n")
 
 if __name__ == '__main__':
     WalletDumpTest().main()

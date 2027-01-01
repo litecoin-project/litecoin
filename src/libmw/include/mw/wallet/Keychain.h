@@ -61,6 +61,7 @@ public:
     SecretKey GetSenderSigningKey(uint64_t index) const;
 
     bool HasSpendPubKey() const noexcept { return m_spendPubkey.has_value(); }
+    const std::optional<PublicKey>& GetSpendPubKey() const noexcept { return m_spendPubkey; }
     bool HasSpendSecret() const noexcept { return m_spendSecret.has_value(); }
 
 	// Clears the spend secret from memory, effectively making this a watch-only keychain.

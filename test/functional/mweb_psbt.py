@@ -86,6 +86,13 @@ class MWEBPsbtTest(LitecoinTestFramework):
             node0.fundrawtransaction,
             node0_to_node1_hex,
         )
+        assert_raises_rpc_error(
+            -8,
+            "converttopsbt does not support MWEB transaction hex",
+            node0.converttopsbt,
+            node0_to_node1_hex,
+            True,
+        )
         self.generate(node0, 1, sync_fun=self.sync_all)
 
         utxos = node1.listunspent(addresses=[node1_mweb_addr])

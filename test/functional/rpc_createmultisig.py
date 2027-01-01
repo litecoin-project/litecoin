@@ -135,6 +135,13 @@ class RpcCreateMultiSigTest(BitcoinTestFramework):
         pubs = [self.nodes[1].getaddressinfo(addr)["pubkey"] for addr in addresses]
         assert_raises_rpc_error(-5, "Bech32m multisig addresses cannot be created with legacy wallets", self.nodes[0].addmultisigaddress, 2, pubs, "", "bech32m")
 
+        # The default address type of the wallet is checked too
+        for address_type, error in (("bech32m", "Bech32m multisig addresses cannot be created with legacy wallets"), ("mweb", "Cannot create MWEB multisig addresses")):
+            self.restart_node(0, extra_args=[*self.extra_args[0], f"-addresstype={address_type}"])
+            assert_raises_rpc_error(-5, error, self.nodes[0].addmultisigaddress, 2, pubs)
+        self.restart_node(0)
+        self.connect_nodes(1, 0)
+
     def checkbalances(self):
         node0, node1, node2 = self.nodes
         self.generate(node0, COINBASE_MATURITY)

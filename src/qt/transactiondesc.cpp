@@ -207,8 +207,10 @@ QString TransactionDesc::toHTML(interfaces::Node& node, interfaces::Wallet& wall
         html.AddMultiLine(tr("Comment"), GUIUtil::HtmlEscape(wtx.value_map["comment"], true));
 
     html.AddField(tr("Transaction ID"), rec->GetTxHash().ToString());
-    html.AddField(tr("Transaction total size"), QString::number(wtx.tx->GetTotalSize()) + " bytes");
-    html.AddField(tr("Transaction virtual size"), QString::number(GetVirtualTransactionSize(*wtx.tx)) + " bytes");
+    if (!wtx.tx->IsNull() || wtx.tx->HasMWEBTx()) { // The wallet knows some MWEB coins only from a block
+        html.AddField(tr("Transaction total size"), QString::number(wtx.tx->GetTotalSize()) + " bytes");
+        html.AddField(tr("Transaction virtual size"), QString::number(GetVirtualTransactionSize(*wtx.tx)) + " bytes");
+    }
     if (wtx.tx->HasMWEBTx()) {
         html.AddField(tr("Transaction MWEB weight"), QString::number(wtx.tx->mweb_tx.GetMWEBWeight()));
     }

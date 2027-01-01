@@ -225,6 +225,13 @@ class ConfArgsTest(BitcoinTestFramework):
         ]):
             self.nodes[0].setmocktime(start + 65)
 
+    def test_invalid_ports(self):
+        self.log.info('Test that invalid ports are refused')
+        self.stop_node(0)
+        for option in ['-port', '-rpcport']:
+            for port in ['', '0', '-1', '65536', 'abc', '80a']:
+                self.nodes[0].assert_start_raises_init_error([f'{option}={port}'], f"Error: Invalid port specified in {option}: '{port}'")
+
     def run_test(self):
         self.test_log_buffer()
         self.test_args_log()
@@ -233,6 +240,7 @@ class ConfArgsTest(BitcoinTestFramework):
 
         self.test_config_file_parser()
         self.test_invalid_command_line_options()
+        self.test_invalid_ports()
 
         # Remove the -datadir argument so it doesn't override the config file
         self.nodes[0].args = [arg for arg in self.nodes[0].args if not arg.startswith("-datadir")]

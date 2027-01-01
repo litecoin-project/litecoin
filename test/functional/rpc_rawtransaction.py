@@ -221,6 +221,14 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "Invalid parameter, key-value pair must contain exactly one key", self.nodes[0].createrawtransaction, [], [{'a': 1, 'b': 2}])
         assert_raises_rpc_error(-8, "Invalid parameter, key-value pair not an object as expected", self.nodes[0].createrawtransaction, [], [['key-value pair1'], ['2']])
 
+        # Test that `createrawtransaction` and `createpsbt` signal RBF by default, and that the help says so
+        node = self.nodes[0]
+        inputs = [{'txid': TXID, 'vout': 0}]
+        assert_equal(node.decoderawtransaction(node.createrawtransaction(inputs, {}))['vin'][0]['sequence'], MAX_BIP125_RBF_SEQUENCE)
+        assert_equal(node.decodepsbt(node.createpsbt(inputs, {}))['inputs'][0]['sequence'], MAX_BIP125_RBF_SEQUENCE)
+        for rpc in ('createrawtransaction', 'createpsbt'):
+            assert 'replaceable (boolean, optional, default=true)' in ' '.join(node.help(rpc).split())
+
         # Test `createrawtransaction` mismatch between sequence number(s) and `replaceable` option
         assert_raises_rpc_error(-8, "Invalid parameter combination: Sequence number(s) contradict replaceable option",
                                 self.nodes[0].createrawtransaction, [{'txid': TXID, 'vout': 0, 'sequence': MAX_BIP125_RBF_SEQUENCE+1}], {}, 0, True)
