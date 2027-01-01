@@ -53,7 +53,7 @@ private:
 
     void AddInputs(const std::vector<AnyWalletUTXO>& shuffled_inputs);
     std::optional<util::Error> AddOutputs(const SelectionResult& selection_result, ChangeReservations& reservations) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
-    std::optional<util::Error> AddChangeOutput(const SelectionResult& selection_result, ChangeReservations& reservations);
+    std::optional<util::Error> AddChangeOutput(const SelectionResult& selection_result, ChangeReservations& reservations) EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     std::optional<util::Error> AddPeginOutput() EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     std::optional<util::Error> UpdatePeginOutput() EXCLUSIVE_LOCKS_REQUIRED(m_wallet.cs_wallet);
     void GrowChangeBy(const CAmount growth_amount);

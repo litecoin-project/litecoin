@@ -178,7 +178,8 @@ RPCHelpMan importprivkey()
             // We don't know which corresponding address will be used;
             // label all new addresses, and label existing addresses if a
             // label was passed.
-            const std::optional<SecretKey> scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
+            std::optional<SecretKey> scan_secret;
+            if (pwallet->CanSupportFeature(FEATURE_MWEB)) scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
             for (const auto& dest : GetAllDestinationsForKey(pubkey, scan_secret.value_or(SecretKey::Null()))) {
                 if (!request.params[1].isNull() || !pwallet->FindAddressBookEntry(dest)) {
                     pwallet->SetAddressBook(dest, strLabel, "receive");
@@ -466,7 +467,8 @@ RPCHelpMan importpubkey()
         LOCK(pwallet->cs_wallet);
 
         std::set<GenericAddress> script_pub_keys;
-        const std::optional<SecretKey> scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
+        std::optional<SecretKey> scan_secret;
+        if (pwallet->CanSupportFeature(FEATURE_MWEB)) scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
         for (const auto& dest : GetAllDestinationsForKey(pubKey, scan_secret.value_or(SecretKey::Null()))) {
             script_pub_keys.insert(GenericAddress(dest));
         }

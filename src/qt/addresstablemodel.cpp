@@ -381,6 +381,7 @@ QString AddressTableModel::addRow(const QString &type, const QString &label, con
             op_dest = walletModel->wallet().getNewDestination(address_type, strLabel);
             if (!op_dest) {
                 editStatus = KEY_GENERATION_FAILURE;
+                m_edit_error = QString::fromStdString(util::ErrorString(op_dest).translated);
                 return QString();
             }
         }

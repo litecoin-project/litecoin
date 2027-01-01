@@ -7,12 +7,16 @@
 #include <mweb/mweb_wallet.h>
 #include <mw/models/tx/Output.h>
 #include <psbt.h>
+#include <rpc/server.h>
 #include <script/descriptor.h>
 #include <test/util/setup_common.h>
 #include <tinyformat.h>
 #include <util/system.h>
+#include <validation.h>
+#include <wallet/context.h>
 #include <wallet/reserve.h>
 #include <wallet/scriptpubkeyman.h>
+#include <wallet/spend.h>
 #include <wallet/test/psbt_test_utils.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
@@ -28,6 +32,9 @@
 #include <vector>
 
 namespace wallet {
+RPCHelpMan importprivkey();
+RPCHelpMan importpubkey();
+
 namespace {
 
 class ToggleFailBatch : public DatabaseBatch
@@ -443,6 +450,87 @@ BOOST_AUTO_TEST_CASE(LegacyKeychainReservesChangeAndPeginAddresses)
     const StealthAddress& receive = std::get<StealthAddress>(*destination);
     BOOST_CHECK(receive == keychain->DeriveAddress(2));
     BOOST_CHECK(keychain->LookupAddressIndex(receive) == 2U);
+}
+
+// A legacy wallet from before MWEB can't find coins on an MWEB address, so it must not give one out before it's upgraded.
+BOOST_AUTO_TEST_CASE(OldWalletNeedsUpgradeForMWEB)
+{
+    const auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    BOOST_REQUIRE(wallet->LoadWallet() == DBErrors::LOAD_OK);
+    wallet->SetupLegacyScriptPubKeyMan();
+    WITH_LOCK(wallet->cs_wallet, wallet->LoadMinVersion(FEATURE_PRE_SPLIT_KEYPOOL));
+    SetNewSeed(*wallet);
+    LegacyScriptPubKeyMan& spk_man = LegacySPKM(*wallet);
+    BOOST_REQUIRE(WITH_LOCK(spk_man.cs_KeyStore, return spk_man.AddKeyPubKey(coinbaseKey, coinbaseKey.GetPubKey())));
+    CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey())); // The first coinbase is mature now
+    {
+        const CBlockIndex* tip = WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip());
+        WITH_LOCK(wallet->cs_wallet, wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash()));
+        WalletRescanReserver reserver(*wallet);
+        BOOST_REQUIRE(reserver.reserve());
+        const auto scan = wallet->ScanForWalletTransactions(Params().GetConsensus().hashGenesisBlock, /*start_height=*/0, /*max_height=*/{}, reserver, /*fUpdate=*/false, /*save_progress=*/false);
+        BOOST_REQUIRE(scan.status == CWallet::ScanResult::SUCCESS);
+    }
+
+    // These return the error, or an empty string if it worked
+    const auto receive = [&](OutputType type) { return util::ErrorString(wallet->GetNewDestination(type, "")).original; };
+    const auto change = [&](OutputType type) { return util::ErrorString(wallet->GetNewChangeDestination(type)).original; };
+    const auto pay = [&](const CTxDestination& destination) {
+        CCoinControl control;
+        control.m_feerate = CFeeRate{10000};
+        return util::ErrorString(CreateTransaction(*wallet, {{destination, COIN, /*fSubtractFeeFromAmount=*/false}}, /*change_pos=*/-1, control, std::nullopt, std::nullopt, /*sign=*/true)).original;
+    };
+
+    // All addresses of a used keypool key or an imported key go into the address book
+    const auto is_mweb = [](const CTxDestination& destination) { return std::holds_alternative<StealthAddress>(destination); };
+    const auto mark_used_lists_mweb = [&] {
+        LOCK2(wallet->cs_wallet, spk_man.cs_KeyStore);
+        const auto used = spk_man.MarkUnusedAddresses(GenericAddress{PKHash{spk_man.GetAllReserveKeys().begin()->first}});
+        BOOST_CHECK(!used.empty());
+        return std::any_of(used.begin(), used.end(), [&](const WalletDestination& address) { return is_mweb(address.dest); });
+    };
+    WalletContext context;
+    context.args = &m_args;
+    AddWallet(context, wallet);
+    const auto import_lists_mweb = [&](bool private_key) {
+        CKey key;
+        key.MakeNewKey(/*fCompressed=*/true);
+        const std::string label{key.GetPubKey().GetID().ToString()};
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(private_key ? EncodeSecret(key) : HexStr(key.GetPubKey()));
+        request.params.push_back(label);
+        request.params.push_back(false);
+        (private_key ? importprivkey() : importpubkey()).HandleRequest(request);
+        LOCK(wallet->cs_wallet);
+        const auto addresses = wallet->ListAddrBookAddresses(CWallet::AddrBookFilter{label});
+        BOOST_CHECK(!addresses.empty());
+        return std::any_of(addresses.begin(), addresses.end(), is_mweb);
+    };
+
+    const std::string too_old{"This wallet is too old for MWEB. Use the upgradewallet RPC to upgrade it first."};
+    BOOST_CHECK_EQUAL(receive(OutputType::MWEB), too_old);
+    BOOST_CHECK_EQUAL(change(OutputType::MWEB), too_old);
+    BOOST_CHECK_EQUAL(pay(StealthAddress::Random()), too_old);
+    BOOST_CHECK_EQUAL(receive(OutputType::BECH32), "");
+    BOOST_CHECK_EQUAL(change(OutputType::BECH32), "");
+    BOOST_CHECK_EQUAL(pay(PKHash{}), "");
+    BOOST_CHECK(!mark_used_lists_mweb());
+    BOOST_CHECK(!import_lists_mweb(/*private_key=*/true));
+    BOOST_CHECK(!import_lists_mweb(/*private_key=*/false));
+
+    bilingual_str error;
+    BOOST_REQUIRE(wallet->UpgradeWallet(FEATURE_LATEST, error));
+    BOOST_CHECK_EQUAL(change(OutputType::MWEB), "");
+    BOOST_CHECK_EQUAL(pay(StealthAddress::Random()), "");
+    const auto destination = wallet->GetNewDestination(OutputType::MWEB, "");
+    BOOST_REQUIRE(destination);
+    BOOST_CHECK(Keychain(*wallet)->LookupAddressIndex(std::get<StealthAddress>(*destination)));
+    BOOST_CHECK(mark_used_lists_mweb());
+    BOOST_CHECK(import_lists_mweb(/*private_key=*/true));
+    BOOST_CHECK(import_lists_mweb(/*private_key=*/false));
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
 // A converted old wallet must find coins on its MWEB addresses, also on one that it already had before.

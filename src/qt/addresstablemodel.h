@@ -80,6 +80,9 @@ public:
 
     EditStatus getEditStatus() const { return editStatus; }
 
+    /** Why the wallet didn't give a new receiving address (#KEY_GENERATION_FAILURE) */
+    QString getEditError() const { return m_edit_error; }
+
     OutputType GetDefaultAddressType() const;
 
 private:
@@ -87,6 +90,7 @@ private:
     AddressTablePriv *priv = nullptr;
     QStringList columns;
     EditStatus editStatus = OK;
+    QString m_edit_error;
 
     /** Look up address book data given an address string. */
     bool getAddressData(const QString &address, std::string* name, std::string* purpose) const;

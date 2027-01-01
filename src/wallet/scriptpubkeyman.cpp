@@ -58,6 +58,11 @@ util::Result<CTxDestination> LegacyScriptPubKeyMan::GetNewDestination(const Outp
     }
     assert(type != OutputType::BECH32M);
 
+    // The MWEB keychain isn't loaded before the upgrade, so the wallet wouldn't see any coins there.
+    if (type == OutputType::MWEB && !m_storage.CanSupportFeature(FEATURE_MWEB)) {
+        return util::Error{_("This wallet is too old for MWEB. Use the upgradewallet RPC to upgrade it first.")};
+    }
+
     if (type == OutputType::MWEB && !IsHDEnabled()) {
         return util::Error{_("Error: MWEB addresses require an HD wallet")};
     }
@@ -367,6 +372,11 @@ util::Result<CTxDestination> LegacyScriptPubKeyMan::GetReservedDestination(const
     }
     assert(type != OutputType::BECH32M);
 
+    // The MWEB keychain isn't loaded before the upgrade, so the wallet wouldn't see any coins there.
+    if (type == OutputType::MWEB && !m_storage.CanSupportFeature(FEATURE_MWEB)) {
+        return util::Error{_("This wallet is too old for MWEB. Use the upgradewallet RPC to upgrade it first.")};
+    }
+
     if (type == OutputType::MWEB && !IsHDEnabled()) {
         return util::Error{_("Error: MWEB addresses require an HD wallet")};
     }
@@ -427,7 +437,7 @@ std::vector<WalletDestination> LegacyScriptPubKeyMan::MarkUnusedAddresses(const 
             for (const auto& keypool : MarkReserveKeysAsUsed(mi->second)) {
                 // derive all possible destinations as any of them could have been used
                 for (const auto& type : LEGACY_OUTPUT_TYPES) {
-                    if (type == OutputType::MWEB && !scan_secret) {
+                    if (type == OutputType::MWEB && (!scan_secret || !m_storage.CanSupportFeature(FEATURE_MWEB))) {
                         continue;
                     }
 

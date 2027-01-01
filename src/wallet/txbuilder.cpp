@@ -608,6 +608,9 @@ std::optional<util::Error> TxBuilder::AddChangeOutput(const SelectionResult& sel
                         m_change.script_or_address = GenericAddress(*destination);
                     }
                 } else {
+                    if (!m_wallet.CanSupportFeature(FEATURE_MWEB)) {
+                        return util::Error{_("This wallet is too old for MWEB. Use the upgradewallet RPC to upgrade it first.")};
+                    }
                     StealthAddress change_address;
                     if (!m_wallet.GetMWWallet()->GetStealthAddress(mw::CHANGE_INDEX, change_address)) {
                         return util::Error{_("Failed to retrieve change stealth address")};

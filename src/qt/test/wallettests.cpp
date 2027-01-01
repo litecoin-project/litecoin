@@ -54,6 +54,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -953,6 +954,32 @@ void TestSendCoinsCreateUnsigned(WalletModel& wallet_model, CWallet& wallet, Cli
     QVERIFY(client_model.getOptionsModel()->setOption(OptionsModel::EnablePSBTControls, false));
 }
 
+// The Receive tab must say why a wallet from before MWEB can't make an MWEB address.
+void TestReceiveWithOldWallet(interfaces::Node& node, ClientModel& client_model, const PlatformStyle* platform_style)
+{
+    const auto wallet = std::make_shared<CWallet>(node.context()->chain.get(), "old", gArgs, CreateMockWalletDatabase());
+    wallet->LoadWallet();
+    wallet->SetupLegacyScriptPubKeyMan();
+    WITH_LOCK(wallet->cs_wallet, wallet->LoadMinVersion(wallet::FEATURE_PRE_SPLIT_KEYPOOL));
+    auto* spk_man = wallet->GetLegacyScriptPubKeyMan();
+    WITH_LOCK(spk_man->cs_KeyStore, spk_man->SetHDSeed(spk_man->GenerateNewSeed()));
+
+    WalletContext& context = *node.walletLoader().context();
+    AddWallet(context, wallet);
+    WalletModel wallet_model(interfaces::MakeWallet(context, wallet), client_model, platform_style);
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+
+    ReceiveCoinsDialog dialog(platform_style);
+    dialog.setModel(&wallet_model);
+    auto* address_type = dialog.findChild<QComboBox*>("addressType");
+    address_type->setCurrentIndex(address_type->findData(static_cast<int>(OutputType::MWEB)));
+    QString message;
+    AnswerMessageBox(QMessageBox::Ok, &message);
+    dialog.findChild<QPushButton*>("receiveButton")->click();
+    QVERIFY(message.contains("upgradewallet"));
+    QCOMPARE(wallet_model.getRecentRequestsTableModel()->rowCount({}), 0);
+}
+
 //! Wallet widgets must display correct sends, balances and PSBTs, manage payment requests, and honor MWEB selections.
 //
 // Test widgets can be debugged interactively calling show() on them and
@@ -1169,6 +1196,7 @@ void TestGUI(interfaces::Node& node)
     TestPSBTReviewOfUnverifiableMWEB(clientModel);
     TestPSBTPeginThroughForeignKernel(walletModel, *wallet, clientModel);
     TestSendCoinsCreateUnsigned(walletModel, *wallet, clientModel, platformStyle.get());
+    TestReceiveWithOldWallet(node, clientModel, platformStyle.get());
 }
 
 //! Another thread can add a wallet while the GUI thread is busy.
