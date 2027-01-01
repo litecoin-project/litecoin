@@ -528,6 +528,58 @@ BOOST_AUTO_TEST_CASE(LockAndUnlockPreserveScanDerivedSequence)
     BOOST_CHECK_EQUAL(ReadSenderIndex(m_wallet, master_scan_keyid), 3U);
 }
 
+// A v0.21 wallet with a passphrase has no spend pubkey until it's unlocked once, but still has to recognize its change.
+BOOST_AUTO_TEST_CASE(LockedV21WalletRecognizesChange)
+{
+    const SecureString passphrase{"mweb-keychain-passphrase"};
+    const util::Result<CTxDestination> destination = m_wallet.GetNewDestination(OutputType::MWEB, "");
+    BOOST_REQUIRE(destination);
+    BOOST_REQUIRE(std::holds_alternative<StealthAddress>(*destination));
+
+    mw::WalletCoin receive_coin;
+    receive_coin.address = std::get<StealthAddress>(*destination);
+    receive_coin.address_index = 2;
+    mw::WalletCoin change_coin;
+    change_coin.address = Keychain(m_wallet)->DeriveAddress(mw::CHANGE_INDEX);
+    change_coin.address_index = mw::CHANGE_INDEX;
+
+    BOOST_REQUIRE(m_wallet.EncryptWallet(passphrase));
+    BOOST_REQUIRE(m_wallet.IsLocked());
+    LegacyScriptPubKeyMan& spk_man = LegacySPKM(m_wallet);
+    {
+        LOCK(spk_man.cs_KeyStore);
+        CHDChain v21_chain = spk_man.GetHDChain();
+        v21_chain.nVersion = CHDChain::VERSION_HD_MWEB_WATCH;
+        v21_chain.mweb_spend_pubkey.reset();
+        spk_man.LoadHDChain(v21_chain);
+        spk_man.LoadMWEBKeychain();
+    }
+    BOOST_REQUIRE(!Keychain(m_wallet)->HasSpendPubKey());
+    BOOST_CHECK(m_wallet.GetMWWallet()->IsChange(change_coin));
+    BOOST_CHECK(!m_wallet.GetMWWallet()->IsChange(receive_coin));
+
+    BOOST_REQUIRE(m_wallet.Unlock(passphrase));
+    BOOST_REQUIRE(Keychain(m_wallet)->HasSpendPubKey());
+    BOOST_CHECK(m_wallet.GetMWWallet()->IsChange(change_coin));
+    BOOST_CHECK(!m_wallet.GetMWWallet()->IsChange(receive_coin));
+}
+
+// v0.21 could replace the seed of a wallet with MWEB coins. The change address of the old seed is still change.
+BOOST_AUTO_TEST_CASE(ReplacedSeedKeepsItsChangeAddress)
+{
+    const util::Result<CTxDestination> destination = m_wallet.GetNewDestination(OutputType::MWEB, "");
+    BOOST_REQUIRE(destination);
+    BOOST_REQUIRE(std::holds_alternative<StealthAddress>(*destination));
+    const StealthAddress old_change = Keychain(m_wallet)->DeriveAddress(mw::CHANGE_INDEX);
+
+    SetNewSeed(m_wallet);
+    const StealthAddress new_change = Keychain(m_wallet)->DeriveAddress(mw::CHANGE_INDEX);
+    BOOST_REQUIRE(new_change != old_change);
+    BOOST_CHECK(m_wallet.GetMWWallet()->IsChange(old_change));
+    BOOST_CHECK(m_wallet.GetMWWallet()->IsChange(new_change));
+    BOOST_CHECK(!m_wallet.GetMWWallet()->IsChange(std::get<StealthAddress>(*destination)));
+}
+
 // Sender indices are keyed by the master scan key, so rotating away and back resumes each seed's independent sequence.
 BOOST_AUTO_TEST_CASE(SeedRotationKeepsSenderSequencesIndependent)
 {

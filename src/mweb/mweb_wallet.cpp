@@ -201,6 +201,11 @@ bool Wallet::IsChange(const StealthAddress& address) const
             if (keychain && keychain->HasSpendPubKey() && keychain->DeriveAddress(mw::CHANGE_INDEX) == address) {
                 return true;
             }
+            // A wallet from v0.21 can't derive addresses until it's unlocked once, and it can have keys
+            // from an older seed (sethdseed). The index that's stored with the key works for both.
+            if (keychain && !desc_spk_man && keychain->LookupAddressIndex(address) == mw::CHANGE_INDEX) {
+                return true;
+            }
         }
     }
     return false;
