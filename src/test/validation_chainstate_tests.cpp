@@ -170,4 +170,15 @@ BOOST_FIXTURE_TEST_CASE(chainstate_update_tip, TestChain100Setup)
     BOOST_CHECK_EQUAL(curr_tip, ::g_best_block);
 }
 
+//! A node that is stopped during -reindex, before it has read the first block
+//! file, flushes a chainstate without any block files.
+BOOST_AUTO_TEST_CASE(flush_without_block_files)
+{
+    Chainstate& chainstate = WITH_LOCK(::cs_main, return m_node.chainman->InitializeChainstate(m_node.mempool.get()));
+    chainstate.InitCoinsDB(/*cache_size_bytes=*/1 << 20, /*in_memory=*/true, /*should_wipe=*/false);
+    WITH_LOCK(::cs_main, chainstate.InitCoinsCache(1 << 20));
+    BOOST_CHECK(WITH_LOCK(::cs_main, return chainstate.CanFlushToDisk()));
+    chainstate.ForceFlushStateToDisk();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
