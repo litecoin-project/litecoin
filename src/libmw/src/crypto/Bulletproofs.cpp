@@ -72,14 +72,17 @@ bool Bulletproofs::BatchVerify(const std::vector<ProofData>& proofs)
 
     std::vector<secp256k1_pedersen_commitment*> commitmentPointers = VectorUtil::ToPointerVec(secpCommitments);
 
+    // Only lock once. If a thread that already has the read lock asks for it again while Generate() waits for the write
+    // lock, both can wait for each other forever.
+    const auto context_reader = BP_CONTEXT.Read();
     secp256k1_scratch_space* pScratchSpace = secp256k1_scratch_space_create(
-        BP_CONTEXT.Read()->Get(),
+        context_reader->Get(),
         SCRATCH_SPACE_SIZE
     );
     const int result = secp256k1_bulletproof_rangeproof_verify_multi(
-        BP_CONTEXT.Read()->Get(),
+        context_reader->Get(),
         pScratchSpace,
-        BP_CONTEXT.Read()->GetGenerators(),
+        context_reader->GetGenerators(),
         bulletproofPointers.data(),
         secpCommitments.size(),
         PROOF_LEN,
@@ -91,7 +94,7 @@ bool Bulletproofs::BatchVerify(const std::vector<ProofData>& proofs)
         extraData.data(),
         extraDataLen.data()
     );
-    secp256k1_scratch_space_destroy(BP_CONTEXT.Read()->Get(), pScratchSpace);
+    secp256k1_scratch_space_destroy(context_reader->Get(), pScratchSpace);
 
     if (result == 1) {
         auto cache_writer = CACHE.Write();
