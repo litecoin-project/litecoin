@@ -3894,6 +3894,13 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
         }
     }
 
+    // Wallets from before MWEB are only upgraded if upgradewallet is called. Without it, they miss MWEB coins,
+    // for example if an old backup was restored.
+    const LegacyScriptPubKeyMan* legacy_spk_man = walletInstance->GetLegacyScriptPubKeyMan();
+    if (legacy_spk_man && legacy_spk_man->IsHDEnabled() && !WITH_LOCK(walletInstance->cs_wallet, return walletInstance->CanSupportFeature(FEATURE_MWEB))) {
+        warnings.push_back(strprintf(_("%s is too old for MWEB, so its balance doesn't include any MWEB coins. To find them, use the upgradewallet RPC and then the rescanblockchain RPC."), walletFile));
+    }
+
     if (!args.GetArg("-addresstype", "").empty()) {
         std::optional<OutputType> parsed = ParseOutputType(args.GetArg("-addresstype", ""));
         if (!parsed) {

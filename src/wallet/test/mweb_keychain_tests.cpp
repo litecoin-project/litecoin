@@ -573,6 +573,39 @@ BOOST_AUTO_TEST_CASE(OldWalletFindsMWEBCoinsAfterMigration)
     }
 }
 
+// An old wallet must not hide that it can't find MWEB coins.
+BOOST_AUTO_TEST_CASE(OldWalletWarnsAboutMWEB)
+{
+    for (const int version : {FEATURE_PRE_SPLIT_KEYPOOL, FEATURE_MWEB}) {
+        auto database = CreateMockWalletDatabase();
+        {
+            CKey seed;
+            seed.MakeNewKey(/*fCompressed=*/true);
+            CKeyMetadata metadata;
+            metadata.hdKeypath = "s";
+            CHDChain chain;
+            chain.nVersion = CHDChain::VERSION_HD_CHAIN_SPLIT;
+            chain.seed_id = metadata.hd_seed_id = seed.GetPubKey().GetID();
+            WalletBatch batch(*database);
+            BOOST_REQUIRE(batch.WriteMinVersion(version));
+            BOOST_REQUIRE(batch.WriteKey(seed.GetPubKey(), seed.GetPrivKey(), metadata));
+            BOOST_REQUIRE(batch.WriteHDChain(chain));
+        }
+        WalletContext context;
+        context.args = &m_args;
+        context.chain = m_node.chain.get();
+        bilingual_str error;
+        std::vector<bilingual_str> warnings;
+        const auto wallet = CWallet::Create(context, "old", std::move(database), /*wallet_creation_flags=*/0, error, warnings);
+        BOOST_REQUIRE(wallet);
+        BOOST_CHECK_EQUAL(wallet->GetVersion(), version);
+        BOOST_CHECK_EQUAL(std::any_of(warnings.begin(), warnings.end(), [](const bilingual_str& warning) {
+            return warning.original.find("is too old for MWEB") != std::string::npos;
+        }), version < FEATURE_MWEB);
+        wallet->m_chain_notifications_handler.reset();
+    }
+}
+
 // Sender keys are deterministic, unique, and durably advance the per-keychain sequence before being returned.
 BOOST_AUTO_TEST_CASE(SenderKeysAdvanceAndPersistSequentially)
 {
