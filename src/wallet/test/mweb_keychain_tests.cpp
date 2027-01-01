@@ -19,11 +19,13 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace wallet {
 namespace {
@@ -441,6 +443,46 @@ BOOST_AUTO_TEST_CASE(LegacyKeychainReservesChangeAndPeginAddresses)
     const StealthAddress& receive = std::get<StealthAddress>(*destination);
     BOOST_CHECK(receive == keychain->DeriveAddress(2));
     BOOST_CHECK(keychain->LookupAddressIndex(receive) == 2U);
+}
+
+// A converted old wallet must find coins on its MWEB addresses, also on one that it already had before.
+BOOST_AUTO_TEST_CASE(OldWalletFindsMWEBCoinsAfterMigration)
+{
+    KeypoolArgGuard keypool(5);
+    for (const bool has_address : {false, true}) {
+        CWallet wallet(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+        BOOST_REQUIRE(wallet.LoadWallet() == DBErrors::LOAD_OK);
+        wallet.SetupLegacyScriptPubKeyMan();
+        LOCK(wallet.cs_wallet);
+        wallet.LoadMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+        SetNewSeed(wallet);
+        BOOST_REQUIRE(LegacySPKM(wallet).TopUp());
+
+        std::vector<CTxDestination> addresses;
+        if (has_address) {
+            CPubKey pubkey;
+            BOOST_REQUIRE(LegacySPKM(wallet).GetPubKey(LegacySPKM(wallet).GetAllReserveKeys().begin()->first, pubkey));
+            addresses.push_back(GetDestinationForKey(pubkey, OutputType::MWEB, *Assert(LegacySPKM(wallet).GetScanSecret())));
+            BOOST_REQUIRE(wallet.SetAddressBook(addresses.back(), "", "receive"));
+        }
+
+        bilingual_str error;
+        auto data = wallet.GetDescriptorsForLegacy(error);
+        BOOST_REQUIRE(data);
+        BOOST_REQUIRE(wallet.ApplyMigrationData(*data, error));
+        BOOST_CHECK(wallet.CanSupportFeature(FEATURE_MWEB));
+
+        const auto destination = wallet.GetNewDestination(OutputType::MWEB, "");
+        BOOST_REQUIRE(destination);
+        addresses.push_back(*destination);
+        for (const CTxDestination& address : addresses) {
+            const auto managers = wallet.GetAllScriptPubKeyMans();
+            BOOST_CHECK(std::any_of(managers.begin(), managers.end(), [&](ScriptPubKeyMan* manager) {
+                const mw::Keychain::Ptr keychain = manager->GetMWEBKeychain();
+                return keychain && keychain->LookupAddressIndex(std::get<StealthAddress>(address));
+            }));
+        }
+    }
 }
 
 // Sender keys are deterministic, unique, and durably advance the per-keychain sequence before being returned.

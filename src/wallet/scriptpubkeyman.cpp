@@ -3325,10 +3325,7 @@ void DescriptorScriptPubKeyMan::LoadMWEBKeychain()
         return;
     }
 
-    if (!m_storage.CanSupportFeature(FEATURE_MWEB)) {
-        return;
-    }
-    
+    // Don't check the wallet version here: migratewallet keeps the version of an old legacy wallet.
     // An explicitly imported descriptor supplies its own keys, even in a blank wallet.
     FlatSigningProvider provider;
     provider.keys = GetKeys();

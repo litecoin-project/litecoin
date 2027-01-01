@@ -83,7 +83,7 @@ These records are not owned by a specific script-pub-key manager:
 | Record type | Meaning | Migration behavior |
 |-------------|---------|--------------------|
 | `version` | Wallet client version record. | Retained. |
-| `minversion` | Minimum wallet feature version. | Retained. |
+| `minversion` | Minimum wallet feature version. | Retained. Raised to the MWEB version if it was older. |
 | `flags` | Wallet flags. | Retained and updated to include `WALLET_FLAG_DESCRIPTORS`. |
 | `settings` | Wallet settings. | Retained. |
 | `bestblock` | Best block locator. | Retained. |

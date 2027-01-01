@@ -4508,7 +4508,8 @@ void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key, const s
                         if (!desc_spk_man) continue;
                         LOCK(desc_spk_man->cs_desc_man);
                         const auto& desc_type = desc_spk_man->GetWalletDescriptor().descriptor->GetOutputType();
-                        if (desc_type && *desc_type == OutputType::MWEB && desc_spk_man->IsMWEBInternal() == internal) {
+                        const bool is_range = desc_spk_man->GetWalletDescriptor().descriptor->IsRange(); // A single address can't give out new ones
+                        if (desc_type && *desc_type == OutputType::MWEB && is_range && desc_spk_man->IsMWEBInternal() == internal) {
                             existing_mweb_id = id;
                             break;
                         }
