@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <assert.h>
+#include <exception>
 #include <optional>
 
 using interfaces::FoundBlock;
@@ -917,6 +918,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     if (!crypter.Encrypt(_vMasterKey, kMasterKey.vchCryptedKey))
         return false;
 
+    std::exception_ptr error;
     {
         LOCK(cs_wallet);
         WalletBatch* encrypted_batch = new WalletBatch(GetDatabase());
@@ -959,11 +961,16 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         encrypted_batch = nullptr;
 
         Lock();
-        Unlock(strWalletPassphrase);
+        try {
+            Unlock(strWalletPassphrase);
 
-        // If we are using descriptors, make new descriptors with a new seed
-        if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
-           SetupDescriptorScriptPubKeyMans();
+            // If we are using descriptors, make new descriptors with a new seed
+            if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
+                SetupDescriptorScriptPubKeyMans();
+            }
+        } catch (...) {
+            // The wallet is encrypted already, so it still has to be locked and rewritten.
+            error = std::current_exception();
         }
         // MWEB: We don't have support for replacing HD seed due to complications from MWEB key management.
         // So for now, we don't generate a new seed.
@@ -989,6 +996,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     }
     NotifyStatusChanged(this);
 
+    if (error) std::rethrow_exception(error);
     return true;
 }
 

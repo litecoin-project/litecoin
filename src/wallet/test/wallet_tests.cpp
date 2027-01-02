@@ -2234,8 +2234,12 @@ BOOST_FIXTURE_TEST_CASE(EncryptWalletWriteFailures, TestingSetup)
     }
     BOOST_CHECK(state->records == unencrypted);
 
-    BOOST_CHECK(wallet.EncryptWallet("passphrase"));
+    // If only the new descriptors can't be saved, the wallet is encrypted and has to be locked
+    state->fault = FaultPoint::WRITE_DESCRIPTOR;
+    BOOST_CHECK_THROW(wallet.EncryptWallet("passphrase"), std::runtime_error);
     BOOST_CHECK(wallet.IsCrypted());
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK_EQUAL(state->rewrite_count, 1U);
 
     CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
     BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
