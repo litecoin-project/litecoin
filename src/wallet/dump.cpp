@@ -280,7 +280,10 @@ bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::
         }
 
         if (ret) {
-            batch->TxnCommit();
+            if (!batch->TxnCommit()) {
+                error = _("Error: Unable to save the new wallet");
+                ret = false;
+            }
         } else {
             batch->TxnAbort();
         }
