@@ -1,10 +1,12 @@
 # Integrating the peg with Litecoin Core
 
-This fork implements two independent proposals from **ALLSAGETECH, LLC**. [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) defines Vault-ins, miner voting on Vault-out bundles and payout rules. [LIP007 — Sidechain Proof-of-Work](lip-007.md) defines sidechain mining and rewards.
+This fork implements two independent proposals from **ALLSAGETECH, LLC**. [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) defines Vault-ins, miner voting on Vault-out bundles and payout rules. [LIP-0009 — Sidechain Proof-of-Work](lip-007.md) defines sidechain mining and rewards.
+
+[LIP-0009](https://github.com/litecoin-project/lips/pull/29) is the requested number for Sidechain Proof-of-Work. The RPCs and command-line options retain their `lip007` names, including `getlip007info`, `-lip007bind` and `-lip007connect`.
 
 This plan describes the experimental interfaces and acceptance criteria, including tests and storage optimizations still under development. Local policy, database layout and pool interfaces can change independently of the proposed rules.
 
-The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal, the separate height-based experiments and [network profile selection](mainnet-readiness.md#lip007-network-profile). Public activation remains disabled.
+The [mainnet readiness guide](mainnet-readiness.md) covers the dormant deployment, the time-based proposal, the separate height-based experiments and [network profile selection](mainnet-readiness.md#lip-0009-network-profile). Public activation remains disabled.
 
 ## Experimental networks
 
@@ -13,7 +15,7 @@ Both LIPs are experimental on regtest and private BIP8 Signet. Public activation
 - **Regtest** is available on both `mainnet-prep` and `signet-activation`. Follow [regtest activation](#regtest-activation) and [running a v3 sidechain](#running-a-v3-sidechain).
 - **Private BIP8 Signet** requires the `signet-activation` branch. Follow the [private Signet rehearsal](https://github.com/allsagetech/litecoin-patched/blob/signet-activation/SIGNET-ACTIVATION.md) with fresh, isolated data. Only the legacy Signet genesis and the dedicated challenge `0b4c49503030352d42495038` together enable this deployment.
 
-On private Signet, BIP8 activates LIP005 first. A separate registration vote activates the LIP007 sidechain. The withdrawal threshold is the same on both test networks. A bundle needs a score of 34,560 within 46,080 blocks (75%).
+On private Signet, BIP8 activates LIP005 first. A separate registration vote activates the LIP-0009 sidechain. The withdrawal threshold is the same on both test networks. A bundle needs a score of 34,560 within 46,080 blocks (75%).
 
 ## Regtest activation
 
@@ -33,13 +35,13 @@ At the end of a signaling period, reaching the threshold locks the deployment in
 
 ### Running a v3 sidechain
 
-For ordinary regtest, start with `litecoind -regtest -lip005height=1`. For the [private BIP9 and BIP8 regtest rehearsals](mainnet-readiness.md#lip007-end-to-end-rehearsals), use the matching regtest binary without `-lip005height`. Public networks and regtest without a configured LIP005 deployment reject `-lip007registration`.
+For ordinary regtest, start with `litecoind -regtest -lip005height=1`. For the [private BIP9 and BIP8 regtest rehearsals](mainnet-readiness.md#lip-0009-end-to-end-rehearsals), use the matching regtest binary without `-lip005height`. Public networks and regtest without a configured LIP005 deployment reject `-lip007registration`.
 
 Use `litecoin-cli -regtest getlip005info` to check the active tip, next-block rules and slots. Once the proposal is mined, take its **registration ID** from the corresponding slot. Restart with the same Litecoin options and `-lip007registration=<id>` to run one v3 instance. The ID is 64 lowercase hexadecimal characters in wire order. Use separate data directories and endpoints for separate nodes.
 
 Starting the service during the registration vote lets you track the proposal. The instance remains ineligible until the vote succeeds at the deciding block. Before mining, check `getlip007info` for `state: active`, `eligible: true` and `syncing: false`.
 
-- Use `-lip007bind=127.0.0.1:19007` on a listening node and `-lip007connect=127.0.0.1:19007` on the other node. For separate hosts, use the [explicit IPv4 or IPv6 endpoints](#connecting-lip007-nodes-on-separate-hosts). With neither option the instance works offline.
+- Use `-lip007bind=127.0.0.1:19007` on a listening node and `-lip007connect=127.0.0.1:19007` on the other node. For separate hosts, use the [explicit IPv4 or IPv6 endpoints](#connecting-lip-0009-nodes-on-separate-hosts). With neither option the instance works offline.
 - Pass the registration ID and the **byte-reversed** output of `getblockhash 0` as the two fields of [scope](#instance-identity-and-peer-selection). Use the tip pair from `getlip007info` unchanged in dependent calls. Wait for eligibility before requesting work.
 - Configure at least one upstream peer that can publish its tip. A closed loop of nodes that each wait for an upstream tip can stall. During initial catch-up, `getlip007info` reports `syncing: true` and a null sidechain tip. The node continues validating blocks and retrying deferred downloads. Neither an inbound announcement nor a disconnect satisfies the wait for a configured outbound peer. A known genesis announced by the upstream can complete catch-up at height zero. A listener without an upstream can publish eligible genesis before its first inbound connection. In both cases keep the eligible view, queued transactions and mining jobs available while the first child is deferred.
 - The [service](../../src/node/lip007_service.cpp) stores accepted blocks, including competing branches, under the scoped directory. The [peg journal](../../src/node/lip007_journal.cpp) records activation, parent-linked Litecoin events and a checkpoint of the selected branch's committed accounts. On startup, the node matches retained events to the active Litecoin hashes, derives missing events from validated blocks and undo, and checks the checkpoint against full sidechain replay. A reorganization replaces the displaced suffix. If the node cannot reconstruct a consistent history it suspends publication. Use unpruned nodes for these tests. Snapshots share ordered pages of accounts, closed requests and deposited outpoints. Writing a shared table copies the page directory and detaches affected pages. The serialized order is unchanged. Live reservations, pending credits and immature fees still copy with the view. Retained blocks, branches, page directories and Litecoin events can still grow with history. Balance checks still scan the accounts. Use the [snapshot and replay benchmarks](mainnet-readiness.md#snapshot-and-replay-benchmarks) to measure both costs.
@@ -136,7 +138,7 @@ Clients using the previous response fields must update three keys. `getlip005reg
 | `createlip005deposit(id, tip, recipient, amount, inputs, fee, change)` | `hex` (unsigned transaction), `vaultinput` (outpoint or null), `vaultbalanceafter` and `fee`. Supply the 32-byte recipient program, a positive net Vault-in amount, 1–16 distinct confirmed funding outpoints, an exact fee and a change script or null. |
 | `createlip005payout(id, bundle, tip)` | `hex` (complete settlement transaction), `vaultinput`, `vaultbalanceafter` and `fee`. Require an authorization valid at `height + 1`. Use the current treasury and the exact approved outputs and fee. |
 
-The node reports `parameters` even when disabled. Registration and retirement require at least `lifecyclethreshold` acknowledgments at the end of `lifecyclewindow`. A request remains admissible through its reference plus `admissionwindow`. Reaching `approvalscore` within `votingwindow` immediately selects a bundle. Payment is possible in the next `payoutwindow` blocks. Capacities are `maxpending`, `maxrequests`, `maxmessagebytes` and `maxcoinbasebytes`. LIP007 uses `depositconfirmations` on Litecoin and `rewardmaturity` in sidechain blocks.
+The node reports `parameters` even when disabled. Registration and retirement require at least `lifecyclethreshold` acknowledgments at the end of `lifecyclewindow`. A request remains admissible through its reference plus `admissionwindow`. Reaching `approvalscore` within `votingwindow` immediately selects a bundle. Payment is possible in the next `payoutwindow` blocks. Capacities are `maxpending`, `maxrequests`, `maxmessagebytes` and `maxcoinbasebytes`. LIP-0009 uses `depositconfirmations` on Litecoin and `rewardmaturity` in sidechain blocks.
 
 `origin` is `{blockhash, vout}`. An open lifecycle `vote` contains `{action, origin, approvals, lastvote, ackscript}`. The action is activate or retire. The acknowledgment script is ready for a zero-value coinbase output. All last heights are inclusive.
 
@@ -161,13 +163,13 @@ These are proposed wallet, mempool and template policies. Block validation alway
 
 ### Wallet checks
 
-1. Call `verifylip007destination(scope, tip, witnessscript, program, purpose)` in the wallet. Supply the Litecoin tip hash and the hex witness script. The wallet verifies the active registration, network, configured LIP007 profile, compressed public key, script and program hash. Use `deposit` or `transfer` for an external recipient. Use `selfdeposit`, `receive` or `reward` to require local signing capability. Match the returned `bestblock`, `program` and `purpose` before proceeding. Repeat after a tip change. Raw builders accept opaque programs and cannot verify the script from a hash alone.
+1. Call `verifylip007destination(scope, tip, witnessscript, program, purpose)` in the wallet. Supply the Litecoin tip hash and the hex witness script. The wallet verifies the active registration, network, configured LIP-0009 profile, compressed public key, script and program hash. Use `deposit` or `transfer` for an external recipient. Use `selfdeposit`, `receive` or `reward` to require local signing capability. Match the returned `bestblock`, `program` and `purpose` before proceeding. Repeat after a tip change. Raw builders accept opaque programs and cannot verify the script from a hash alone.
 2. Match every input against the confirmed UTXO view. Verify the exact treasury increase, recipient, change and fee. Exclude the treasury from wallet coin selection and from the user's contribution. Sign only ordinary funding inputs with `SIGHASH_ALL` and include their witnesses. An existing treasury input stays unsigned with empty scriptSig and witness. A payout needs no wallet signature.
 3. Run `testmempoolaccept` on the final bytes, then `sendrawtransaction` if accepted. A dry run reserves nothing. On a stale treasury, refetch the tip and check whether the intended Vault-in already confirmed. Rebuild and re-sign only if still needed. Stop if the registration has closed Vault-ins. Never silently fund a successor registration.
 
 ### Guided Vault-ins and wallet history
 
-Call `walletcreatefundedlip005psbt(scope, tip, witnessscript, program, amount, fee, include_watchonly=false)` with the same recipient as in the wallet checks above. Supply the exact amount and miner fee in litoshis. The wallet checks the active registration against the configured LIP007 profile, selects up to 16 confirmed native v0 funding inputs and adds a fresh bech32 change output when needed. The wallet checks dust against the actual change script. If the largest available inputs would leave dust, a bounded search tries to fund the amount and fee exactly. The treasury input on a top-up is separate from the 16-input limit. Enable watch-only funding explicitly for external signing. The wallet leaves the selected inputs unlocked.
+Call `walletcreatefundedlip005psbt(scope, tip, witnessscript, program, amount, fee, include_watchonly=false)` with the same recipient as in the wallet checks above. Supply the exact amount and miner fee in litoshis. The wallet checks the active registration against the configured LIP-0009 profile, selects up to 16 confirmed native v0 funding inputs and adds a fresh bech32 change output when needed. The wallet checks dust against the actual change script. If the largest available inputs would leave dust, a bounded search tries to fund the amount and fee exactly. The treasury input on a top-up is separate from the 16-input limit. Enable watch-only funding explicitly for external signing. The wallet leaves the selected inputs unlocked.
 
 Review `bestblock`, `registration`, `program`, `amount`, `fee`, `vaultbalancebefore`, `vaultbalanceafter`, `change` and any `changeaddress`. Decode `psbt` to review all previous outputs. The RPC stops before signing or broadcast. After approval, use [PSBT completion](#psbt-completion-for-deposits). To choose funding and change manually, use `createlip005deposit`.
 
@@ -267,7 +269,7 @@ Once the next block enforces LIP005, require `lip005` in template-mode `getblock
 
 Pools choosing [AuxPoW](lip-007.md#optional-litecoin-auxpow) add their commitments separately before the witness commitment. Reserve 79 stripped bytes (316 weight units) per auxiliary output plus any output-count length increase. Use a sidechain candidate referencing `previousblockhash`. Submit the parent header, stripped coinbase and Merkle branch to the sidechain node when work meets the sidechain target. Litecoin inclusion is optional.
 
-Check **both coinbase budgets**. LIP005 counts up to 65,536 bytes of qualifying message scripts. LIP007 permits at most 65,536 bytes for the **entire stripped coinbase**, including the input, extranonce, outputs, witness commitment and all length prefixes. At job creation budget the largest permitted extranonce and recheck actual bytes after edits. The pool must reject an oversized combined job before distributing work. It can explicitly request a smaller message set or issue a Litecoin-only job. Never silently drop a requested vote or apply the auxiliary size limit to Litecoin consensus.
+Check **both coinbase budgets**. LIP005 counts up to 65,536 bytes of qualifying message scripts. LIP-0009 permits at most 65,536 bytes for the **entire stripped coinbase**, including the input, extranonce, outputs, witness commitment and all length prefixes. At job creation budget the largest permitted extranonce and recheck actual bytes after edits. The pool must reject an oversized combined job before distributing work. It can explicitly request a smaller message set or issue a Litecoin-only job. Never silently drop a requested vote or apply the auxiliary size limit to Litecoin consensus.
 
 ### Final job checks
 
@@ -293,9 +295,11 @@ Use `scope = {networkgenesis, registration}` with the full [Litecoin genesis has
 - Initialize identity metadata only in a new directory. Refuse existing state with missing metadata or a mismatch in network, registration, sidechain genesis or rules digest. For the v1 reference transport, exchange a 134-byte opening payload `"LIP7" + 01 00 + N[32] + R[32] + genesis[32] + rules[32]` in both directions. Use wire order. Reject mismatches, unknown versions, extra bytes and truncation before exchanging headers, transactions or work. This selects the chain. Continue ordinary proof and transaction validation.
 - Keep a closed registration in its own directory for [empty blocks](lip-007.md#blocks-after-retirement) and undo. A new occupant starts independently. If activation leaves the active chain, suspend the displaced instance, disconnect its peers, clear its queue, invalidate its jobs and stop peg service. Restore only the original instance after revalidating its registration, references and surviving history. Never move funds, peer sessions or queued work between occupants.
 
-### Connecting LIP007 nodes on separate hosts
+### Connecting LIP-0009 nodes on separate hosts
 
-Both nodes must follow the same Litecoin regtest history, select the same registration and use matching sidechain rules. Sync Litecoin separately. The [LIP007 transport](../../src/node/lip007_transport.cpp) uses direct TCP sockets independent of Litecoin P2P. Leaving both LIP007 options unset keeps the sidechain offline. Use loopback for a single machine. A non-loopback bind makes the listener reachable on the specified interface.
+<a id="connecting-lip007-nodes-on-separate-hosts"></a>
+
+Both nodes must follow the same Litecoin regtest history, select the same registration and use matching sidechain rules. Sync Litecoin separately. The [LIP-0009 transport](../../src/node/lip007_transport.cpp) uses direct TCP sockets independent of Litecoin P2P. Leaving both LIP-0009 options unset keeps the sidechain offline. Use loopback for a single machine. A non-loopback bind makes the listener reachable on the specified interface.
 
 For example, use these additional options on two private hosts with the same `-lip007registration`. Replace the example addresses with the actual local interface addresses.
 
@@ -319,8 +323,8 @@ The v1 regtest transport uses a configured TCP endpoint per instance. Both peers
 | 01 TIP | Selected sidechain tip ID | Announce the eligible selection after hello and on each change. Use genesis at height zero. Apply the initial synchronization rules below. |
 | 02 GETHEADERS | Target ID, `count:u8`, 1–32 distinct locator IDs | Request a branch ending at target. Supply known ancestors newest first, ending with genesis. |
 | 03 HEADERS | Common ancestor ID, `count:u16`, 0–128 consecutive 227-byte headers | Use the first supplied locator on the target branch. Start with its child. Return a full page or stop at the target. Zero entries require the target itself as anchor. |
-| 04 GETBLOCK | Child ID | Request the complete serialized block by its LIP007 ID. |
-| 05 BLOCK | One [LIP007 block](lip-007.md#block-format) | Include the framed body and, for mode 1, one complete proof. |
+| 04 GETBLOCK | Child ID | Request the complete serialized block by its LIP-0009 ID. |
+| 05 BLOCK | One [LIP-0009 block](lip-007.md#block-format) | Include the framed body and, for mode 1, one complete proof. |
 | 06 INVTX | Profile transaction ID | Announce a newly admitted transaction once per peer. |
 | 07 GETTX | Profile transaction ID | Request an unknown transaction. |
 | 08 TX | One complete profile transaction, 1–100,000 bytes | Return the signed bytes. Recompute the ID and run local admission before forwarding. |
@@ -368,7 +372,7 @@ When the search for a closed registration reaches missing undo, the service chec
 
 Keep `getlip007info` available for the configured scope when the sidechain node has no publishable selection. Read both chains in one snapshot. `tips` and `heights` each have keys `litecoin` and `sidechain`. Preserve the validated Litecoin tip, its height and the known lifecycle `state`. Use null for unavailable values. `syncing` reports whether synchronization is in progress. A node can finish downloading history and still lack an eligible branch.
 
-When an activated registration has an incompatible algorithm, AuxPoW setting, genesis or rules digest, `getlip007info` retains the Litecoin lifecycle state and returns `reason="unsupported-profile"`, `syncing=false` and `eligible=false`. Check the registration against the configured [network profile](mainnet-readiness.md#lip007-network-profile) or the default [v3 regtest profile](regtest.md#network-and-genesis). A known closed registration reports `state="retired"` even when no local sidechain could be opened. A recent closure record can establish activation on the current branch even when older blocks needed for replay have been pruned. In that case keep the sidechain tip unavailable and report the known lifecycle state. An absent ID with no proof of activation has a null state. Undoing its closure restores the previous lifecycle state. Waiting for a peer cannot resolve this mismatch. The optional `reason` disappears when the incompatible profile no longer applies.
+When an activated registration has an incompatible algorithm, AuxPoW setting, genesis or rules digest, `getlip007info` retains the Litecoin lifecycle state and returns `reason="unsupported-profile"`, `syncing=false` and `eligible=false`. Check the registration against the configured [network profile](mainnet-readiness.md#lip-0009-network-profile) or the default [v3 regtest profile](regtest.md#network-and-genesis). A known closed registration reports `state="retired"` even when no local sidechain could be opened. A recent closure record can establish activation on the current branch even when older blocks needed for replay have been pruned. In that case keep the sidechain tip unavailable and report the known lifecycle state. An absent ID with no proof of activation has a null state. Undoing its closure restores the previous lifecycle state. Waiting for a peer cannot resolve this mismatch. The optional `reason` disappears when the incompatible profile no longer applies.
 
 | Selection | `eligible` | `tips.sidechain` | `heights.sidechain` | `reference` |
 |---|---|---|---|---|
@@ -484,7 +488,7 @@ LIP005 v1 requires full Litecoin history whenever enabled. This applies before t
 
 Sidechain nodes maintain separate state keyed by [network and registration](#instance-identity-and-peer-selection) and sidechain tip. Persist the processed Litecoin reference, pending and credited Vault-ins, balances, immature rewards, account sequences, per-owner Vault-out nonces, reservations, releases and settled debits. Journal changes by sidechain block and processed Litecoin block in order. On a fork, restore Litecoin's view to its common ancestor and the sidechain's balances to the surviving sidechain parent's own reference, undoing dependent sidechain changes first. These heights may differ. Verify `E = S + D` at the same reference before publication. Never persist a temporary projection for fork comparison as spendable state.
 
-During [Litecoin-first synchronization](lip-005.md#initial-sidechain-synchronization), store a historical block's validity and cumulative work separately from its eligibility at the current Litecoin tip. Accept valid descendants even when an ancestor's projection lacks a later request. Recompute eligibility from each descendant's committed state. Select the highest-work eligible tip under LIP007 and expose only its committed spendable balance. While none qualifies, keep processing history with the affected registration's spending, publication and mining suspended.
+During [Litecoin-first synchronization](lip-005.md#initial-sidechain-synchronization), store a historical block's validity and cumulative work separately from its eligibility at the current Litecoin tip. Accept valid descendants even when an ancestor's projection lacks a later request. Recompute eligibility from each descendant's committed state. Select the highest-work eligible tip under LIP-0009 and expose only its committed spendable balance. While none qualifies, keep processing history with the affected registration's spending, publication and mining suspended.
 
 ## End-to-end acceptance tests
 

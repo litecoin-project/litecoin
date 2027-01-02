@@ -1,14 +1,14 @@
 # Litecoin Drivechain — architecture and research
 
-[LIP005 — Drivechain with Hashrate Vaults](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md) are independent proposals from **ALLSAGETECH, LLC** for Litecoin sidechains.
+[LIP005 — Drivechain with Hashrate Vaults](lip-005.md) and [LIP-0009 — Sidechain Proof-of-Work](lip-007.md) are independent proposals from **ALLSAGETECH, LLC** for Litecoin sidechains.
 
-Under LIP005, each registration has a **Hashrate Vault** on Litecoin. A **Vault-in** locks LTC in that vault to back sidechain balances 1:1. For a **Vault-out**, a user requests a payout on the sidechain. Litecoin miners vote on bundles of requests. Approval authorizes a payout. The Vault-out settles when that payout confirms on Litecoin. LIP007 describes how sidechain miners produce blocks and earn transaction fees.
+Under LIP005, each registration has a **Hashrate Vault** on Litecoin. A **Vault-in** locks LTC in that vault to back sidechain balances 1:1. For a **Vault-out**, a user requests a payout on the sidechain. Litecoin miners vote on bundles of requests. Approval authorizes a payout. The Vault-out settles when that payout confirms on Litecoin. LIP-0009 describes how sidechain miners produce blocks and earn transaction fees.
 
-The company uses `LIP005` and `LIP007` to identify its proposals. These identifiers do not imply official numbering, endorsement or adoption by the Litecoin project. The [experimental implementation](implementation.md#experimental-networks) runs on regtest and private BIP8 Signet. The implementation guide explains how to [follow peg history](implementation.md#peg-history), [prepare a Vault-in and review wallet history](implementation.md#guided-vault-ins-and-wallet-history) and [manage pool choices](../../contrib/lip005/README.md).
+ALLSAGETECH, LLC has requested [LIP-0005](https://github.com/litecoin-project/lips/pull/28) for Hashrate Vaults and [LIP-0009](https://github.com/litecoin-project/lips/pull/29) for Sidechain Proof-of-Work. The Litecoin editors assign the final numbers. The [experimental implementation](implementation.md#experimental-networks) runs on regtest and private BIP8 Signet. The implementation guide explains how to [follow peg history](implementation.md#peg-history), [prepare a Vault-in and review wallet history](implementation.md#guided-vault-ins-and-wallet-history) and [manage pool choices](../../contrib/lip005/README.md).
 
 Sections 1–8 cover Bitcoin Drivechain. Sections 9–11 describe the company’s proposals and related research.
 
-For the Litecoin design, start with [the architecture](#9-litecoin-drivechain-and-sidechain-mining), [mining and rewards](#10-lip007--sidechain-proof-of-work), [consensus parameters](#proposed-consensus-parameters) or [the glossary](#glossary).
+For the Litecoin design, start with [the architecture](#9-litecoin-drivechain-and-sidechain-mining), [mining and rewards](#10-lip-0009--sidechain-proof-of-work), [consensus parameters](#proposed-consensus-parameters) or [the glossary](#glossary).
 
 Drivechain is a proposed Bitcoin protocol upgrade that would allow BTC to move between Bitcoin and independent sidechains without a centralized custodian. Originally proposed by Paul Sztorc in 2015, it aims to enable experimental features, greater throughput, smart contracts and privacy without fundamentally changing Bitcoin’s base-layer design. Instead of creating competing currencies, developers could build alternative blockchains using BTC as their native currency.
 
@@ -121,7 +121,7 @@ The central trade-off is greater functionality and scalability in exchange for w
 
 ## 9. Litecoin Drivechain and sidechain mining
 
-In [LIP005](lip-005.md), ALLSAGETECH, LLC adapts BIP 300 to Litecoin. Hashrate Vaults provide the backing for a two-way LTC peg. The company’s [LIP007 — Sidechain Proof-of-Work](lip-007.md) proposal replaces BIP 301's Blind Merged Mining with independent sidechain mining and optional Litecoin auxiliary proof-of-work (AuxPoW).
+In [LIP005](lip-005.md), ALLSAGETECH, LLC adapts BIP 300 to Litecoin. Hashrate Vaults provide the backing for a two-way LTC peg. The company’s [LIP-0009 — Sidechain Proof-of-Work](lip-007.md) proposal replaces BIP 301's Blind Merged Mining with independent sidechain mining and optional Litecoin auxiliary proof-of-work (AuxPoW).
 
 ### Architecture and status
 
@@ -140,7 +140,7 @@ flowchart TB
 
 | Scope | Where to look |
 |---|---|
-| Proposed consensus rules | [LIP005](lip-005.md) and [LIP007](lip-007.md) specify the rules exercised on regtest and private BIP8 Signet. Public activation is disabled. |
+| Proposed consensus rules | [LIP005](lip-005.md) and [LIP-0009](lip-007.md) specify the rules exercised on regtest and private BIP8 Signet. Public activation is disabled. |
 | Experimental implementation | See [experimental networks](implementation.md#experimental-networks) for the regtest setup and the private BIP8 Signet rehearsal on `signet-activation`. The [deployment](../../test/functional/feature_lip005_deployment.py) and [Hashrate Vault](../../test/functional/feature_lip005_escrow.py) tests exercise the native code. |
 | Interoperability fixtures | [Frozen regtest profile revision 3](regtest.md) supplies [wire examples](vectors.json) and [executable reference tests](regtest.md#serialized-fixtures) for both draft LIPs. The [voting tests](test_voting.py) count each block through the full windows. [Cirrus CI](../../.cirrus.yml) runs the fixture checker and reference tests without nodes. |
 | Future research | [Proof-assisted Vault-outs](#11-research-option--proof-assisted-vault-outs) would require a separate proposal. |
@@ -150,9 +150,9 @@ flowchart TB
 | Registration and retirement | Litecoin miners propose and vote on changes. Litecoin nodes enforce the resulting state. | LIP005 |
 | Vault-ins and vault balances | Litecoin nodes enforce the treasury rules. Sidechain nodes credit each eligible Vault-in once. | LIP005 |
 | Vault-out authorization | Litecoin miners vote on bundles of requests. Litecoin nodes enforce the result and validate payouts. | LIP005 |
-| Block production | Sidechain miners perform native PoW or use AuxPoW where enabled | LIP007 |
-| Chain selection | Sidechain nodes compare work among branches that honor the registration’s obligations under LIP005 | LIP007 |
-| Miner rewards | The sidechain miner earns 100% of the transaction fees in each block they mine on the active chain | LIP007 |
+| Block production | Sidechain miners perform native PoW or use AuxPoW where enabled | LIP-0009 |
+| Chain selection | Sidechain nodes compare work among branches that honor the registration’s obligations under LIP005 | LIP-0009 |
+| Miner rewards | The sidechain miner earns 100% of the transaction fees in each block they mine on the active chain | LIP-0009 |
 
 Sidechain nodes can validate blocks, confirm transactions and credit miner rewards without a separate Litecoin transaction. Mining a sidechain block gives its producer no authority to release LTC from the vault.
 
@@ -251,7 +251,7 @@ sequenceDiagram
 | Miners approve the bundle | 100.00 | 100.00 | 10.01 |
 | Litecoin pays the recipient and miner | 89.99 | 89.99 | 0.00 |
 
-On settlement, the recipient gets 10 LTC, the Litecoin miner earns 0.01 LTC and the sidechain retires 10.01 sidechain LTC. If the request expires or fails and can no longer be paid, the full reservation becomes spendable again. Any LIP007 fee paid to submit the request stays on the sidechain and goes to the sidechain miner.
+On settlement, the recipient gets 10 LTC, the Litecoin miner earns 0.01 LTC and the sidechain retires 10.01 sidechain LTC. If the request expires or fails and can no longer be paid, the full reservation becomes spendable again. Any LIP-0009 fee paid to submit the request stays on the sidechain and goes to the sidechain miner.
 
 <a id="withdrawal-bundles-and-miner-voting"></a>
 
@@ -317,7 +317,9 @@ When both chains change, nodes identify the Litecoin fork point and restore each
 
 During [initial synchronization](lip-005.md#initial-sidechain-synchronization), Litecoin may already contain a payout whose request is in a sidechain block still being downloaded. Nodes continue validating historical blocks at their own references and retain their work. Only branches that account for the payout at the current Litecoin tip can be selected. Wallets can spend only committed, unlocked balances on the selected branch.
 
-## 10. LIP007 — Sidechain Proof-of-Work
+## 10. LIP-0009 — Sidechain Proof-of-Work
+
+<a id="10-lip007--sidechain-proof-of-work"></a>
 
 ### Independent mining and optional AuxPoW
 
@@ -343,7 +345,7 @@ The fee reward for sidechain height `b` becomes spendable and eligible for a Vau
 
 ### Comparison with Bitcoin Drivechain
 
-| Feature | BIP 301 | LIP007 |
+| Feature | BIP 301 | LIP-0009 |
 |---|---|---|
 | Block production | Fee bidding | PoW competition |
 | Mining method | Blind merged mining | Independent PoW with optional Litecoin AuxPoW |
@@ -352,7 +354,7 @@ The fee reward for sidechain height `b` becomes spendable and eligible for a Vau
 
 ### Proposed consensus parameters
 
-These are draft v1 values. The [LIP005 wire format](lip-005.md#version-1-wire-format) and [LIP007 rules](lip-007.md#proposed-version-1-rules) specify the checks. Unless stated otherwise, peg timers count Litecoin blocks and start after the triggering block.
+These are draft v1 values. The [LIP005 wire format](lip-005.md#version-1-wire-format) and [LIP-0009 rules](lip-007.md#proposed-version-1-rules) specify the checks. Unless stated otherwise, peg timers count Litecoin blocks and start after the triggering block.
 
 | Rule | Proposed value |
 |---|---|
@@ -376,7 +378,7 @@ The [regtest option](implementation.md#regtest-activation) leaves existing test 
 
 ### Launch, compatibility and risks
 
-Before launch, test native mining through a full epoch with little fee revenue and with auxiliary miners offline. [LIP007](lip-007.md#launch-and-upgrades) provides no subsidy to bootstrap a network. Under LIP005 a sufficiently powerful coalition of Litecoin miners can authorize a Vault-out that violates sidechain rules or censor legitimate requests. Sidechain work alone cannot resolve this risk.
+Before launch, test native mining through a full epoch with little fee revenue and with auxiliary miners offline. [LIP-0009](lip-007.md#launch-and-upgrades) provides no subsidy to bootstrap a network. Under LIP005 a sufficiently powerful coalition of Litecoin miners can authorize a Vault-out that violates sidechain rules or censor legitimate requests. Sidechain work alone cannot resolve this risk.
 
 Litecoin Core would enforce the peg locally. Pools can use an optional coordinator to check requests and prepare votes. [MWEB and HogEx](lip-005.md#mweb-and-existing-commitments) keep their existing roles. Peg transactions use transparent inputs and outputs. The Litecoin deployment, individual registration votes and sidechain block production are separate decisions.
 
@@ -403,7 +405,7 @@ The [storage plan](implementation.md#chainstate-and-undo) records vote changes s
 
 ## 11. Research option — proof-assisted Vault-outs
 
-This research option is separate from both [LIP005](lip-005.md) and [LIP007](lip-007.md). It would add the following checks to miner voting.
+This research option is separate from both [LIP005](lip-005.md) and [LIP-0009](lip-007.md). It would add the following checks to miner voting.
 
 1. A Vault-out bundle identifies the sidechain, the relevant sidechain block hash and the bundle commitment.
 2. Litecoin nodes verify evidence that binds the bundle to the sidechain state and establishes authorization, correct amounts and protection against duplicate redemption.
@@ -423,4 +425,4 @@ This option would need its own rule for identifying the accepted sidechain histo
 
 Retiring or replacing a funded sidechain would have to preserve outstanding vault obligations. Tests would need to cover funded-slot replacement, missing or invalid evidence, mismatched sidechain histories, successful challenges and challenge expiry.
 
-See [LIP005](lip-005.md) for vault requirements and [LIP007](lip-007.md) for sidechain mining and fee rewards.
+See [LIP005](lip-005.md) for vault requirements and [LIP-0009](lip-007.md) for sidechain mining and fee rewards.

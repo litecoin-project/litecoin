@@ -1,6 +1,6 @@
 # Reference regtest sidechain
 
-This profile covers [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) and [LIP007 — Sidechain Proof-of-Work](lip-007.md), two independent proposals from **ALLSAGETECH, LLC**. It fixes the parameters of a fresh local regtest network so implementations can compare bytes, balances and fork decisions. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
+This profile covers [LIP005 — Drivechain with Hashrate Vaults](lip-005.md) and [LIP-0009 — Sidechain Proof-of-Work](lip-007.md), two independent proposals from **ALLSAGETECH, LLC**. It fixes the parameters of a fresh local regtest network so implementations can compare bytes, balances and fork decisions. The [integration plan](implementation.md) describes the experimental RPCs and acceptance criteria.
 
 ## Network and genesis
 
@@ -92,7 +92,7 @@ For [sidechain recovery](implementation.md#status-during-recovery) check `getlip
 
 Maintain accounts indexed by the 32-byte v0 P2WSH program. This test profile supports a single spending script, `21 + compressed secp256k1 public key[33] + ac`. The program is SHA256 of that script. Before funding, transferring or selecting a reward program, verify the public key, exact script and matching program under this profile. A receiving wallet checks signing capability locally. Never send private keys. An unsupported script hash can receive a Vault-in but has no spend path in this profile.
 
-Use LIP005 byte conventions. The LIP007 body frames the complete transaction, including its signature.
+Use LIP005 byte conventions. The LIP-0009 body frames the complete transaction, including its signature.
 
 ```text
 unsigned = 01 + R[32] + publicKey[33] + sequence:u64 + fee:u64 + size:u16 + payload[size]
@@ -109,7 +109,7 @@ Verify a strict DER, low-S secp256k1 ECDSA signature of the digest with the indi
 | Full LIP005 type 07 message | Require the same registration and processed Litecoin height. Require `owner` to equal the sender's program and `nonce` to equal the signed envelope sequence. Move the payout plus Litecoin fee share from spendable to reserved for that owner. |
 | Full LIP005 type 08 message | Mark the sender's eligible request cancelled. Release follows the [admission deadline](lip-005.md#unbundled-requests-and-cancellation). |
 
-Reject all other payloads. Apply maturity and peg events before transactions. Check spendable funds for the entire debit before crediting any output, including a transfer to self. Each transaction consumes the debit from the sender's account. Its recipient or reservation gets the debit less the fee. No other balance may change except the block's single LIP007 fee credit. Enforce Litecoin's money range throughout. Journal account sequences, last request nonces, fees and reservation status as well as balances on disconnect.
+Reject all other payloads. Apply maturity and peg events before transactions. Check spendable funds for the entire debit before crediting any output, including a transfer to self. Each transaction consumes the debit from the sender's account. Its recipient or reservation gets the debit less the fee. No other balance may change except the block's single LIP-0009 fee credit. Enforce Litecoin's money range throughout. Journal account sequences, last request nonces, fees and reservation status as well as balances on disconnect.
 
 Every accepted transaction consumes one account sequence, so Vault-out nonces can have gaps. The request nonce is independent of the sidechain block header's mining nonce. Two owners may both request at sequence zero and receive distinct request IDs. A cancellation consumes a new account sequence while naming the old request ID. Reject a second cancellation, cancellation by another owner, cancellation after coverage and cancellation at or beyond the deadline. Release never resets either counter. Only reversal of the accepting block restores the preceding counter values. Zero sidechain fees are valid, including when the last miner requests a Vault-out for a mature reward during [retirement](lip-005.md#paying-the-last-balance).
 
@@ -172,7 +172,7 @@ Test a signed transfer and a Vault-out request against that reward in separate r
 
 Use `mining.combined_block` as a second proof for `aux_fee_id`. Keep the same signed request, header, body and 1,000-litoshi sidechain reward as `aux_fee_block`. The parent candidate at 8,090 serves only as proof. It does not retire the registration or alter the settlement history. The [submission tests](test_jobs.py) simulate Litecoin tip notifications. If the parent connects first, the job handle goes stale. Submit the original child through `submitlip007block` while 8,089 remains active. Replace 8,089 itself and expect `deferred` until that hash returns. The live test needs an independently valid Litecoin block including all required MWEB and witness data.
 
-The parent includes `combined_tx`, spending a synthetic 1 LTC P2WSH(OP_TRUE) output at index 0 of a txid made of 32 bytes of `06`. It pays 0.9999 LTC to the miner's P2WSH program. The coinbase pays the 10,000-litoshi Litecoin fee, then carries the type 02 retirement proposal, LIP007 commitment and witness commitment. Use the transaction's txid for the single Merkle sibling and its wtxid for the witness tree with a zero coinbase leaf and zero reserved value.
+The parent includes `combined_tx`, spending a synthetic 1 LTC P2WSH(OP_TRUE) output at index 0 of a txid made of 32 bytes of `06`. It pays 0.9999 LTC to the miner's P2WSH program. The coinbase pays the 10,000-litoshi Litecoin fee, then carries the type 02 retirement proposal, LIP-0009 commitment and witness commitment. Use the transaction's txid for the single Merkle sibling and its wtxid for the witness tree with a zero coinbase leaf and zero reserved value.
 
 Reject the altered sibling in the negative vector. Verify the reconstructed parent root and Scrypt digest. Accept either valid proof first and count work and the child fee only once. The 272-byte stripped coinbase and depth-one branch give a 389-byte proof, leaving 3,999,384 bytes for the framed body. Use both this proof length and the maximum 66,645 bytes in the following tests.
 

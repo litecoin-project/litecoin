@@ -1,6 +1,8 @@
-# Preparing LIP005 and LIP007 for mainnet review
+# Preparing LIP005 and LIP-0009 for mainnet review
 
-**Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP007 registration. The fixed `-lip005height` option remains regtest-only. The [private BIP8 Signet rehearsal](implementation.md#experimental-networks) runs on the `signet-activation` branch. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
+<a id="preparing-lip005-and-lip007-for-mainnet-review"></a>
+
+**Public deployment remains disabled.** The preparation branch is based on `7dca8207c`. It assigns no public bit, timestamp, height or LIP-0009 registration. The fixed `-lip005height` option remains regtest-only. The [private BIP8 Signet rehearsal](implementation.md#experimental-networks) runs on the `signet-activation` branch. The ordinary binary rejects `-vbparams=lip005:...` on regtest. No runtime option selects a public schedule.
 
 `-lip007registration=<id>` selects one v3 instance on regtest with either an explicit `-lip005height` in the ordinary build or a private BIP9 or BIP8 schedule in the corresponding rehearsal build. The disabled control and ordinary regtest without a configured height reject this option. A [registration vote](implementation.md#running-a-v3-sidechain) must still succeed before the instance becomes eligible.
 
@@ -15,9 +17,11 @@ Both experiments use 8,064-block periods aligned from genesis, 6,048 valid signa
 | Threshold missed | At T + 31,536,000 seconds the deployment fails if still below threshold. A qualifying period takes precedence at timeout. | With no timeout, signaling continues. A finite height timeout in this code forces lock-in even with zero signals. |
 | Status in this branch | Matches the written proposal. Bit 6 is a test value pending allocation review. | Evaluated separately. Using this path requires a specification decision, including whether forced lock-in is intended. |
 
-Use one reviewed set of network parameters for all nodes. LIP007 has no independent Litecoin activation bit. Once LIP005 is active, a proposed registration must separately receive at least 4,033 acknowledgments over its 8,064-block window. A registration proposal alone leaves the sidechain inactive.
+Use one reviewed set of network parameters for all nodes. LIP-0009 has no independent Litecoin activation bit. Once LIP005 is active, a proposed registration must separately receive at least 4,033 acknowledgments over its 8,064-block window. A registration proposal alone leaves the sidechain inactive.
 
-## LIP007 network profile
+## LIP-0009 network profile
+
+<a id="lip007-network-profile"></a>
 
 A release needs both a configured LIP005 deployment and a valid [network profile](../../src/consensus/lip007_profile.h). The network's `CChainParams` supplies `m_lip007_profile` at build time. No public network sets it here. When LIP005 is configured and the field is absent, regtest uses the [v3 test profile](regtest.md). The `signet-activation` branch also uses this profile on its private BIP8 Signet. An invalid explicit profile fails selection. There is no runtime profile override.
 
@@ -108,7 +112,7 @@ The examples below use the original private defaults. To change the deployment, 
 
 The 8,064-block period and 6,048-signal threshold stay fixed. A BIP8 start at 8,065 begins signaling at 16,128. The first possible enforcement then moves to 32,256. MWEB still activates at 24,192, so the runner funds its first HogEx separately. BIP9 adjusts the private clock to reach the requested start at the first period boundary. Allow time for a missed vote when using `--delayed`, `--pruned` or `--competing`. A BIP9 timeout or forced BIP8 lock-in at the first tally makes those scenarios impossible.
 
-The live runners accept `--slot` from 0 through 255 and `--name` of 1 through 32 printable ASCII characters. The default slot is 7. The frozen LIP007 fixture uses `Regtest`, while a candidate and the standalone LIP005 placeholder use `Trial`. These choices affect the mined proposal. They require a fresh history but no rebuild. The runner checks the selected slot, proposal bytes and derived registration ID. Check `schedule`, `first_signal_height`, `activation_target`, `slot` and `name` in `result.json`. The target is the earliest expected enforcing block. A delayed run records the actual enforcing height in `deployment`.
+The live runners accept `--slot` from 0 through 255 and `--name` of 1 through 32 printable ASCII characters. The default slot is 7. The frozen LIP-0009 fixture uses `Regtest`, while a candidate and the standalone LIP005 placeholder use `Trial`. These choices affect the mined proposal. They require a fresh history but no rebuild. The runner checks the selected slot, proposal bytes and derived registration ID. Check `schedule`, `first_signal_height`, `activation_target`, `slot` and `name` in `result.json`. The target is the earliest expected enforcing block. A delayed run records the actual enforcing height in `deployment`.
 
 For example, generate a patch for a synthetic BIP8 candidate using the profile from [the preceding example](#rehearse-a-production-format-candidate).
 
@@ -222,9 +226,11 @@ The two default trial schedules start at block 8,064 under the test clock. They 
 
 The private BIP8 and BIP9 runs also compare the default and [opted-in pool policies](../../contrib/lip005/README.md#opt-in-to-lip005-signaling) against the same parent. They assemble the first opted-in template, check the final block through proposal mode, mine it and require a count of one. This block contributes to the 6,048 signals. Check `first_pool_signal` and each step's `pool_signal_bit` in the report. Neither policy sends early peg instructions.
 
-### LIP007 end-to-end rehearsals
+### LIP-0009 end-to-end rehearsals
 
-Reuse the two private regtest builds from the [full-period daemon rehearsals](#full-period-daemon-rehearsals). Run the [LIP007 script](../../contrib/lip007_rehearsal.py) from the source root once per mode. Give each run a fresh output directory. By default the script mines the v3 registration from [the lifecycle fixture](vectors.json) in slot 7 and derives the registration ID from the mined proposal.
+<a id="lip007-end-to-end-rehearsals"></a>
+
+Reuse the two private regtest builds from the [full-period daemon rehearsals](#full-period-daemon-rehearsals). Run the [LIP-0009 script](../../contrib/lip007_rehearsal.py) from the source root once per mode. Give each run a fresh output directory. By default the script mines the v3 registration from [the lifecycle fixture](vectors.json) in slot 7 and derives the registration ID from the mined proposal.
 
 ```sh
 set -eu
@@ -255,7 +261,7 @@ done
 
 Check that 4,033 approvals leave the sidechain ineligible until the 8,064-block registration window closes. Disconnecting the deciding block should return the instance to `proposed`. Restoring it should restore the active instance and its reference.
 
-The observer reindexes the primary's raw Litecoin blocks in a fresh data directory. It has no copy of the wallet or sidechain journal. Both Litecoin nodes accept the same locally submitted blocks. The observer receives LIP007 blocks over a separate loopback connection. The primary also disconnects the first enforcing block and its descendants, restarts before enforcement, and restores the registration before funding it.
+The observer reindexes the primary's raw Litecoin blocks in a fresh data directory. It has no copy of the wallet or sidechain journal. Both Litecoin nodes accept the same locally submitted blocks. The observer receives LIP-0009 blocks over a separate loopback connection. The primary also disconnects the first enforcing block and its descendants, restarts before enforcement, and restores the registration before funding it.
 
 The script verifies the following conditions. After it exits successfully, `result.json` records the block IDs, fee amounts, withdrawal requests, votes and final tips.
 
@@ -284,7 +290,7 @@ At height 32,280, both tips have equal work. The test uses `preciousblock` to sw
 
 ### Drivechain peer rehearsals
 
-Use [the peer runner](../../contrib/lip007_peers.py) with the same two private regtest builds. Start each run with a new output directory. The runner creates two data directories and disposable wallets. It uses separate loopback connections for Litecoin and LIP007. The observer starts at genesis with no copied blocks, wallet or journal. Only the block producer receives each new block through RPC.
+Use [the peer runner](../../contrib/lip007_peers.py) with the same two private regtest builds. Start each run with a new output directory. The runner creates two data directories and disposable wallets. It uses separate loopback connections for Litecoin and LIP-0009. The observer starts at genesis with no copied blocks, wallet or journal. Only the block producer receives each new block through RPC.
 
 ```sh
 set -eu
@@ -301,14 +307,14 @@ done
 Each run follows the same registration schedule as the end-to-end rehearsal and checks the following steps.
 
 1. Alternate native PoW and AuxPoW with two transfers per fee-paying block for 120 blocks. Compare both job targets at every height, including retargets at 61, 121 and 181 for the frozen profile or at each configured epoch boundary for a candidate. Replaying selected blocks must leave balances unchanged. After maturity the native miner holds 600,000 litoshis and the AuxPoW miner holds 1,200,000.
-2. Download the Litecoin history and 223 LIP007 blocks over the two peer connections. Relay transactions in both directions. The observer adds 1 LTC to the existing 1 LTC vault. Stop the observer while the primary adds three Litecoin blocks and two sidechain blocks, then check that both tips converge.
+2. Download the Litecoin history and 223 LIP-0009 blocks over the two peer connections. Relay transactions in both directions. The observer adds 1 LTC to the existing 1 LTC vault. Stop the observer while the primary adds three Litecoin blocks and two sidechain blocks, then check that both tips converge.
 3. Alternate the node mining the bundle votes. At 34,560 points, compare the payout templates. Three wallets receive 599,000, 1,199,000 and 10,000,000 litoshis. The Litecoin miner receives 12,000 and the replacement vault retains 188,190,000.
 4. Disconnect and reconnect the payout. Each miner wallet then spends only its own output with a 2,000-litoshi fee. Verify the third output, the remaining accounts and the maturity of the fees earned during peer relay.
 5. Restart both nodes offline, check the persisted tips and balances, run `verifychain 4 0` on each and compare UTXO digests. A completed `result.json` has both `offline_restart` and `verifychain` set to true.
 
 ### Multi-host relay check
 
-Use [two separate regtest hosts](implementation.md#connecting-lip007-nodes-on-separate-hosts) with the same funded registration. Keep the observer's own Litecoin database and start it with a fresh sidechain directory. Give it an additional unavailable upstream on a different address using the same port. Start the observer first. It should remain in initial sync until a live upstream announces its tip.
+Use [two separate regtest hosts](implementation.md#connecting-lip-0009-nodes-on-separate-hosts) with the same funded registration. Keep the observer's own Litecoin database and start it with a fresh sidechain directory. Give it an additional unavailable upstream on a different address using the same port. Start the observer first. It should remain in initial sync until a live upstream announces its tip.
 
 Start the producer, compare both tip hashes and submit a native block on the producer. Check that the observer receives it. With AuxPoW enabled, submit an auxiliary block on the observer and check that the producer receives it. Stop the producer, extend its journal offline and restart its listener. The observer should reconnect and catch up without a restart. Restart the observer offline and verify the same selected tip. Repeat over IPv4 and IPv6.
 
@@ -319,7 +325,7 @@ python3 -B contrib/lip007_compare.py capture --cli src/litecoin-cli --datadir "$
   --registration "$REGISTRATION" --output "$CAPTURE"
 ```
 
-Bring the two JSON reports together and run `python3 -B contrib/lip007_compare.py compare producer.json observer.json`. The [comparison](../../contrib/lip007_compare.py) checks Litecoin genesis, deployment, work, tip and UTXO digest, registration, vault, LIP007 reference and selected tip. It rejects stale or changing tips, initial sync, unavailable views and unequal fields. Repeat after a reconnect and after offline restart. Record the source revision and local changes, binary versions, OS, CPU, transport, node roles and elapsed catch-up time alongside the reports. The files establish sampled agreement only. Verify independent host provenance separately.
+Bring the two JSON reports together and run `python3 -B contrib/lip007_compare.py compare producer.json observer.json`. The [comparison](../../contrib/lip007_compare.py) checks Litecoin genesis, deployment, work, tip and UTXO digest, registration, vault, LIP-0009 reference and selected tip. It rejects stale or changing tips, initial sync, unavailable views and unequal fields. Repeat after a reconnect and after offline restart. Record the source revision and local changes, binary versions, OS, CPU, transport, node roles and elapsed catch-up time alongside the reports. The files establish sampled agreement only. Verify independent host provenance separately.
 
 ### Physical pruning after delayed activation
 
@@ -337,7 +343,7 @@ done
 
 The local fixed-height snapshot keeps its v1 encoding. Versionbits histories use a v2 **local database record** that binds the network, period, threshold, bit and both time and height settings. This leaves the v3 wire fixtures unchanged. The tracking height is only an earliest possible bound. Enforcement and the RPC activation height follow the selected branch.
 
-Keep the [LIP007 journal](implementation.md#instance-identity-and-peer-selection) with its deployment. Only versionbits histories insert a schedule digest between the network genesis and registration directories. After a restart, check that the journal uses the actual LIP005 activation height on that branch, including any delay.
+Keep the [LIP-0009 journal](implementation.md#instance-identity-and-peer-selection) with its deployment. Only versionbits histories insert a schedule digest between the network genesis and registration directories. After a restart, check that the journal uses the actual LIP005 activation height on that branch, including any delay.
 
 Stop the node before copying its data. Changing the deployment requires a rebuild from genesis. Choose the option based on what the previous run recorded.
 
@@ -389,13 +395,13 @@ Keep the selection record separate from the rehearsal JSON. Review each candidat
 | --- | --- |
 | Native algorithm and initial target | Measure sustained native throughput by miner and hardware configuration over a recorded interval. Recalculate expected time as `2^256 / ((target + 1) * native_hps)` for the available native capacity. Record outages and the effect of the target limit. |
 | Spacing, epoch and limit | Measure block propagation, validation and stale work across independent hosts. Check time to recover from a loss of hash rate and performance at the easiest permitted target. Test the first epoch, boundary timestamps and consecutive retargets. |
-| AuxPoW and participation | Exercise both steady participation and complete withdrawal of merged work. Demonstrate continued native production during zero-fee periods. Fees alone fund LIP007 rewards. |
+| AuxPoW and participation | Exercise both steady participation and complete withdrawal of merged work. Demonstrate continued native production during zero-fee periods. Fees alone fund LIP-0009 rewards. |
 | Network and registration | Independently reproduce the network-bound manifest, genesis, rules digest and complete registration script. Agree on genesis time, slot and name. Repeat the full lifecycle using the approved settings and release binaries. |
 | Deployment and operations | Resolve BIP9 versus BIP8, bit allocation, start and timeout behavior. Document the rollback reserve, storage budget and tested recovery path. Review the exact final change separately before enabling any public network. |
 
 ## Remaining release decisions and evidence
 
 - **LIP005 deployment.** Review bit availability, choose one schedule and publish its exact parameters. Verify miner and wallet readiness, independent interoperability and a full historical replay on the intended release build. The offline preflight checks genesis only.
-- **LIP007 production profile.** Review the [candidate manifest](#lip007-network-profile) and choose the network parameters, including a sustainable target and AuxPoW policy. Publish the exact bytes, genesis identifier, rules digest and independent test vectors. Rehearse registration and recovery with the agreed profile before release.
-- **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP007](lip-007.md). Use [explicit multi-host connections](implementation.md#connecting-lip007-nodes-on-separate-hosts) to demonstrate competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load on independent machines.
+- **LIP-0009 production profile.** Review the [candidate manifest](#lip-0009-network-profile) and choose the network parameters, including a sustainable target and AuxPoW policy. Publish the exact bytes, genesis identifier, rules digest and independent test vectors. Rehearse registration and recovery with the agreed profile before release.
+- **Operations.** Measure native hashrate, test loss of auxiliary miners and establish participation during zero-fee periods under [LIP-0009](lip-007.md). Use [explicit multi-host connections](implementation.md#connecting-lip-0009-nodes-on-separate-hosts) to demonstrate competing branches, withdrawal expiry, catch-up during outstanding approval and recovery under sustained load on independent machines.
 - **Release qualification.** Run the [full extended functional matrix](implementation.md#running-a-v3-sidechain) on the final tree, repeat native Windows and Qt testing, verify packaging and complete the [release process](../release-process.md). Obtain independent review before considering public activation.

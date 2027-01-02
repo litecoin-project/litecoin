@@ -4,9 +4,10 @@ Litecoin Core integration/staging tree
 [![Build Status](https://travis-ci.org/litecoin-project/litecoin.svg?branch=master)](https://travis-ci.org/litecoin-project/litecoin)
 
 [LIP005 — Drivechain with Hashrate Vaults](doc/lips/lip-005.md) and
-[LIP007 — Sidechain Proof-of-Work](doc/lips/lip-007.md) are independent proposals
-from **ALLSAGETECH, LLC** for Litecoin sidechains. The company uses these
-numbers to identify its proposals.
+[LIP-0009 — Sidechain Proof-of-Work](doc/lips/lip-007.md) are independent proposals
+from **ALLSAGETECH, LLC** for Litecoin sidechains. The company has requested
+[LIP-0005](https://github.com/litecoin-project/lips/pull/28) and
+[LIP-0009](https://github.com/litecoin-project/lips/pull/29) from the Litecoin editors.
 The [experimental implementation](doc/lips/implementation.md#experimental-networks)
 runs on regtest and private BIP8 Signet. Use the `signet-activation` branch
 for the private Signet rehearsal. Public activation remains disabled.

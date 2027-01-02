@@ -30,7 +30,9 @@ The client queries `getdeploymentinfo` for the same Litecoin parent as `getlip00
 
 Keep the top three version bits at `001` and the indicated bit set when assembling signaling work. The client checks the template's advertised bit and version. `check` also verifies the assembled header. Once `nextactive` is true, normal registration, voting and payout choices apply regardless of `signal`. Remove `signal` or set it to `false` to turn off voluntary signaling. Refresh work after changing the policy. This setting leaves disabled deployments unchanged.
 
-## Preview a candidate LIP007 profile
+## Preview a candidate LIP-0009 profile
+
+<a id="preview-a-candidate-lip007-profile"></a>
 
 To reproduce the production manifest offline, save all eight fields below in `candidate.json`. This example uses synthetic regtest inputs for checking the encoding. Public activation remains disabled and no public parameters are selected.
 
@@ -64,7 +66,7 @@ python3 contrib/lip005/pool.py --chain regtest --profile candidate.json trial.js
 
 Use the same options for `template`, `check` and `watch`. The chain choices are `regtest`, `test` and `main`. Outside regtest, `--profile` is required. The profile network must match the selected chain and the node's actual genesis. `init` pins the rules digest in the policy's `profile` field. Keep this field and `networkgenesis` unchanged. Use a separate policy for each candidate. A profile mismatch invalidates saved work and causes `watch` to emit a stop record.
 
-A profile-bound policy checks the genesis, rules digest, algorithm and AuxPoW flag of every selected live registration, including explicit sidechain pins. Unrelated registrations can coexist. The client still waits for Core's `nextactive` flag before including any LIP005 instructions. Request selection additionally requires an eligible LIP007 instance with the matching compiled profile. The stock regtest node uses the frozen v3 profile.
+A profile-bound policy checks the genesis, rules digest, algorithm and AuxPoW flag of every selected live registration, including explicit sidechain pins. Unrelated registrations can coexist. The client still waits for Core's `nextactive` flag before including any LIP005 instructions. Request selection additionally requires an eligible LIP-0009 instance with the matching compiled profile. The stock regtest node uses the frozen v3 profile.
 
 ## Save choices
 
@@ -97,7 +99,7 @@ To propose a new registration, add a top-level `"register": {"slot": 7, "name": 
 
 After mining, read the new registration ID and its acknowledgment from Core. Similarly, after proposing a bundle, obtain its actual ID from `getlip005registration.pending` and verify its contents with `getlip005bundle` before adding a vote or payout. Both IDs depend on the mined block and actual coinbase output index.
 
-The LIP007 node for `requests` defaults to the Litecoin node. Pass `--sidechain ID=/path/to/node` once per registration to use another data directory or track its tip. This also works with an empty `registrations` object. Use the same options for every command. The selected sidechain must be eligible and report the same Litecoin parent. Explicit votes and payouts alone use the Litecoin view unless a sidechain is specified. Operators remain responsible for verifying user consent and the supporting sidechain history.
+The LIP-0009 node for `requests` defaults to the Litecoin node. Pass `--sidechain ID=/path/to/node` once per registration to use another data directory or track its tip. This also works with an empty `registrations` object. Use the same options for every command. The selected sidechain must be eligible and report the same Litecoin parent. Explicit votes and payouts alone use the Litecoin view unless a sidechain is specified. Operators remain responsible for verifying user consent and the supporting sidechain history.
 
 On every run the client reads the active branch again. A payment or expiry leaves the saved choice dormant. Disconnecting a payment restores scheduling when authorization returns. Disconnecting approval resumes voting if the same bundle is pending. A successor in a reused slot inherits nothing. The client orders votes, proposals and lifecycle messages by processing phase, with registration IDs sorted within each phase. It rejects a script set above Core's coinbase budget.
 
@@ -110,7 +112,7 @@ python3 contrib/lip005/pool.py pool-a.json check job.json block.hex
 python3 contrib/lip005/pool.py pool-a.json watch
 ```
 
-Require `valid: true` before distributing work. The client compares ordered scripts and payout triples, checks payout bytes against `createlip005payout`, compares the non-coinbase bytes, asks Core to validate the assembled proposal and rechecks the tips. The pool handles coinbase construction and any independent LIP007 AuxPoW checks.
+Require `valid: true` before distributing work. The client compares ordered scripts and payout triples, checks payout bytes against `createlip005payout`, compares the non-coinbase bytes, asks Core to validate the assembled proposal and rechecks the tips. The pool handles coinbase construction and any independent LIP-0009 AuxPoW checks.
 
 `watch` emits one JSON job per line and checks for tip or policy changes every two seconds. A `stop` record invalidates previous work, including on RPC errors. Wait for a fresh job and repeat validation. Stop dispatch if the process exits. Use `template` to request a fresh transaction selection on an unchanged parent.
 
