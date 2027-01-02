@@ -108,7 +108,12 @@ void Wallet::UpgradeCoins()
     // so outputs missed during record loading can be recovered. Rewinding only
     // requires scan capability; output spend keys are derived only for signing.
     for (const auto& entry : m_pWallet->mapWallet) {
-        RewindOutputs(*entry.second.tx);
+        try {
+            RewindOutputs(*entry.second.tx);
+        } catch (const std::runtime_error& e) {
+            // The wallet can be unlocked without this, and the next unlock tries again.
+            m_pWallet->WalletLogPrintf("%s: %s\n", __func__, e.what());
+        }
     }
 }
 
@@ -154,8 +159,12 @@ bool Wallet::RewindOutput(const mw::Output& output)
         return false;
     }
 
-    const bool owned = coin.IsMine();
-    return SaveCoin(coin) && owned;
+    if (!SaveCoin(coin)) {
+        // Like for transactions, stop instead of going on without the coin.
+        // Otherwise it would be missing until a rescan.
+        throw std::runtime_error("DB error adding MWEB coin to wallet, write failed");
+    }
+    return coin.IsMine();
 }
 
 bool Wallet::SaveCoin(const mw::WalletCoin& wallet_coin)

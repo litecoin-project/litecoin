@@ -38,7 +38,8 @@ FILE* FlatFileSeq::Open(const FlatFilePos& pos, bool read_only)
     fs::path path = FileName(pos);
     fs::create_directories(path.parent_path());
     FILE* file = fsbridge::fopen(path, read_only ? "rb": "rb+");
-    if (!file && !read_only)
+    // Only if it doesn't exist, because this empties the file.
+    if (!file && !read_only && !fs::exists(path))
         file = fsbridge::fopen(path, "wb+");
     if (!file) {
         LogPrintf("Unable to open file %s\n", fs::PathToString(path));
