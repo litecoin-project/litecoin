@@ -1441,6 +1441,8 @@ enum class FaultPoint {
     WRITE_COIN,
     WRITE_TX,
     WRITE_MASTER_KEY,
+    WRITE_KEY,
+    WRITE_CRYPTED_KEY,
     WRITE_DESCRIPTOR,
     WRITE_DESCRIPTOR_KEY,
     WRITE_DESCRIPTOR_CRYPTED_KEY,
@@ -1520,6 +1522,8 @@ class FaultBatch : public DatabaseBatch
             || (type == DBKeys::COIN && Fail(FaultPoint::WRITE_COIN))
             || (type == DBKeys::TX && Fail(FaultPoint::WRITE_TX))
             || (type == DBKeys::MASTER_KEY && Fail(FaultPoint::WRITE_MASTER_KEY))
+            || (type == DBKeys::KEY && Fail(FaultPoint::WRITE_KEY))
+            || (type == DBKeys::CRYPTED_KEY && Fail(FaultPoint::WRITE_CRYPTED_KEY))
             || (type == DBKeys::WALLETDESCRIPTOR && Fail(FaultPoint::WRITE_DESCRIPTOR))
             || (type == DBKeys::WALLETDESCRIPTORKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_KEY))
             || (type == DBKeys::WALLETDESCRIPTORCKEY && Fail(FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY))
@@ -2335,6 +2339,103 @@ BOOST_FIXTURE_TEST_CASE(FailedDescriptorImportCanBeRepeated, TestingSetup)
             BOOST_CHECK(saved_key == master_key.key);
         }
     }
+}
+
+// A private key that is added to an existing descriptor must not be skipped either.
+BOOST_FIXTURE_TEST_CASE(FailedDescriptorKeyImportCanBeRepeated, TestingSetup)
+{
+    for (const bool encrypted : {false, true}) {
+        auto state = std::make_shared<FaultDatabaseState>();
+        CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        WITH_LOCK(wallet.cs_wallet, wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS));
+        if (encrypted) {
+            BOOST_REQUIRE(wallet.EncryptWallet("passphrase"));
+            BOOST_REQUIRE(wallet.Unlock("passphrase"));
+        }
+
+        CKey first, second;
+        first.MakeNewKey(/*fCompressed=*/true);
+        second.MakeNewKey(/*fCompressed=*/true);
+        const std::string first_pub{HexStr(first.GetPubKey())}, second_pub{HexStr(second.GetPubKey())};
+        FlatSigningProvider first_keys, second_keys;
+        WalletDescriptor desc = ImportedDescriptor("wsh(multi(2," + EncodeSecret(first) + "," + second_pub + "))", first_keys, /*range_end=*/1);
+        WalletDescriptor same_desc = ImportedDescriptor("wsh(multi(2," + first_pub + "," + EncodeSecret(second) + "))", second_keys, /*range_end=*/1);
+        {
+            LOCK(wallet.cs_wallet);
+            BOOST_REQUIRE(wallet.AddWalletDescriptor(desc, first_keys, "", /*internal=*/false));
+            state->fault = encrypted ? FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY : FaultPoint::WRITE_DESCRIPTOR_KEY;
+            BOOST_CHECK_THROW(wallet.AddWalletDescriptor(same_desc, second_keys, "", /*internal=*/false), std::runtime_error);
+            BOOST_REQUIRE(wallet.AddWalletDescriptor(same_desc, second_keys, "", /*internal=*/false));
+        }
+
+        CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
+        if (encrypted) BOOST_REQUIRE(reopened.Unlock("passphrase"));
+        const DescriptorScriptPubKeyMan* spk_man = reopened.GetDescriptorScriptPubKeyMan(desc);
+        BOOST_REQUIRE(spk_man);
+        for (const CKey& key : {first, second}) {
+            CKey saved_key;
+            BOOST_CHECK(spk_man->GetKey(key.GetPubKey().GetID(), saved_key));
+            BOOST_CHECK(saved_key == key);
+        }
+    }
+}
+
+// The same for the private keys of legacy wallets.
+BOOST_FIXTURE_TEST_CASE(FailedKeyImportCanBeRepeated, TestingSetup)
+{
+    for (const bool encrypted : {false, true}) {
+        auto state = std::make_shared<FaultDatabaseState>();
+        CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        wallet.SetupLegacyScriptPubKeyMan();
+        LegacyScriptPubKeyMan* spk_man = wallet.GetLegacyScriptPubKeyMan();
+        BOOST_REQUIRE(spk_man);
+        if (encrypted) {
+            BOOST_REQUIRE(wallet.EncryptWallet("passphrase"));
+            BOOST_REQUIRE(wallet.Unlock("passphrase"));
+        }
+
+        CKey key;
+        key.MakeNewKey(/*fCompressed=*/true);
+        const CKeyID key_id = key.GetPubKey().GetID();
+        state->fault = encrypted ? FaultPoint::WRITE_CRYPTED_KEY : FaultPoint::WRITE_KEY;
+        BOOST_CHECK(!spk_man->ImportPrivKeys({{key_id, key}}, /*timestamp=*/1));
+        BOOST_CHECK(!spk_man->HaveKey(key_id));
+        BOOST_CHECK(spk_man->ImportPrivKeys({{key_id, key}}, /*timestamp=*/1));
+
+        CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+        BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
+        if (encrypted) BOOST_REQUIRE(reopened.Unlock("passphrase"));
+        CKey saved_key;
+        BOOST_REQUIRE(reopened.GetLegacyScriptPubKeyMan());
+        BOOST_CHECK(reopened.GetLegacyScriptPubKeyMan()->GetKey(key_id, saved_key));
+        BOOST_CHECK(saved_key == key);
+    }
+}
+
+// Descriptors with hardened addresses save something for every address. The wallet can't be loaded if one is left out.
+BOOST_FIXTURE_TEST_CASE(FailedDescriptorTopUpCanBeRepeated, TestingSetup)
+{
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    CKey seed;
+    seed.MakeNewKey(/*fCompressed=*/true);
+    CExtKey master_key;
+    master_key.SetSeed(seed);
+    FlatSigningProvider keys;
+    WalletDescriptor desc = ImportedDescriptor("wpkh(" + EncodeExtKey(master_key) + "/0'/*')", keys, /*range_end=*/2);
+    LOCK(wallet.cs_wallet);
+    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    ScriptPubKeyMan* spk_man = wallet.AddWalletDescriptor(desc, keys, "", /*internal=*/false);
+    BOOST_REQUIRE(spk_man);
+    const unsigned int size = spk_man->GetKeyPoolSize();
+
+    state->fault = FaultPoint::WRITE_DESCRIPTOR_CACHE;
+    BOOST_CHECK_THROW(spk_man->TopUp(size + 3), std::runtime_error);
+    BOOST_CHECK(spk_man->TopUp(size + 3));
+
+    CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    BOOST_CHECK(reopened.LoadWallet() == DBErrors::LOAD_OK);
 }
 
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
