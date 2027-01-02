@@ -28,7 +28,16 @@ private:
     sqlite3_stmt* m_delete_stmt{nullptr};
     sqlite3_stmt* m_cursor_stmt{nullptr};
 
+    /** Whether this batch began a transaction that it hasn't committed or aborted yet. All batches of a
+     * database share one connection, so an active transaction can also belong to another batch.
+     */
+    bool m_txn{false};
+
     void SetupSQLStatements();
+    /** Whether SQLite gave up the transaction of this batch. It does that when a write fails, for example
+     * because the disk is full, and then saves everything after it on its own.
+     */
+    bool IsTxnLost() const;
 
     bool ReadKey(CDataStream&& key, CDataStream& value) override;
     bool WriteKey(CDataStream&& key, CDataStream&& value, bool overwrite = true) override;

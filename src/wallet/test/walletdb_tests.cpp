@@ -2,11 +2,18 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include <config/bitcoin-config.h>
+#endif
+
 #include <test/util/setup_common.h>
 #include <clientversion.h>
 #include <streams.h>
 #include <uint256.h>
 #include <util/strencodings.h>
+#ifdef USE_SQLITE
+#include <wallet/sqlite.h>
+#endif
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 
@@ -183,6 +190,77 @@ BOOST_AUTO_TEST_CASE(walletdb_legacy_locked_utxo)
     BOOST_CHECK_EQUAL(str_type, DBKeys::LOCKED_UTXO);
     BOOST_CHECK(wallet.IsLockedCoin(outpoint));
 }
+
+#ifdef USE_SQLITE
+static std::unique_ptr<WalletDatabase> CreateMockSQLiteDatabase()
+{
+    DatabaseOptions options;
+    options.require_format = DatabaseFormat::SQLITE;
+    return CreateMockWalletDatabase(options);
+}
+
+// SQLite gives up the whole transaction when a write fails, for example because the disk is full. What is written
+// after that must not be saved on its own.
+BOOST_AUTO_TEST_CASE(sqlite_failed_write_ends_transaction)
+{
+    const std::unique_ptr<WalletDatabase> database = CreateMockSQLiteDatabase();
+    const auto set_max_pages = [&](const std::string& count) {
+        sqlite3* db = static_cast<SQLiteDatabase&>(*database).m_db;
+        BOOST_REQUIRE_EQUAL(sqlite3_exec(db, ("PRAGMA max_page_count = " + count).c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+    };
+    std::unique_ptr<DatabaseBatch> batch = database->MakeBatch();
+    BOOST_REQUIRE(batch->Write(std::string{"old"}, 1));
+
+    BOOST_REQUIRE(batch->TxnBegin());
+    BOOST_CHECK(batch->Write(std::string{"first"}, 1));
+    set_max_pages("1"); // No more space
+    BOOST_CHECK(!batch->Write(std::string{"too big"}, std::string(100'000, 'x')));
+    set_max_pages("1073741823");
+    BOOST_CHECK(!batch->Write(std::string{"last"}, 1));
+    BOOST_CHECK(!batch->Erase(std::string{"old"}));
+    BOOST_CHECK(!batch->TxnCommit());
+
+    BOOST_CHECK(batch->Exists(std::string{"old"}));
+    BOOST_CHECK(!batch->Exists(std::string{"first"}));
+    BOOST_CHECK(!batch->Exists(std::string{"last"}));
+
+    // The batch works again after the transaction is ended
+    BOOST_CHECK(batch->TxnAbort());
+    BOOST_CHECK(batch->TxnBegin());
+    BOOST_CHECK(batch->Write(std::string{"last"}, 1));
+    BOOST_CHECK(batch->TxnCommit());
+    BOOST_CHECK(batch->Exists(std::string{"last"}));
+}
+
+// Only the batch that began a transaction can end it.
+BOOST_AUTO_TEST_CASE(sqlite_transaction_belongs_to_one_batch)
+{
+    const std::unique_ptr<WalletDatabase> database = CreateMockSQLiteDatabase();
+    std::unique_ptr<DatabaseBatch> batch = database->MakeBatch();
+    BOOST_REQUIRE(batch->TxnBegin());
+    BOOST_CHECK(batch->Write(std::string{"first"}, 1));
+    {
+        std::unique_ptr<DatabaseBatch> other = database->MakeBatch();
+        BOOST_CHECK(!other->TxnBegin());
+        BOOST_CHECK(!other->TxnCommit());
+        BOOST_CHECK(!other->TxnAbort());
+        BOOST_CHECK(other->Write(std::string{"other"}, 1));
+    }
+    BOOST_CHECK(batch->Write(std::string{"last"}, 1));
+    BOOST_CHECK(batch->TxnCommit());
+    BOOST_CHECK(batch->Exists(std::string{"first"}));
+    BOOST_CHECK(batch->Exists(std::string{"other"}));
+    BOOST_CHECK(batch->Exists(std::string{"last"}));
+
+    // A transaction that isn't committed is aborted when its batch is closed
+    {
+        std::unique_ptr<DatabaseBatch> unfinished = database->MakeBatch();
+        BOOST_REQUIRE(unfinished->TxnBegin());
+        BOOST_CHECK(unfinished->Write(std::string{"unfinished"}, 1));
+    }
+    BOOST_CHECK(!batch->Exists(std::string{"unfinished"}));
+}
+#endif // USE_SQLITE
 
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet
