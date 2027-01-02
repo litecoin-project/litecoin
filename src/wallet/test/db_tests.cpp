@@ -9,6 +9,7 @@
 #include <util/translation.h>
 #include <wallet/bdb.h>
 
+#include <cerrno>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -125,6 +126,51 @@ BOOST_AUTO_TEST_CASE(rewrite_retry_discards_stale_records)
     }
     BOOST_CHECK(!fs::exists(wallet_path / "wallet.dat.rewrite"));
 }
+
+#ifndef WIN32
+// If the disk is full, the log files must stay, because the dat file is incomplete without them.
+BOOST_AUTO_TEST_CASE(full_disk_keeps_log_files)
+{
+    const fs::path wallet_path = m_args.GetDataDirNet() / "full_disk_wallet";
+    DatabaseOptions options;
+    DatabaseStatus status;
+    bilingual_str error;
+    std::unique_ptr<BerkeleyDatabase> database = MakeBerkeleyDatabase(wallet_path, options, status, error);
+    BOOST_REQUIRE(database);
+    BOOST_REQUIRE(database->MakeBatch()->Write(std::string{"old"}, std::string(100, 'o')));
+
+    // This is only in the log files so far
+    std::unique_ptr<DatabaseBatch> batch = database->MakeBatch(/*flush_on_close=*/false);
+    for (uint32_t i = 0; i < 500; ++i) {
+        BOOST_REQUIRE(batch->Write(i, std::string(100, 'n')));
+    }
+    batch.reset();
+
+    db_env_set_func_write([](int, const void*, size_t) -> ssize_t { errno = ENOSPC; return -1; });
+    db_env_set_func_pwrite([](int, const void*, size_t, off_t) -> ssize_t { errno = ENOSPC; return -1; });
+    database->PeriodicFlush();
+    BOOST_CHECK(!database->Backup(fs::PathToString(m_args.GetDataDirNet() / "full_disk_backup.dat")));
+    BOOST_CHECK(!database->Rewrite());
+    database->Close();
+    database.reset();
+    db_env_set_func_write(nullptr);
+    db_env_set_func_pwrite(nullptr);
+
+    // There is space again
+    options.require_existing = true;
+    database = MakeBerkeleyDatabase(wallet_path, options, status, error);
+    BOOST_REQUIRE_MESSAGE(database, error.original);
+    batch = database->MakeBatch();
+    std::string value;
+    BOOST_CHECK(batch->Read(std::string{"old"}, value) && value == std::string(100, 'o'));
+    for (uint32_t i = 0; i < 500; ++i) {
+        BOOST_CHECK(batch->Read(i, value) && value == std::string(100, 'n'));
+    }
+    batch.reset();
+    database->Close();
+    BOOST_CHECK(!fs::exists(wallet_path / "database"));
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

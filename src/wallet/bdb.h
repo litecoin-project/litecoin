@@ -68,7 +68,8 @@ public:
     bool Open(bilingual_str& error);
     void Close();
     void Flush(bool fShutdown);
-    void CheckpointLSN(const std::string& strFile);
+    //! Returns false if the log data couldn't be written to the dat file
+    bool CheckpointLSN(const std::string& strFile);
 
     void CloseDb(const fs::path& filename);
     void ReloadDbEnv();
