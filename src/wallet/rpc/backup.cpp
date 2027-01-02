@@ -178,7 +178,8 @@ RPCHelpMan importprivkey()
             // We don't know which corresponding address will be used;
             // label all new addresses, and label existing addresses if a
             // label was passed.
-            const std::optional<SecretKey> scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
+            std::optional<SecretKey> scan_secret;
+            if (pwallet->CanSupportFeature(FEATURE_MWEB)) scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
             for (const auto& dest : GetAllDestinationsForKey(pubkey, scan_secret.value_or(SecretKey::Null()))) {
                 if (!request.params[1].isNull() || !pwallet->FindAddressBookEntry(dest)) {
                     pwallet->SetAddressBook(dest, strLabel, "receive");
@@ -277,6 +278,9 @@ RPCHelpMan importaddress()
             }
             if (OutputTypeFromDestination(dest) == OutputType::BECH32M) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Bech32m addresses cannot be imported into legacy wallets");
+            }
+            if (OutputTypeFromDestination(dest) == OutputType::MWEB) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "MWEB addresses cannot be imported into legacy wallets");
             }
 
             pwallet->MarkDirty();
@@ -466,7 +470,8 @@ RPCHelpMan importpubkey()
         LOCK(pwallet->cs_wallet);
 
         std::set<GenericAddress> script_pub_keys;
-        const std::optional<SecretKey> scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
+        std::optional<SecretKey> scan_secret;
+        if (pwallet->CanSupportFeature(FEATURE_MWEB)) scan_secret = pwallet->GetLegacyScriptPubKeyMan()->GetScanSecret();
         for (const auto& dest : GetAllDestinationsForKey(pubKey, scan_secret.value_or(SecretKey::Null()))) {
             script_pub_keys.insert(GenericAddress(dest));
         }
@@ -969,6 +974,9 @@ static UniValue ProcessImportLegacy(ImportData& import_data, std::map<CKeyID, CP
         if (OutputTypeFromDestination(dest) == OutputType::BECH32M) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Bech32m addresses cannot be imported into legacy wallets");
         }
+        if (OutputTypeFromDestination(dest) == OutputType::MWEB) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "MWEB addresses cannot be imported into legacy wallets");
+        }
         script = GetScriptForDestination(dest);
     } else {
         if (!IsHex(output)) {
@@ -1095,6 +1103,9 @@ static UniValue ProcessImportDescriptor(ImportData& import_data, std::map<CKeyID
     }
     if (parsed_desc->GetOutputType() == OutputType::BECH32M) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Bech32m descriptors cannot be imported into legacy wallets");
+    }
+    if (parsed_desc->GetOutputType() == OutputType::MWEB) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "MWEB descriptors cannot be imported into legacy wallets");
     }
 
     have_solving_data = parsed_desc->IsSolvable();
@@ -1473,6 +1484,11 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
         auto parsed_desc = Parse(descriptor, keys, error, /* require_checksum = */ true);
         if (!parsed_desc) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
+        }
+
+        // Without the scan key, the wallet can't find any coins on an MWEB address
+        if (parsed_desc->GetOutputType() == OutputType::MWEB && !parsed_desc->IsSolvable()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "An MWEB address can't be watched without its scan key. Import an mweb() descriptor instead");
         }
 
         // Range check

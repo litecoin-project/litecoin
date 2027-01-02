@@ -58,6 +58,12 @@ them to descriptor wallets. New wallets use SQLite and descriptors by default.
 Applications that depend on legacy RPCs such as `importmulti` or `dumpprivkey`
 can still pass `descriptors=false` to `createwallet`.
 
+Wallets from before 0.21.2 are no longer upgraded for MWEB when they are
+loaded. Until you run the `upgradewallet` RPC, they don't give out MWEB
+addresses, and their balance doesn't include MWEB coins. This also applies to
+old backups. Run `rescanblockchain` after the upgrade to find MWEB coins that
+the wallet has already received.
+
 The experimental `migratewallet` RPC converts an unencrypted legacy wallet to
 a descriptor wallet. It creates a `<wallet name>-<timestamp>.legacy.bak`
 backup and may create separate `_watchonly` and `_solvables` wallets.

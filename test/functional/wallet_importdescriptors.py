@@ -194,6 +194,12 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         addresses += ["rltc1qrd3n235cj2czsfmsuvqqpr3lu6lg0ju7w49wld", "rltc1qfqeppuvj0ww98r6qghmdkj70tv8qpchef5j2le"] # wpkh subscripts corresponding to the above addresses
         desc = "sh(wpkh(" + xpub + "/0/0/*" + "))"
 
+        self.log.info("Should not import an MWEB address, because the wallet could never see its coins")
+        self.test_importdesc({"desc": descsum_create("addr(" + w0.getnewaddress(address_type="mweb") + ")"), "timestamp": "now"},
+                              success=False,
+                              error_code=-5,
+                              error_message="An MWEB address can't be watched without its scan key. Import an mweb() descriptor instead")
+
         self.log.info("Ranged descriptors cannot have labels")
         self.test_importdesc({"desc":descsum_create(desc),
                               "timestamp": "now",

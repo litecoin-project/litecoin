@@ -243,8 +243,10 @@ class BackwardsCompatibilityTest(BitcoinTestFramework):
                 os.path.join(node_master_wallets_dir, "u1_v16")
             )
             load_res = node_master.loadwallet("u1_v16")
-            # Make sure this wallet opens without warnings. See https://github.com/bitcoin/bitcoin/pull/19054
-            assert_equal(load_res['warning'], '')
+            # This wallet is from before MWEB, so there's a hint to upgrade it. Make sure this is the only
+            # warning. See https://github.com/bitcoin/bitcoin/pull/19054
+            assert_equal(load_res['warning'], "{} is too old for MWEB, so its balance doesn't include any MWEB coins. To find them, use "
+                                              "the upgradewallet RPC and then the rescanblockchain RPC.".format(os.path.normpath(os.path.join(node_master_wallets_dir, "u1_v16"))))
             wallet = node_master.get_wallet_rpc("u1_v16")
             info = wallet.getaddressinfo(v16_addr)
             descriptor = f"wpkh([{info['hdmasterfingerprint']}{hdkeypath[1:]}]{v16_pubkey})"

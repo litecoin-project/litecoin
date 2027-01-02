@@ -762,6 +762,28 @@ class ImportMultiTest(BitcoinTestFramework):
             error_message="Bech32m descriptors cannot be imported into legacy wallets",
         )
 
+        # MWEB addresses and descriptors cannot be imported
+        self.log.info("MWEB addresses and descriptors cannot be imported")
+        mweb_address = self.nodes[0].getnewaddress(address_type="mweb")
+        self.test_importmulti(
+            {
+                "scriptPubKey": {"address": mweb_address},
+                "timestamp": "now",
+            },
+            success=False,
+            error_code=-5,
+            error_message="MWEB addresses cannot be imported into legacy wallets",
+        )
+        self.test_importmulti(
+            {
+                "desc": self.nodes[0].getaddressinfo(mweb_address)["desc"],
+                "timestamp": "now",
+            },
+            success=False,
+            error_code=-5,
+            error_message="MWEB descriptors cannot be imported into legacy wallets",
+        )
+
         # Import some public keys to the keypool of a no privkey wallet
         self.log.info("Adding pubkey to keypool of disableprivkey wallet")
         self.nodes[1].createwallet(wallet_name="noprivkeys", disable_private_keys=True)

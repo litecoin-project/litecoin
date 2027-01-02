@@ -298,6 +298,10 @@ static void MutateTxAddOutAddr(CMutableTransaction& tx, const std::string& strIn
     if (!IsValidDestination(destination)) {
         throw std::runtime_error("invalid TX output address");
     }
+    if (std::holds_alternative<StealthAddress>(destination)) {
+        // Its script would be empty, and anyone could spend the output
+        throw std::runtime_error("MWEB outputs cannot be represented in raw transaction hex");
+    }
     CScript scriptPubKey = GetScriptForDestination(destination);
 
     // construct TxOut, append to transaction output list

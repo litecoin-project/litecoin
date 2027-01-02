@@ -76,6 +76,9 @@ class MempoolCompatibilityTest(BitcoinTestFramework):
         self.start_node(1, extra_args=["-txindex"])
         self.nodes[2].getrawtransaction(txid=spend_utxo["txid"])  # Requires -txindex
 
+        # The copied folder also has a wallet from before MWEB, so there's a hint to upgrade it
+        self.stop_node(1, expected_stderr="Warning: {} is too old for MWEB, so its balance doesn't include any MWEB coins. To find them, use "
+                                          "the upgradewallet RPC and then the rescanblockchain RPC.".format(os.path.join(drop_index_chain_dir, "wallet.dat")))
         self.stop_nodes()
 
         self.log.info("Check migrated txindex cannot be read by legacy node")

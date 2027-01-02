@@ -3894,6 +3894,13 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
         }
     }
 
+    // Wallets from before MWEB are only upgraded if upgradewallet is called. Without it, they miss MWEB coins,
+    // for example if an old backup was restored.
+    const LegacyScriptPubKeyMan* legacy_spk_man = walletInstance->GetLegacyScriptPubKeyMan();
+    if (legacy_spk_man && legacy_spk_man->IsHDEnabled() && !WITH_LOCK(walletInstance->cs_wallet, return walletInstance->CanSupportFeature(FEATURE_MWEB))) {
+        warnings.push_back(strprintf(_("%s is too old for MWEB, so its balance doesn't include any MWEB coins. To find them, use the upgradewallet RPC and then the rescanblockchain RPC."), walletFile));
+    }
+
     if (!args.GetArg("-addresstype", "").empty()) {
         std::optional<OutputType> parsed = ParseOutputType(args.GetArg("-addresstype", ""));
         if (!parsed) {
@@ -4508,7 +4515,8 @@ void CWallet::SetupDescriptorScriptPubKeyMans(const CExtKey& master_key, const s
                         if (!desc_spk_man) continue;
                         LOCK(desc_spk_man->cs_desc_man);
                         const auto& desc_type = desc_spk_man->GetWalletDescriptor().descriptor->GetOutputType();
-                        if (desc_type && *desc_type == OutputType::MWEB && desc_spk_man->IsMWEBInternal() == internal) {
+                        const bool is_range = desc_spk_man->GetWalletDescriptor().descriptor->IsRange(); // A single address can't give out new ones
+                        if (desc_type && *desc_type == OutputType::MWEB && is_range && desc_spk_man->IsMWEBInternal() == internal) {
                             existing_mweb_id = id;
                             break;
                         }
