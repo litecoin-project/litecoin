@@ -170,4 +170,29 @@ BOOST_FIXTURE_TEST_CASE(chainstate_update_tip, TestChain100Setup)
     BOOST_CHECK_EQUAL(curr_tip, ::g_best_block);
 }
 
+//! A node that is stopped during -reindex, before it has read the first block
+//! file, flushes a chainstate without any block files.
+BOOST_AUTO_TEST_CASE(flush_without_block_files)
+{
+    Chainstate& chainstate = WITH_LOCK(::cs_main, return m_node.chainman->InitializeChainstate(m_node.mempool.get()));
+    chainstate.InitCoinsDB(/*cache_size_bytes=*/1 << 20, /*in_memory=*/true, /*should_wipe=*/false);
+    WITH_LOCK(::cs_main, chainstate.InitCoinsCache(1 << 20));
+    BOOST_CHECK(WITH_LOCK(::cs_main, return chainstate.CanFlushToDisk()));
+    chainstate.ForceFlushStateToDisk();
+}
+
+//! VerifyDB must not reconnect blocks at level 4 that it didn't disconnect at
+//! level 3 because the cache is too small.
+BOOST_FIXTURE_TEST_CASE(verifydb_small_cache, TestChain100Setup)
+{
+    LOCK(::cs_main);
+    Chainstate& chainstate = Assert(m_node.chainman)->ActiveChainstate();
+    const auto verify = [&] {
+        return CVerifyDB().VerifyDB(chainstate, Params().GetConsensus(), chainstate.CoinsTip(), /*nCheckLevel=*/4, /*nCheckDepth=*/10);
+    };
+    BOOST_CHECK(verify());
+    chainstate.m_coinstip_cache_size_bytes = 0;
+    BOOST_CHECK(verify());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
