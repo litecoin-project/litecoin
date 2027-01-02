@@ -534,6 +534,52 @@ BOOST_AUTO_TEST_CASE(PaymentsStayWithinMWEBRelayLimits)
     }
 }
 
+// A random selection from these coins takes more MWEB inputs than nodes relay, but the more valuable half is enough.
+BOOST_AUTO_TEST_CASE(PaymentsUseMoreValuableCoinsAtMWEBRelayLimit)
+{
+    constexpr CAmount small{100'000};
+    constexpr CAmount large{1'000'000};
+    const StealthAddress address = NewMWEBAddress();
+    std::vector<mw::Hash> small_coins;
+    for (int i = 0; i < 900; ++i) {
+        small_coins.push_back(AddMWEBReceive(small, address, Confirmed(1)));
+        AddMWEBReceive(large, address, Confirmed(1));
+    }
+
+    const auto build = [&](const CTxDestination& recipient, const CAmount amount, const std::vector<mw::Hash>& preset_inputs) {
+        CCoinControl coin_control;
+        coin_control.m_allow_other_inputs = true;
+        for (const mw::Hash& input : preset_inputs) {
+            coin_control.Select(input);
+        }
+
+        LOCK(m_wallet.cs_wallet);
+        return TxBuilder::New(m_wallet, coin_control, {{recipient, amount, /*subtract_fee=*/false}}, std::nullopt)
+            ->Build(std::nullopt, std::nullopt, /*sign=*/false);
+    };
+
+    const std::vector<mw::Hash> preset_inputs(small_coins.begin(), small_coins.begin() + 3);
+    for (const CTxDestination& recipient : {CTxDestination{address}, NewExternalLTCAddress()}) {
+        // The amount isn't a multiple of a coin, so there is always change.
+        const auto result = build(recipient, 850 * large + small / 2, {});
+        BOOST_REQUIRE_MESSAGE(result, util::ErrorString(result).original);
+        BOOST_CHECK_LE(result->tx.mweb_tx.inputs.size(), MWEB::MAX_STANDARD_MWEB_TX_INPUTS);
+
+        // Preset inputs are always used, and they count too.
+        const auto preset_result = build(recipient, 850 * large + small / 2, preset_inputs);
+        BOOST_REQUIRE_MESSAGE(preset_result, util::ErrorString(preset_result).original);
+        BOOST_CHECK_LE(preset_result->tx.mweb_tx.inputs.size(), MWEB::MAX_STANDARD_MWEB_TX_INPUTS);
+        for (const mw::Hash& input : preset_inputs) {
+            BOOST_CHECK(std::any_of(preset_result->tx.mweb_tx.inputs.begin(), preset_result->tx.mweb_tx.inputs.end(), [&](const auto& used) { return used.output_id == input; }));
+        }
+
+        // The 1,000 most valuable coins are worth 910 large ones.
+        const auto too_much = build(recipient, 920 * large, {});
+        BOOST_REQUIRE(!too_much);
+        BOOST_CHECK_EQUAL(util::ErrorString(too_much).original, "Too many MWEB inputs. Select at most 1000 MWEB coins per transaction.");
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace

@@ -13,6 +13,7 @@
 #include <script/standard.h>
 #include <wallet/utxo.h>
 
+#include <limits>
 #include <optional>
 
 enum class TxType {
@@ -107,6 +108,8 @@ struct CoinSelectionParams {
     bool m_avoid_partial_spends = false;
     /** The tx type (LTC, MWEB, pegin, pegout, pegin_pegout) */
     TxType m_tx_type{TxType::LTC_TO_LTC};
+    /** The most MWEB coins to select, not counting the preset ones. */
+    size_t m_max_mweb_inputs{std::numeric_limits<size_t>::max()};
 
     CoinSelectionParams(FastRandomContext& rng_fast, ChangeParams change_params, CFeeRate effective_feerate,
                         CFeeRate long_term_feerate, CFeeRate discard_feerate, bool avoid_partial, TxType tx_type)
@@ -285,6 +288,8 @@ public:
 
     /** Get m_selected_inputs */
     const std::set<AnyWalletUTXO>& GetInputSet() const;
+    /** Get the number of MWEB coins in m_selected_inputs */
+    size_t GetMWEBInputCount() const;
     /** Get the vector of COutputs that will be used to fill in a CTransaction's vin */
     std::vector<AnyWalletUTXO> GetShuffledInputVector() const;
 
@@ -321,9 +326,10 @@ std::optional<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_poo
  *
  * @param[in]  utxo_pool    The positive effective value OutputGroups eligible for selection
  * @param[in]  target_value The target value to select for
+ * @param[in]  max_mweb_inputs The most MWEB coins to select. If there are more, the least valuable ones are dropped
  * @returns If successful, a SelectionResult, otherwise, std::nullopt
  */
-std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool, CAmount target_value, FastRandomContext& rng);
+std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool, CAmount target_value, FastRandomContext& rng, size_t max_mweb_inputs = std::numeric_limits<size_t>::max());
 
 // Original coin selection algorithm as a fallback
 std::optional<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& groups, const CAmount& nTargetValue,
