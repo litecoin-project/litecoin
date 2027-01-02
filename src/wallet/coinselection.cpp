@@ -10,8 +10,10 @@
 #include <util/system.h>
 #include <util/moneystr.h>
 
+#include <algorithm>
 #include <numeric>
 #include <optional>
+#include <queue>
 
 namespace wallet {
 // Descending order comparator
@@ -162,7 +164,7 @@ std::optional<SelectionResult> SelectCoinsBnB(std::vector<OutputGroup>& utxo_poo
     return result;
 }
 
-std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool, CAmount target_value, FastRandomContext& rng)
+std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool, CAmount target_value, FastRandomContext& rng, size_t max_mweb_inputs)
 {
     SelectionResult result(target_value, SelectionAlgorithm::SRD);
 
@@ -177,13 +179,32 @@ std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& ut
     std::iota(indexes.begin(), indexes.end(), 0);
     Shuffle(indexes.begin(), indexes.end(), rng);
 
+    // The selected MWEB groups, with the least valuable one on top
+    const auto more_valuable = [](const OutputGroup* a, const OutputGroup* b) { return a->GetSelectionAmount() > b->GetSelectionAmount(); };
+    std::priority_queue<const OutputGroup*, std::vector<const OutputGroup*>, decltype(more_valuable)> mweb_groups{more_valuable};
+    size_t mweb_inputs = 0;
+
     CAmount selected_eff_value = 0;
     for (const size_t i : indexes) {
         const OutputGroup& group = utxo_pool.at(i);
         Assume(group.GetSelectionAmount() > 0);
         selected_eff_value += group.GetSelectionAmount();
-        result.AddInput(group);
+        if (group.IsMWEB()) {
+            mweb_groups.push(&group);
+            mweb_inputs += group.m_outputs.size();
+            while (mweb_inputs > max_mweb_inputs) {
+                const OutputGroup& least_valuable = *mweb_groups.top();
+                mweb_groups.pop();
+                mweb_inputs -= least_valuable.m_outputs.size();
+                selected_eff_value -= least_valuable.GetSelectionAmount();
+            }
+        } else {
+            result.AddInput(group);
+        }
         if (selected_eff_value >= target_value) {
+            for (; !mweb_groups.empty(); mweb_groups.pop()) {
+                result.AddInput(*mweb_groups.top());
+            }
             return result;
         }
     }
@@ -466,6 +487,11 @@ void SelectionResult::Merge(const SelectionResult& other)
 const std::set<AnyWalletUTXO>& SelectionResult::GetInputSet() const
 {
     return m_selected_inputs;
+}
+
+size_t SelectionResult::GetMWEBInputCount() const
+{
+    return std::count_if(m_selected_inputs.begin(), m_selected_inputs.end(), [](const AnyWalletUTXO& input) { return input.IsMWEB(); });
 }
 
 std::vector<AnyWalletUTXO> SelectionResult::GetShuffledInputVector() const

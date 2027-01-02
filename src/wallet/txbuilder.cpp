@@ -398,12 +398,28 @@ util::Result<SelectionResult> TxBuilder::SelectInputCoins(const CoinsResult& ava
         nothing_to_select = nTarget == 0 && !m_coin_control.HasSelected();
         if (nothing_to_select) return {};
 
-        CoinsResult available_coins_mut = available_coins;
-        if (tx_type == TxType::PEGIN && has_mixed_recipients) {
-            available_coins_mut.coins.erase(OutputType::MWEB);
-        }
+        const auto select_coins = [&](const CoinSelectionParams& selection_params) {
+            AssertLockHeld(m_wallet.cs_wallet);
+            CoinsResult available_coins_mut = available_coins;
+            if (tx_type == TxType::PEGIN && has_mixed_recipients) {
+                available_coins_mut.coins.erase(OutputType::MWEB);
+            }
+            return SelectCoins(m_wallet, available_coins_mut, nTarget, m_coin_control, selection_params);
+        };
 
-        std::optional<SelectionResult> result = SelectCoins(m_wallet, available_coins_mut, nTarget, m_coin_control, m_selection_params);
+        std::optional<SelectionResult> result = select_coins(m_selection_params);
+        if (result.has_value() && result->GetMWEBInputCount() > MWEB::MAX_STANDARD_MWEB_TX_INPUTS) {
+            // Nodes don't relay that many MWEB inputs, so see if fewer but more valuable ones are enough.
+            std::vector<AnyOutputID> preset_inputs;
+            m_coin_control.ListSelected(preset_inputs);
+            const size_t preset_mweb_inputs = std::count_if(preset_inputs.begin(), preset_inputs.end(), [](const AnyOutputID& id) { return id.IsMWEB(); });
+
+            CoinSelectionParams selection_params{m_selection_params};
+            selection_params.m_max_mweb_inputs = MWEB::MAX_STANDARD_MWEB_TX_INPUTS - std::min(preset_mweb_inputs, MWEB::MAX_STANDARD_MWEB_TX_INPUTS);
+            if (const std::optional<SelectionResult> fewer_inputs = select_coins(selection_params)) {
+                result = fewer_inputs;
+            }
+        }
         if (result.has_value() && !selection_result_matches_type(tx_type, *result)) {
             return {};
         }

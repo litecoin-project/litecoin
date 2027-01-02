@@ -668,10 +668,15 @@ std::optional<SelectionResult> ChooseSelectionResult(const CWallet& wallet, cons
         results.push_back(*knapsack_result);
     }
 
-    if (auto srd_result{SelectCoinsSRD(positive_groups, nTargetValue, coin_selection_params.rng_fast)}) {
+    if (auto srd_result{SelectCoinsSRD(positive_groups, nTargetValue, coin_selection_params.rng_fast, coin_selection_params.m_max_mweb_inputs)}) {
         srd_result->ComputeAndSetWaste(coin_selection_params.m_change_params.min_viable_change, coin_selection_params.m_change_params.m_cost_of_change, coin_selection_params.m_change_params.m_change_fee);
         results.push_back(*srd_result);
     }
+
+    // Only SRD keeps to the limit by itself.
+    results.erase(std::remove_if(results.begin(), results.end(), [&](const SelectionResult& result) {
+        return result.GetMWEBInputCount() > coin_selection_params.m_max_mweb_inputs;
+    }), results.end());
 
     if (results.size() == 0) {
         // No solution found
