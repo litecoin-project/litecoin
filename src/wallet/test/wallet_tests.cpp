@@ -2280,6 +2280,63 @@ BOOST_FIXTURE_TEST_CASE(NewDescriptorIsSavedWithItsKey, TestingSetup)
     }
 }
 
+static WalletDescriptor ImportedDescriptor(const std::string& desc_str, FlatSigningProvider& keys, const int32_t range_end)
+{
+    std::string error;
+    std::unique_ptr<Descriptor> desc = Parse(desc_str, keys, error, /*require_checksum=*/false);
+    BOOST_REQUIRE_MESSAGE(desc, error);
+    return WalletDescriptor(std::move(desc), /*creation_time=*/0, /*range_start=*/0, range_end, /*next_index=*/0);
+}
+
+// A failed import can be repeated. The second attempt must not skip what the first one didn't save.
+BOOST_FIXTURE_TEST_CASE(FailedDescriptorImportCanBeRepeated, TestingSetup)
+{
+    for (const bool encrypted : {false, true}) {
+        for (const FaultPoint fault : {encrypted ? FaultPoint::WRITE_DESCRIPTOR_CRYPTED_KEY : FaultPoint::WRITE_DESCRIPTOR_KEY, FaultPoint::WRITE_DESCRIPTOR, FaultPoint::WRITE_DESCRIPTOR_CACHE, FaultPoint::COMMIT}) {
+            auto state = std::make_shared<FaultDatabaseState>();
+            CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+            WITH_LOCK(wallet.cs_wallet, wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS));
+            if (encrypted) {
+                BOOST_REQUIRE(wallet.EncryptWallet("passphrase"));
+                BOOST_REQUIRE(wallet.Unlock("passphrase"));
+            }
+
+            CKey seed;
+            seed.MakeNewKey(/*fCompressed=*/true);
+            CExtKey master_key;
+            master_key.SetSeed(seed);
+            FlatSigningProvider keys;
+            WalletDescriptor desc = ImportedDescriptor("wpkh(" + EncodeExtKey(master_key) + "/0'/*')", keys, /*range_end=*/2);
+            const TestDatabaseRecords before = state->records;
+
+            state->fault = fault;
+            {
+                LOCK(wallet.cs_wallet);
+                bool failed{false};
+                try {
+                    failed = wallet.AddWalletDescriptor(desc, keys, "", /*internal=*/false) == nullptr;
+                } catch (const std::runtime_error&) {
+                    failed = true;
+                }
+                BOOST_CHECK(failed);
+                BOOST_CHECK(!wallet.GetDescriptorScriptPubKeyMan(desc));
+                BOOST_CHECK(state->records == before);
+
+                BOOST_REQUIRE(wallet.AddWalletDescriptor(desc, keys, "", /*internal=*/false));
+            }
+
+            CWallet reopened(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+            BOOST_REQUIRE(reopened.LoadWallet() == DBErrors::LOAD_OK);
+            if (encrypted) BOOST_REQUIRE(reopened.Unlock("passphrase"));
+            const DescriptorScriptPubKeyMan* spk_man = reopened.GetDescriptorScriptPubKeyMan(desc);
+            BOOST_REQUIRE(spk_man);
+            CKey saved_key;
+            BOOST_CHECK(spk_man->GetKey(master_key.key.GetPubKey().GetID(), saved_key));
+            BOOST_CHECK(saved_key == master_key.key);
+        }
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(MWEBPersistedSpendKeyMigrationFailureIsFatal, TestingSetup)
 {
     auto state = std::make_shared<FaultDatabaseState>();

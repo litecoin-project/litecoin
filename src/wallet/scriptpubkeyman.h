@@ -737,6 +737,7 @@ public:
     void UpdateWalletDescriptor(WalletDescriptor& descriptor);
     bool CanUpdateToWalletDescriptor(const WalletDescriptor& descriptor, std::string& error);
     void AddDescriptorKey(const CKey& key, const CPubKey &pubkey);
+    void AddDescriptorKey(WalletBatch& batch, const CKey& key, const CPubKey &pubkey);
     void WriteDescriptor();
     void SetWalletDescriptorNextIndex(int32_t next_index);
 

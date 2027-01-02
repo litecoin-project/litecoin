@@ -4700,27 +4700,36 @@ ScriptPubKeyMan* CWallet::AddWalletDescriptor(WalletDescriptor& desc, const Flat
 
     desc.mweb_internal = desc.descriptor->GetOutputType() == OutputType::MWEB && internal;
     auto spk_man = GetDescriptorScriptPubKeyMan(desc);
+    std::unique_ptr<DescriptorScriptPubKeyMan> new_spk_man;
+    WalletBatch batch(GetDatabase());
     if (spk_man) {
         WalletLogPrintf("Update existing descriptor: %s\n", desc.descriptor->ToString());
         spk_man->UpdateWalletDescriptor(desc);
     } else {
-        auto new_spk_man = std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(*this, desc));
+        new_spk_man = std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(*this, desc));
         spk_man = new_spk_man.get();
 
-        // Save the descriptor to memory
-        m_spk_managers[new_spk_man->GetID()] = std::move(new_spk_man);
+        // Save the descriptor and its keys together. A wallet that has keys without their descriptor can't be loaded.
+        if (!batch.TxnBegin()) throw std::runtime_error(std::string(__func__) + ": cannot start db transaction");
     }
 
     // Add the private keys to the descriptor
     for (const auto& entry : signing_provider.keys) {
         const CKey& key = entry.second;
-        spk_man->AddDescriptorKey(key, key.GetPubKey());
+        spk_man->AddDescriptorKey(batch, key, key.GetPubKey());
     }
 
     // Top up key pool, the manager will generate new scriptPubKeys internally
-    if (!spk_man->TopUp()) {
+    if (!spk_man->TopUpWithDB(batch)) {
         WalletLogPrintf("Could not top up scriptPubKeys\n");
         return nullptr;
+    }
+
+    if (new_spk_man) {
+        if (!batch.TxnCommit()) throw std::runtime_error(std::string(__func__) + ": error committing db transaction");
+
+        // Save the descriptor to memory
+        m_spk_managers[new_spk_man->GetID()] = std::move(new_spk_man);
     }
 
     // Apply the label if necessary
@@ -5112,7 +5121,9 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
 
                 // Add to the wallet
                 WalletDescriptor w_desc(std::move(desc), creation_time, 0, 0, 0);
-                data->watchonly_wallet->AddWalletDescriptor(w_desc, keys, "", false);
+                if (!data->watchonly_wallet->AddWalletDescriptor(w_desc, keys, "", false)) {
+                    throw std::runtime_error("Could not add a descriptor to the watchonly wallet");
+                }
             }
 
             // Add the wallet to settings
@@ -5143,7 +5154,9 @@ bool DoMigration(CWallet& wallet, WalletContext& context, bilingual_str& error, 
 
                 // Add to the wallet
                 WalletDescriptor w_desc(std::move(desc), creation_time, 0, 0, 0);
-                data->solvable_wallet->AddWalletDescriptor(w_desc, keys, "", false);
+                if (!data->solvable_wallet->AddWalletDescriptor(w_desc, keys, "", false)) {
+                    throw std::runtime_error("Could not add a descriptor to the solvables wallet");
+                }
             }
 
             // Add the wallet to settings

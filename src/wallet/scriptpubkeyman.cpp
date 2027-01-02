@@ -2665,8 +2665,13 @@ std::vector<WalletDestination> DescriptorScriptPubKeyMan::MarkUnusedAddresses(co
 
 void DescriptorScriptPubKeyMan::AddDescriptorKey(const CKey& key, const CPubKey &pubkey)
 {
-    LOCK(cs_desc_man);
     WalletBatch batch(m_storage.GetDatabase());
+    AddDescriptorKey(batch, key, pubkey);
+}
+
+void DescriptorScriptPubKeyMan::AddDescriptorKey(WalletBatch& batch, const CKey& key, const CPubKey &pubkey)
+{
+    LOCK(cs_desc_man);
     if (!AddDescriptorKeyWithDB(batch, key, pubkey)) {
         throw std::runtime_error(std::string(__func__) + ": writing descriptor private key failed");
     }
