@@ -527,6 +527,14 @@ bool Wallet::NeedsRecipientRewind(const mw::WalletCoin& coin, bool sent_by_me) c
     return !known_external_recipient;
 }
 
+std::optional<CAmount> Wallet::GetReceivedAmount(const mw::Output& output) const
+{
+    AssertLockHeld(m_pWallet->cs_wallet);
+    mw::WalletCoin coin;
+    if (!RewindOutputReceivedByMe(output, coin)) return std::nullopt;
+    return coin.amount;
+}
+
 bool Wallet::RewindOutputReceivedByMe(const mw::Output& output, mw::WalletCoin& coin) const
 {
     std::map<CKeyID, std::optional<mw::WalletCoin>> scanned;

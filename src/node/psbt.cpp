@@ -5,12 +5,14 @@
 #include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/tx_verify.h>
+#include <consensus/validation.h>
 #include <mw/consensus/Weight.h>
 #include <node/psbt.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
 #include <tinyformat.h>
 
+#include <algorithm>
 #include <numeric>
 
 namespace node {
@@ -159,6 +161,28 @@ size_t EstimateMWEBWeight(const PartiallySignedTransaction& psbtx)
         weight += Weight::CalcKernelWeight(/*has_stealth_excess=*/true, std::vector<PegOutCoin>{});
     }
 
+    return weight;
+}
+
+// Weight of the transaction outside of the MWEB. Like GetTransactionWeight(), but it also counts the peg-ins and
+// peg-outs of an MWEB part that isn't signed yet, because that one is missing in tx.
+int64_t EstimateCanonicalWeight(const PartiallySignedTransaction& psbtx, const CTransaction& tx)
+{
+    const bool has_mweb = !psbtx.kernels.empty() ||
+        std::any_of(psbtx.inputs.begin(), psbtx.inputs.end(), [](const PSBTInput& input) { return input.IsMWEB(); });
+    if (!has_mweb || !tx.mweb_tx.IsNull()) {
+        return GetTransactionWeight(tx);
+    }
+
+    int64_t weight = tx.vin.empty() && tx.vout.empty() ? 0 : GetTransactionWeight(tx);
+    for (const PSBTKernel& kernel : psbtx.kernels) {
+        if (kernel.pegin_amount) {
+            weight += ::GetSerializeSize(CTxIn(), PROTOCOL_VERSION) * WITNESS_SCALE_FACTOR;
+        }
+        for (const PegOutCoin& pegout : kernel.pegouts) {
+            weight += ::GetSerializeSize(CTxOut(pegout.GetAmount(), pegout.GetScriptPubKey()), PROTOCOL_VERSION) * WITNESS_SCALE_FACTOR;
+        }
+    }
     return weight;
 }
 } // namespace
@@ -371,7 +395,7 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
 
         if (success) {
             CTransaction ctx = CTransaction(mtx);
-            size_t size(GetVirtualTransactionSize(ctx, GetTransactionSigOpCost(ctx, view, STANDARD_SCRIPT_VERIFY_FLAGS), ::nBytesPerSigOp));
+            size_t size(GetVirtualTransactionSize(EstimateCanonicalWeight(psbtx, ctx), GetTransactionSigOpCost(ctx, view, STANDARD_SCRIPT_VERIFY_FLAGS), ::nBytesPerSigOp));
             const size_t mweb_weight = EstimateMWEBWeight(psbtx);
             result.estimated_vsize = size;
             result.estimated_mweb_weight = mweb_weight;
