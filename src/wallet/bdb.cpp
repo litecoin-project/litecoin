@@ -289,13 +289,20 @@ bool BerkeleyDatabase::Verify(bilingual_str& errorStr)
     return true;
 }
 
-void BerkeleyEnvironment::CheckpointLSN(const std::string& strFile)
+bool BerkeleyEnvironment::CheckpointLSN(const std::string& strFile)
 {
-    if (!fDbEnvInit) return; // Everything was flushed when the environment was closed
-    dbenv->txn_checkpoint(0, 0, 0);
-    if (fMockDb)
-        return;
-    dbenv->lsn_reset(strFile.c_str(), 0);
+    if (!fDbEnvInit) return true; // Everything was flushed when the environment was closed
+    int ret = dbenv->txn_checkpoint(0, 0, 0);
+    // If the dat file is incomplete, for example because the disk is full, its LSNs are needed to recover it from the
+    // log files.
+    if (ret == 0 && !fMockDb && fs::exists(fs::PathFromString(strPath) / fs::PathFromString(strFile))) {
+        ret = dbenv->lsn_reset(strFile.c_str(), 0);
+    }
+    if (ret != 0) {
+        LogPrintf("BerkeleyEnvironment::CheckpointLSN: Error %d writing %s: %s\n", ret, strFile, DbEnv::strerror(ret));
+        return false;
+    }
+    return true;
 }
 
 BerkeleyDatabase::~BerkeleyDatabase()
@@ -458,7 +465,7 @@ bool BerkeleyDatabase::Rewrite(const char* pszSkip)
             if (m_refcount <= 0) {
                 // Flush log data to the dat file
                 env->CloseDb(m_filename);
-                env->CheckpointLSN(strFile);
+                if (!env->CheckpointLSN(strFile)) return false;
                 m_refcount = -1;
 
                 bool fSuccess = true;
@@ -553,6 +560,7 @@ void BerkeleyEnvironment::Flush(bool fShutdown)
     {
         LOCK(cs_db);
         bool no_dbs_accessed = true;
+        bool all_dbs_written = true;
         for (auto& db_it : m_databases) {
             const fs::path& filename = db_it.first;
             int nRefCount = db_it.second.get().m_refcount;
@@ -562,11 +570,8 @@ void BerkeleyEnvironment::Flush(bool fShutdown)
             if (nRefCount == 0) {
                 // Move log data to the dat file
                 CloseDb(filename);
-                LogPrint(BCLog::WALLETDB, "BerkeleyEnvironment::Flush: %s checkpoint\n", strFile);
-                dbenv->txn_checkpoint(0, 0, 0);
-                LogPrint(BCLog::WALLETDB, "BerkeleyEnvironment::Flush: %s detach\n", strFile);
-                if (!fMockDb)
-                    dbenv->lsn_reset(strFile.c_str(), 0);
+                LogPrint(BCLog::WALLETDB, "BerkeleyEnvironment::Flush: %s checkpoint and detach\n", strFile);
+                if (!CheckpointLSN(strFile)) all_dbs_written = false;
                 LogPrint(BCLog::WALLETDB, "BerkeleyEnvironment::Flush: %s closed\n", strFile);
                 nRefCount = -1;
             } else {
@@ -577,9 +582,10 @@ void BerkeleyEnvironment::Flush(bool fShutdown)
         if (fShutdown) {
             char** listp;
             if (no_dbs_accessed) {
-                dbenv->log_archive(&listp, DB_ARCH_REMOVE);
+                if (all_dbs_written) dbenv->log_archive(&listp, DB_ARCH_REMOVE);
                 Close();
-                if (!fMockDb) {
+                // If a dat file is incomplete, the next Open() recovers it from the log files
+                if (!fMockDb && all_dbs_written) {
                     fs::remove_all(fs::PathFromString(strPath) / "database");
                 }
             }
@@ -607,11 +613,12 @@ bool BerkeleyDatabase::PeriodicFlush()
 
     // Flush wallet file so it's self contained
     env->CloseDb(m_filename);
-    env->CheckpointLSN(strFile);
-    m_refcount = -1;
+    if (env->CheckpointLSN(strFile)) {
+        m_refcount = -1;
+        LogPrint(BCLog::WALLETDB, "Flushed %s %dms\n", strFile, Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
+    }
 
-    LogPrint(BCLog::WALLETDB, "Flushed %s %dms\n", strFile, Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
-
+    // If it failed, the log files stay. It's tried again after the next write, or when the wallet is closed.
     return true;
 }
 
@@ -626,7 +633,7 @@ bool BerkeleyDatabase::Backup(const std::string& strDest) const
             {
                 // Flush log data to the dat file
                 env->CloseDb(m_filename);
-                env->CheckpointLSN(strFile);
+                if (!env->CheckpointLSN(strFile)) return false;
 
                 // Copy wallet file
                 fs::path pathSrc = env->Directory() / m_filename;

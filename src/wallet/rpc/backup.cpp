@@ -835,6 +835,12 @@ RPCHelpMan dumpwallet()
     file << "\n";
     file << "# End of dump\n";
     file.close();
+    if (file.fail()) {
+        // Without all keys it's not a backup
+        std::error_code ec;
+        fs::remove(filepath, ec);
+        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to write complete dump file " + filepath.u8string());
+    }
 
     UniValue reply(UniValue::VOBJ);
     reply.pushKV("filename", filepath.u8string());

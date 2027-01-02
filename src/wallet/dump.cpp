@@ -94,10 +94,14 @@ bool DumpWallet(const ArgsManager& args, CWallet& wallet, bilingual_str& error)
     if (ret) {
         // Write the hash
         tfm::format(dump_file, "checksum,%s\n", HexStr(hasher.GetHash()));
-        dump_file.close();
-    } else {
+    }
+    dump_file.close();
+    if (ret && dump_file.fail()) {
+        error = strprintf(_("Unable to write complete dump file %s."), fs::PathToString(path));
+        ret = false;
+    }
+    if (!ret) {
         // Remove the dumpfile on failure
-        dump_file.close();
         fs::remove(path);
     }
 
@@ -280,7 +284,10 @@ bool CreateFromDump(const ArgsManager& args, const std::string& name, const fs::
         }
 
         if (ret) {
-            batch->TxnCommit();
+            if (!batch->TxnCommit()) {
+                error = _("Error: Unable to save the new wallet");
+                ret = false;
+            }
         } else {
             batch->TxnAbort();
         }

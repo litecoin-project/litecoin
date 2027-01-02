@@ -687,6 +687,8 @@ public:
     // more on ephemeral data than LegacyScriptPubKeyMan. For wallets using unhardened derivation
     // (with or without private keys), the "keypool" is a single xpub.
     bool TopUp(unsigned int size = 0) override;
+    //! Same as 'TopUp' but designed for use within a batch transaction context
+    bool TopUpWithDB(WalletBatch& batch, unsigned int size = 0);
 
     std::vector<WalletDestination> MarkUnusedAddresses(const GenericAddress& script) override;
 
@@ -735,6 +737,7 @@ public:
     void UpdateWalletDescriptor(WalletDescriptor& descriptor);
     bool CanUpdateToWalletDescriptor(const WalletDescriptor& descriptor, std::string& error);
     void AddDescriptorKey(const CKey& key, const CPubKey &pubkey);
+    void AddDescriptorKey(WalletBatch& batch, const CKey& key, const CPubKey &pubkey);
     void WriteDescriptor();
     void SetWalletDescriptorNextIndex(int32_t next_index);
 
