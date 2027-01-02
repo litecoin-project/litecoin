@@ -187,7 +187,9 @@ static void UpdateHogExMWEBIndices(CWallet& wallet, const CBlock& block)
     }
 
     assert(hogex_wtx->tx->vout.size() == hogex_wtx->pegout_indices.size());
-    WalletBatch(wallet.GetDatabase()).WriteTx(*hogex_wtx);
+    if (!WalletBatch(wallet.GetDatabase()).WriteTx(*hogex_wtx)) {
+        throw std::runtime_error("DB error adding HogEx to wallet, write failed");
+    }
 }
 
 bool AddWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet)
@@ -1851,9 +1853,10 @@ void CWallet::SyncMWEBBlock(const CBlock& block, const uint256& block_hash, int 
                 /*fFlushOnClose=*/false,
                 rescanning_old_block
             );
-            if (partial_spend != nullptr) {
-                MarkInputsDirty(partial_spend->tx, partial_spend->mweb_wtx_info);
+            if (partial_spend == nullptr) {
+                throw std::runtime_error("DB error adding MWEB spend to wallet, write failed");
             }
+            MarkInputsDirty(partial_spend->tx, partial_spend->mweb_wtx_info);
         }
 
         std::sort(losing_txids.begin(), losing_txids.end());

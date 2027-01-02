@@ -21,6 +21,7 @@
 #include <rpc/server.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
+#include <test_framework/Miner.h>
 #include <test_framework/TxBuilder.h>
 #include <util/translation.h>
 #include <validation.h>
@@ -2524,18 +2525,86 @@ BOOST_FIXTURE_TEST_CASE(MWEBWalletDatabaseWriteFailures, TestingSetup)
     {
         LOCK(rewind_wallet.cs_wallet);
         rewind_state->fault = FaultPoint::WRITE_COIN;
-        if (rewind_wallet.GetMWWallet()->RewindOutput(output)) {
-            rewind_wallet.AddToWallet(
-                MakeTransactionRef(),
-                std::make_optional(MWEB::WalletTxInfo::Received(output.GetOutputID())),
-                TxStateInactive{}
-            );
-        }
+        BOOST_CHECK_EXCEPTION(rewind_wallet.GetMWWallet()->RewindOutput(output), std::runtime_error,
+                              HasReason("DB error adding MWEB coin to wallet, write failed"));
 
         mw::WalletCoin rewound_coin;
         BOOST_CHECK(!rewind_wallet.GetMWEBWalletCoin(output.GetOutputID(), rewound_coin));
         BOOST_CHECK(rewind_wallet.mapWallet.empty());
     }
+}
+
+// If something from a block can't be written, the wallet stops. If it went on, it would be wrong after a restart until a rescan.
+BOOST_FIXTURE_TEST_CASE(MWEBBlockWriteFailuresAreNotIgnored, TestingSetup)
+{
+    static constexpr CAmount AMOUNT{4'000'000};
+    static constexpr CAmount FEE{10'000};
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.LoadMinVersion(FEATURE_MWEB);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet.SetupDescriptorScriptPubKeyMans();
+    }
+
+    ::test::Miner miner{m_path_root};
+    int height{0};
+    const auto mine = [&](const ::test::Tx& mweb_tx) {
+        CMutableTransaction hogex;
+        hogex.m_hogEx = true;
+        hogex.vout.emplace_back(COIN, CScript() << OP_TRUE);
+        for (const PegOutCoin& pegout : mweb_tx.GetPegOuts()) {
+            hogex.vout.emplace_back(pegout.GetAmount(), pegout.GetScriptPubKey());
+        }
+        CBlock block;
+        block.vtx.push_back(MakeTransactionRef(hogex));
+        block.mweb_block = MWEB::Block{miner.MineBlock(++height, {mweb_tx}).GetBlock()};
+        return block;
+    };
+    const auto connect = [&](const CBlock& block) {
+        const uint256 block_hash = block.GetHash();
+        interfaces::BlockInfo info{block_hash};
+        info.prev_hash = &block.hashPrevBlock;
+        info.height = height;
+        info.data = &block;
+        wallet.blockConnected(info);
+    };
+    const auto check_failure = [&](const CBlock& block, const FaultPoint fault, const std::string& error) {
+        state->fault = fault;
+        BOOST_CHECK_EXCEPTION(connect(block), std::runtime_error, HasReason(error));
+    };
+
+    const auto address = wallet.GetNewDestination(OutputType::MWEB, "");
+    BOOST_REQUIRE(address);
+    const ::test::Tx receive = ::test::TxBuilder()
+        .AddPeginKernel(AMOUNT, 0)
+        .AddOutput(AMOUNT, SecretKey::Random(), std::get<StealthAddress>(*address))
+        .Build();
+    const CBlock receive_block = mine(receive);
+    check_failure(receive_block, FaultPoint::WRITE_COIN, "DB error adding MWEB coin to wallet, write failed");
+    connect(receive_block);
+    BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_trusted, AMOUNT);
+
+    // Another copy of the wallet spends the coin.
+    const CBlock spend_block = mine(::test::TxBuilder()
+        .AddInput(receive.GetOutputs().front())
+        .AddOutput(AMOUNT - FEE)
+        .AddPlainKernel(FEE)
+        .Build());
+    check_failure(spend_block, FaultPoint::WRITE_TX, "DB error adding MWEB spend to wallet, write failed");
+    connect(spend_block);
+    BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_trusted, 0);
+
+    // The second time, the wallet knows the HogEx and only writes which pegouts it has.
+    const auto pegout_address = wallet.GetNewDestination(OutputType::BECH32, "");
+    BOOST_REQUIRE(pegout_address);
+    const CBlock pegout_block = mine(::test::TxBuilder()
+        .AddPeginKernel(AMOUNT, 0)
+        .AddPegoutKernel({PegOutCoin{AMOUNT - FEE, GetScriptForDestination(*pegout_address)}}, FEE)
+        .Build());
+    connect(pegout_block);
+    check_failure(pegout_block, FaultPoint::WRITE_TX, "DB error adding HogEx to wallet, write failed");
 }
 
 BOOST_AUTO_TEST_CASE(MWEBWalletTxInfoSerialization)
