@@ -34,6 +34,11 @@
 #include <boost/test/unit_test.hpp>
 #include <univalue.h>
 
+#ifndef WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 using node::MAX_BLOCKFILE_SIZE;
 using node::UnlinkPrunedFiles;
 
@@ -384,6 +389,54 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
         }
     }
 }
+
+#ifndef WIN32
+// A dump that couldn't be written completely, for example because the disk is full, is an error.
+BOOST_FIXTURE_TEST_CASE(dumpwallet_incomplete, TestChain100Setup)
+{
+    WalletContext context;
+    context.args = &m_args;
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, CreateDummyWalletDatabase());
+    {
+        auto spk_man = wallet->GetOrCreateLegacyScriptPubKeyMan();
+        LOCK2(wallet->cs_wallet, spk_man->cs_KeyStore);
+        BOOST_REQUIRE(spk_man->AddKeyPubKey(coinbaseKey, coinbaseKey.GetPubKey()));
+        LOCK(Assert(m_node.chainman)->GetMutex());
+        wallet->SetLastBlockProcessed(m_node.chainman->ActiveChain().Height(), m_node.chainman->ActiveChain().Tip()->GetBlockHash());
+    }
+    AddWallet(context, wallet);
+
+    const fs::path dump_file{m_args.GetDataDirNet() / "wallet.dump"};
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    request.params.push_back(fs::PathToString(dump_file));
+
+    // No file can get longer than 100 bytes for a moment. Don't log anything until that's over.
+    rlimit old_limit;
+    BOOST_REQUIRE_EQUAL(getrlimit(RLIMIT_FSIZE, &old_limit), 0);
+    rlimit small_limit{old_limit};
+    small_limit.rlim_cur = 100;
+    const auto old_handler{std::signal(SIGXFSZ, SIG_IGN)};
+    const int limited{setrlimit(RLIMIT_FSIZE, &small_limit)};
+    std::string error;
+    try {
+        wallet::dumpwallet().HandleRequest(request);
+    } catch (const UniValue& e) {
+        error = find_value(e, "message").get_str();
+    }
+    const int restored{setrlimit(RLIMIT_FSIZE, &old_limit)};
+    std::signal(SIGXFSZ, old_handler);
+    BOOST_REQUIRE_EQUAL(limited, 0);
+    BOOST_REQUIRE_EQUAL(restored, 0);
+    BOOST_CHECK_EQUAL(error, "Unable to write complete dump file " + dump_file.u8string());
+    BOOST_CHECK(!fs::exists(dump_file));
+
+    wallet::dumpwallet().HandleRequest(request);
+    BOOST_CHECK(fs::exists(dump_file));
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
+#endif // WIN32
 
 // Check that GetImmatureCredit() returns a newly calculated value instead of
 // the cached value after a MarkDirty() call.
