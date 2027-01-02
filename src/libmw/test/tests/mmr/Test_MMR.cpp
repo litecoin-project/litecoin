@@ -157,6 +157,25 @@ BOOST_AUTO_TEST_CASE(PMMR_CompactionReplacesOrphans)
     BOOST_CHECK(final->Root() == extended_root);
 }
 
+// If the hash file can't be opened for a moment, it must not be replaced with an empty one.
+BOOST_AUTO_TEST_CASE(PMMR_OpenKeepsUnreadableFile)
+{
+    const FilePath dir(m_path_root / "mmr");
+    const FilePath path = PMMR::GetPath(dir, 'O', 0);
+    PMMRCache cache(PMMR::Open('O', dir, 0, GetDB(), nullptr));
+    cache.Add(std::vector<uint8_t>(32, 1));
+    const mw::Hash root = cache.Root();
+    cache.Flush(0, nullptr);
+
+    const fs::path file = fs::PathFromString(path.ToString());
+    fs::permissions(file, fs::perms::owner_write);
+    if (!std::ifstream(file).is_open()) { // The superuser can always read it.
+        BOOST_CHECK_THROW(PMMR::Open('O', dir, 0, GetDB(), nullptr), FileException);
+    }
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+    BOOST_CHECK(PMMR::Open('O', dir, 0, GetDB(), nullptr)->Root() == root);
+}
+
 // Rewinds release removed leaf payloads and hash bytes but retain vector capacity; flushing releases that capacity and preserves the MMR.
 BOOST_AUTO_TEST_CASE(PMMRCache_MemoryUsage)
 {

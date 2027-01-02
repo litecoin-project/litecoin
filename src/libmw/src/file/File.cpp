@@ -71,6 +71,9 @@ void File::Create()
     std::ifstream inFile(m_path.m_path, std::ios::in | std::ifstream::ate | std::ifstream::binary);
     if (inFile.is_open()) {
         inFile.close();
+    } else if (m_path.Exists()) {
+        // Creating it now would empty it.
+        ThrowFile_F("Failed to open {} for reading", m_path);
     } else {
         LogPrintf("File %s does not exist. Creating it now.\n", m_path.ToString());
         std::ofstream outFile(m_path.m_path, std::ios::out | std::ios::binary | std::ios::trunc);
