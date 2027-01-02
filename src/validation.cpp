@@ -2762,6 +2762,15 @@ bool Chainstate::FlushStateToDisk(
 {
     LOCK(cs_main);
     assert(this->CanFlushToDisk());
+    if (m_chainman.m_flush_failed) {
+        // A failed write loses track of what it was writing: those coins and
+        // block index entries are no longer marked as dirty, but they aren't
+        // on disk either. Flushing again, e.g. at shutdown, would leave them
+        // out and still mark the databases as complete. So leave the files
+        // alone until the node has shut down. The next start recovers from the
+        // last successful flush, as it does after a crash.
+        return mode == FlushStateMode::ALWAYS ? state.Error("an earlier flush failed") : true;
+    }
     static std::chrono::microseconds nLastWrite{0};
     static std::chrono::microseconds nLastFlush{0};
     std::set<int> setFilesToPrune;
@@ -2851,6 +2860,7 @@ bool Chainstate::FlushStateToDisk(
                 LOG_TIME_MILLIS_WITH_CATEGORY("write block index to disk", BCLog::BENCH);
 
                 if (!m_blockman.WriteBlockIndexDB()) {
+                    m_chainman.m_flush_failed = true;
                     return AbortNode(state, "Failed to write to block index database");
                 }
             }
@@ -2876,8 +2886,10 @@ bool Chainstate::FlushStateToDisk(
                 return AbortNode(state, "Disk space is too low!", _("Disk space is too low!"));
             }
             // Flush the chainstate (which may refer to block index entries).
-            if (!CoinsTip().Flush())
+            if (!CoinsTip().Flush()) {
+                m_chainman.m_flush_failed = true;
                 return AbortNode(state, "Failed to write to coin database");
+            }
             nLastFlush = nNow;
             full_flush_completed = true;
             TRACE5(utxocache, flush,
@@ -2933,6 +2945,7 @@ bool Chainstate::FlushStateToDisk(
         GetMainSignals().ChainStateFlushed(m_chain.GetLocator());
     }
     } catch (const std::runtime_error& e) {
+        m_chainman.m_flush_failed = true;
         return AbortNode(state, std::string("System error while flushing: ") + e.what());
     }
     return true;
