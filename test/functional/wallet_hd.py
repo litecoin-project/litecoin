@@ -154,10 +154,16 @@ class WalletHDTest(BitcoinTestFramework):
         seed = self.nodes[0].dumpprivkey(self.nodes[0].getnewaddress())
         error = "Cannot replace the HD seed of an MWEB-enabled wallet"
         assert_raises_rpc_error(-1, 'sethdseed', wallet.sethdseed, False, seed, 0)
-        original_info = wallet.getwalletinfo()
+
+        def wallet_info():
+            info = wallet.getwalletinfo()
+            info.pop('keypoololdest', None)  # The current time if one of the keypools is empty
+            return info
+
+        original_info = wallet_info()
         for params in ((), (False,), (True, seed), (False, seed)):
             assert_raises_rpc_error(-4, error, wallet.sethdseed, *params)
-            assert_equal(wallet.getwalletinfo(), original_info)
+            assert_equal(wallet_info(), original_info)
 
         for name, params in (("generated_seed", ()), ("supplied_seed", (True, seed))):
             wallet.createwallet(wallet_name=name, blank=True, descriptors=False, load_on_startup=True)
