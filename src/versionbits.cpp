@@ -195,7 +195,16 @@ protected:
 
 public:
     explicit VersionBitsConditionChecker(Consensus::DeploymentPos id_) : id(id_) {}
-    uint32_t Mask(const Consensus::Params& params) const { return ((uint32_t)1) << params.vDeployments[id].bit; }
+    uint32_t Mask(const Consensus::Params& params) const
+    {
+        const auto& dep = params.vDeployments[id];
+        if (dep.bit == Consensus::BIP9Deployment::UNASSIGNED) {
+            assert(dep.nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE);
+            return 0;
+        }
+        assert(dep.bit >= 0 && dep.bit < VERSIONBITS_NUM_BITS);
+        return uint32_t{1} << dep.bit;
+    }
 };
 
 } // namespace

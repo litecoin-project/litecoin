@@ -765,6 +765,8 @@ static RPCHelpMan migratewallet()
 
 // addresses
 RPCHelpMan getaddressinfo();
+RPCHelpMan verifylip007destination();
+RPCHelpMan signlip007transaction();
 RPCHelpMan getnewaddress();
 RPCHelpMan getrawchangeaddress();
 RPCHelpMan setlabel();
@@ -820,6 +822,7 @@ RPCHelpMan send();
 RPCHelpMan sendall();
 RPCHelpMan sweepmweb();
 RPCHelpMan walletprocesspsbt();
+RPCHelpMan walletcreatefundedlip005psbt();
 RPCHelpMan walletcreatefundedpsbt();
 RPCHelpMan signrawtransactionwithwallet();
 
@@ -827,6 +830,7 @@ RPCHelpMan signrawtransactionwithwallet();
 RPCHelpMan signmessage();
 
 // transactions
+RPCHelpMan listlip005deposits();
 RPCHelpMan listreceivedbyaddress();
 RPCHelpMan listreceivedbylabel();
 RPCHelpMan listtransactions();
@@ -834,6 +838,7 @@ RPCHelpMan listwallettransactions();
 RPCHelpMan listsinceblock();
 RPCHelpMan gettransaction();
 RPCHelpMan abandontransaction();
+RPCHelpMan approvelip005transaction();
 RPCHelpMan rescanblockchain();
 RPCHelpMan abortrescan();
 
@@ -844,6 +849,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &abandontransaction},
         {"wallet", &abortrescan},
         {"wallet", &addmultisigaddress},
+        {"wallet", &approvelip005transaction},
         {"wallet", &backupwallet},
         {"wallet", &bumpfee},
         {"wallet", &psbtbumpfee},
@@ -854,6 +860,8 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &encryptwallet},
         {"wallet", &getaddressesbylabel},
         {"wallet", &getaddressinfo},
+        {"wallet", &verifylip007destination},
+        {"wallet", &signlip007transaction},
         {"wallet", &getbalance},
         {"wallet", &getnewaddress},
         {"wallet", &getrawchangeaddress},
@@ -874,6 +882,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &listaddressgroupings},
         {"wallet", &listdescriptors},
         {"wallet", &listlabels},
+        {"wallet", &listlip005deposits},
         {"wallet", &listlockunspent},
         {"wallet", &listreceivedbyaddress},
         {"wallet", &listreceivedbylabel},
@@ -903,6 +912,7 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &sweepmweb},
         {"wallet", &unloadwallet},
         {"wallet", &upgradewallet},
+        {"wallet", &walletcreatefundedlip005psbt},
         {"wallet", &walletcreatefundedpsbt},
 #ifdef ENABLE_EXTERNAL_SIGNER
         {"wallet", &walletdisplayaddress},

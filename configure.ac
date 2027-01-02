@@ -682,7 +682,7 @@ AC_ARG_WITH([libs],
 
 AC_ARG_WITH([experimental-kernel-lib],
   [AS_HELP_STRING([--with-experimental-kernel-lib],
-  [build experimental bitcoinkernel library (default is to build if we're building libraries and the experimental build-chainstate executable)])],
+  [build experimental bitcoinkernel library (default is to build with litecoin-chainstate)])],
   [build_experimental_kernel_lib=$withval],
   [build_experimental_kernel_lib=auto])
 
@@ -1474,7 +1474,16 @@ if test "$use_natpmp" != "no"; then
   CPPFLAGS="$TEMP_CPPFLAGS"
 fi
 
-if test "$build_litecoin_wallet$build_litecoin_cli$build_litecoin_tx$build_litecoind$bitcoin_enable_qt$use_tests$use_bench" = "nonononononono"; then
+dnl Resolve the kernel target before checking its dependencies.
+if test "$build_litecoin_chainstate" = "yes"; then
+  if test "$build_experimental_kernel_lib" = "no"; then
+    AC_MSG_ERROR([experimental litecoin-chainstate cannot be built without the experimental bitcoinkernel library. Use --with-experimental-kernel-lib]);
+  fi
+  build_experimental_kernel_lib=yes
+fi
+
+if test "$build_experimental_kernel_lib" != "yes" &&
+   test "$build_litecoin_wallet$build_litecoin_cli$build_litecoin_tx$build_litecoind$bitcoin_enable_qt$use_tests$use_bench" = "nonononononono"; then
   use_boost=no
 else
   use_boost=yes
@@ -1728,11 +1737,6 @@ AM_CONDITIONAL([BUILD_BITCOIN_UTIL], [test $build_litecoin_util = "yes"])
 AC_MSG_RESULT($build_litecoin_util)
 
 AC_MSG_CHECKING([whether to build experimental litecoin-chainstate])
-if test "$build_litecoin_chainstate" = "yes"; then
-  if test "$build_experimental_kernel_lib" = "no"; then
-    AC_MSG_ERROR([experimental litecoin-chainstate cannot be built without the experimental bitcoinkernel library. Use --with-experimental-kernel-lib]);
-  fi
-fi
 AM_CONDITIONAL([BUILD_BITCOIN_CHAINSTATE], [test $build_litecoin_chainstate = "yes"])
 AC_MSG_RESULT($build_litecoin_chainstate)
 
@@ -1744,7 +1748,7 @@ if test "$build_bitcoin_libs" = "yes"; then
   AC_CONFIG_FILES([libbitcoinconsensus.pc:libbitcoinconsensus.pc.in])
 fi
 
-AM_CONDITIONAL([BUILD_BITCOIN_KERNEL_LIB], [test "$build_experimental_kernel_lib" != "no" && ( test "$build_experimental_kernel_lib" = "yes" || test "$build_litecoin_chainstate" = "yes" )])
+AM_CONDITIONAL([BUILD_BITCOIN_KERNEL_LIB], [test "$build_experimental_kernel_lib" = "yes"])
 
 AC_MSG_RESULT($build_bitcoin_libs)
 
@@ -1907,8 +1911,9 @@ else
   AC_MSG_RESULT([no])
 fi
 
-if test "$build_litecoin_wallet$build_litecoin_cli$build_litecoin_tx$build_bitcoin_libs$build_litecoind$bitcoin_enable_qt$enable_fuzz_binary$use_bench$use_tests" = "nonononononononono"; then
-  AC_MSG_ERROR([No targets! Please specify at least one of: --with-utils --with-libs --with-daemon --with-gui --enable-fuzz(-binary) --enable-bench or --enable-tests])
+if test "$build_experimental_kernel_lib" != "yes" &&
+   test "$build_litecoin_wallet$build_litecoin_cli$build_litecoin_tx$build_bitcoin_libs$build_litecoind$bitcoin_enable_qt$enable_fuzz_binary$use_bench$use_tests" = "nonononononononono"; then
+  AC_MSG_ERROR([No targets! Please specify at least one of: --with-utils --with-libs --with-daemon --with-gui --with-experimental-kernel-lib --enable-experimental-util-chainstate --enable-fuzz(-binary) --enable-bench or --enable-tests])
 fi
 
 AM_CONDITIONAL([TARGET_DARWIN], [test "$TARGET_OS" = "darwin"])

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
 #include <core_io.h>
 #include <interfaces/chain.h>
 #include <node/context.h>
@@ -99,6 +100,30 @@ PSBTKernel FeeDisplayKernel(CAmount fee, std::optional<CAmount> pegin = {}, cons
 }
 
 } // namespace
+
+BOOST_AUTO_TEST_CASE(lip005_treasury)
+{
+    // No deployment or funded peg is needed to describe the script.
+    const std::string id{"33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07"};
+    const std::string hex = "b720" + id + "7551";
+    const auto decoded = CallRPC("decodescript " + hex);
+    BOOST_CHECK_EQUAL(decoded["type"].get_str(), "drivechain");
+    BOOST_CHECK_EQUAL(decoded["registration"].get_str(), id);
+    BOOST_CHECK_EQUAL(decoded["desc"].get_str().find("raw(" + hex + ")#"), 0U);
+    BOOST_CHECK(!decoded.exists("address") && !decoded.exists("p2sh") && !decoded.exists("segwit"));
+    BOOST_CHECK(GetAllOutputTypes().find("drivechain") != std::string::npos);
+    const auto lookalike = CallRPC("decodescript " + hex + "51");
+    BOOST_CHECK_EQUAL(lookalike["type"].get_str(), "nonstandard");
+    BOOST_CHECK(!lookalike.exists("registration"));
+
+    auto psbt = FeeDisplayPSBT({2 * COIN}, {}, {COIN}, {}, {});
+    psbt.inputs.front().witness_utxo.scriptPubKey = lip005::TreasuryScript(uint256{ParseHex(id)});
+    const auto result = CallRPC("decodepsbt " + EncodeBase64(psbt_test::Ser(psbt)));
+    const auto& prev = result["inputs"][0]["witness_utxo"]["scriptPubKey"];
+    BOOST_CHECK_EQUAL(prev["type"].get_str(), "drivechain");
+    BOOST_CHECK_EQUAL(prev["registration"].get_str(), id);
+    BOOST_CHECK(!prev.exists("address"));
+}
 
 // Fee display includes both input layers and every kernel transfer, counts
 // kernel fees only once, and still supports transparent PSBTv0 and PSBTv2.

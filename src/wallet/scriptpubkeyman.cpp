@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
+#include <hash.h>
 #include <key_io.h>
 #include <logging.h>
 #include <outputtype.h>
@@ -17,6 +19,7 @@
 
 #include <limits>
 #include <optional>
+#include <string_view>
 
 namespace wallet {
 //! Value for the first BIP 32 hardened derivation. Can be used as a bit mask and as a value. See BIP 32 for more details.
@@ -148,6 +151,9 @@ IsMineResult IsMineInner(const LegacyScriptPubKeyMan& keystore, const CScript& s
 
     CKeyID keyID;
     switch (whichType) {
+    case TxoutType::DRIVECHAIN:
+        // Explicit watch-only imports must never turn escrow into wallet credit.
+        return IsMineResult::NO;
     case TxoutType::NONSTANDARD:
     case TxoutType::NULL_DATA:
     case TxoutType::WITNESS_UNKNOWN:
@@ -706,6 +712,7 @@ bool LegacyScriptPubKeyMan::CanProvide(const GenericAddress& dest_addr, Signatur
         isminetype mweb_ismine = IsMine(dest_addr);
         return mweb_ismine == ISMINE_SPENDABLE || mweb_ismine == ISMINE_WATCH_ONLY;
     }
+    if (lip005::DecodeTreasury(dest_addr.GetScript())) return false;
     IsMineResult ismine = IsMineInner(*this, dest_addr.GetScript(), IsMineSigVersion::TOP, /* recurse_scripthash= */ false);
     if (ismine == IsMineResult::SPENDABLE || ismine == IsMineResult::WATCH_ONLY) {
         // If ismine, it means we recognize keys or script ids in the script, or
@@ -1101,6 +1108,28 @@ bool LegacyScriptPubKeyMan::HaveKey(const CKeyID &address) const
         return FillableSigningProvider::HaveKey(address);
     }
     return mapCryptedKeys.count(address) > 0;
+}
+
+bool ScriptPubKeyMan::GetLIP007Key(const CPubKey& pubkey, CKey& key) const
+{
+    return GetKey(pubkey.GetID(), key) && key.GetPubKey() == pubkey;
+}
+
+bool ScriptPubKeyMan::CanSignLIP007(const CPubKey& pubkey) const
+{
+    CKey key;
+    return GetLIP007Key(pubkey, key);
+}
+
+bool ScriptPubKeyMan::SignLIP007(const CPubKey& pubkey, std::vector<unsigned char>& tx) const
+{
+    CKey key;
+    if (!GetLIP007Key(pubkey, key)) return false;
+    std::vector<unsigned char> signature;
+    if (!key.Sign(Hash(std::string_view{"LIP7/regtest/sign"}, tx), signature)) return false;
+    tx.push_back(static_cast<uint8_t>(signature.size()));
+    tx.insert(tx.end(), signature.begin(), signature.end());
+    return true;
 }
 
 bool LegacyScriptPubKeyMan::GetKey(const CKeyID &address, CKey& keyOut) const
@@ -2011,7 +2040,9 @@ const std::unordered_set<GenericAddress, SaltedGenericAddressHasher> LegacyScrip
     }
 
     // All watchonly scripts are raw
-    spks.insert(setWatchOnly.begin(), setWatchOnly.end());
+    for (const auto& script : setWatchOnly) {
+        if (!lip005::DecodeTreasury(script)) spks.insert(script);
+    }
 
     return spks;
 }
@@ -2587,6 +2618,8 @@ bool DescriptorScriptPubKeyMan::TopUp(unsigned int size)
         }
         // Add all of the scriptPubKeys to the scriptPubKey set
         for (const GenericAddress& address : addresses_temp) {
+            // A raw descriptor can describe a treasury without owning it.
+            if (!address.IsMWEB() && lip005::DecodeTreasury(address.GetScript())) continue;
             m_map_addresses[address] = i;
         }
         for (const auto& pk_pair : out_keys.pubkeys) {
@@ -2796,6 +2829,14 @@ bool DescriptorScriptPubKeyMan::HavePrivateKeys() const
 {
     LOCK(cs_desc_man);
     return m_map_keys.size() > 0 || m_map_crypted_keys.size() > 0;
+}
+
+bool DescriptorScriptPubKeyMan::GetLIP007Key(const CPubKey& pubkey, CKey& key) const
+{
+    // A ranged descriptor stores its master key. Resolve the derived key
+    // for this exact public key, as when signing a PSBT.
+    const auto provider = GetSigningProvider(pubkey);
+    return provider && provider->GetKey(pubkey.GetID(), key) && key.GetPubKey() == pubkey;
 }
 
 bool DescriptorScriptPubKeyMan::GetKey(const CKeyID& address, CKey& keyOut) const
@@ -3135,6 +3176,7 @@ void DescriptorScriptPubKeyMan::SetCache(const DescriptorCache& cache)
         }
         // Add all of the scriptPubKeys to the scriptPubKey set
         for (const GenericAddress& script : scripts_temp) {
+            if (!script.IsMWEB() && lip005::DecodeTreasury(script.GetScript())) continue;
             if (m_map_addresses.count(script) != 0) {
                 throw std::runtime_error(strprintf("Error: Already loaded script at index %d as being at index %d", i, m_map_addresses[script]));
             }

@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 class ArgsManager;
@@ -176,6 +177,38 @@ public:
     //! the current chain UTXO set. Iterates through all the keys in the map and
     //! populates the values.
     virtual void findCoins(std::map<AnyOutputID, AnyCoin>& coins) = 0;
+
+    //! Match a deposit to a single confirmed view for the next block. Return
+    //! its prevouts in input order or an empty vector on failure. The caller
+    //! must still verify the ordinary funding scripts. Optionally capture
+    //! the exact parent used for this check to anchor wallet conflict history.
+    virtual std::vector<CTxOut> checkLIP005Deposit(const CMutableTransaction& tx, bool require_witnesses,
+                                                  uint256* checked_tip = nullptr) = 0;
+
+    enum class LIP005DepositStatus { CURRENT, HOLD, WAIT_FOR_WALLET };
+    //! Compare the treasury only after the wallet has processed the active tip.
+    //! If supplied, check intervening changes since *checked_tip and advance
+    //! it only on success. An empty treasury can recur after a payout.
+    virtual LIP005DepositStatus checkLIP005DepositHistory(const uint256& id, const COutPoint& treasury,
+                                                         const uint256& wallet_tip, uint256* checked_tip = nullptr) = 0;
+
+    enum class LIP007Profile { VALID, STALE, UNAVAILABLE, UNSUPPORTED };
+    //! Match the registration to the configured profile and optionally capture the treasury in the same validated view.
+    virtual LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
+                                             bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr) = 0;
+
+    enum class LIP007Signing { VALID, STALE, UNAVAILABLE, UNSUPPORTED, INVALID };
+    //! Check both tips and return the v3 request reference height. If a signed
+    //! transaction is supplied, also simulate admission without queuing it.
+    virtual LIP007Signing checkLIP007Transaction(const uint256& network, const uint256& id, const uint256& tip,
+                                                const uint256& sidechain, uint32_t& reference,
+                                                const std::vector<unsigned char>& tx = {}) = 0;
+
+    //! Recover the first spent output of a confirmed deposit, when available.
+    virtual std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) = 0;
+
+    //! Whether the deployment applied at confirmation. Unknown if the block has detached.
+    virtual std::optional<bool> lip005ActiveAt(const uint256& block) = 0;
 
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.

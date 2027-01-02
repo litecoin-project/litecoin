@@ -9,6 +9,12 @@
 
 BOOST_FIXTURE_TEST_SUITE(TestMMRLeafSet, MWEBTestingSetup)
 
+BOOST_AUTO_TEST_CASE(LeafSetFileNames)
+{
+    BOOST_CHECK(LeafSet::GetPath(m_path_root, 42) == FilePath{m_path_root / "leaf000042.dat"});
+    BOOST_CHECK(LeafSet::GetPath(m_path_root, 1000000) == FilePath{m_path_root / "leaf1000000.dat"});
+}
+
 BOOST_AUTO_TEST_CASE(LeafSetTest)
 {
     {

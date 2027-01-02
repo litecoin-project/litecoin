@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/lip005.h>
 #include <consensus/validation.h>
 #include <core_io.h>
 #include <key_io.h>
@@ -15,12 +16,14 @@
 #include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
 #include <wallet/fees.h>
+#include <wallet/reserve.h>
 #include <wallet/transactiondraft.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
+#include <algorithm>
 #include <limits>
 
 namespace wallet {
@@ -1828,6 +1831,166 @@ RPCHelpMan walletprocesspsbt()
     return result;
 },
     };
+}
+
+// A deposit has a fixed absolute fee and at most 16 ordinary inputs.
+static CAmount FundLIP005Deposit(CWallet& wallet, CMutableTransaction& tx, CAmount target, bool watch_only,
+                                const util::Result<CTxDestination>& change_dest)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    CCoinControl control;
+    control.m_min_depth = 1;
+    control.m_avoid_address_reuse = wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    control.fAllowWatchOnly = watch_only;
+    auto available = AvailableCoins(wallet, &control);
+    auto& coins = available.coins[OutputType::BECH32];
+    coins.erase(std::remove_if(coins.begin(), coins.end(), [](const auto& coin) { return !coin.IsSolvable(); }), coins.end());
+    std::sort(coins.begin(), coins.end(), [](const auto& a, const auto& b) { return a.GetValue() < b.GetValue(); });
+
+    // An internal bech32 descriptor may produce P2WPKH or P2WSH. A wallet
+    // without a change descriptor can still fund an exact match.
+    const CAmount dust = change_dest ? GetDustThreshold(CTxOut{0, GetScriptForDestination(*change_dest)}, wallet.chain().relayDustFee()) : MAX_MONEY;
+    const size_t first_input = tx.vin.size(); // A top-up already has the treasury input.
+    constexpr size_t MAX_INPUTS{16};
+    const auto less = [](const auto& coin, CAmount value) { return coin.GetValue() < value; };
+
+    // Prefer an exact match, then the smallest coin covering spendable
+    // change. Otherwise take the largest and repeat on the remaining prefix.
+    CAmount change = -target;
+    auto end = coins.end();
+    for (size_t i = 0; i < MAX_INPUTS && end != coins.begin(); ++i) {
+        auto next = std::lower_bound(coins.begin(), end, -change, less);
+        if (next != end && next->GetValue() != -change) {
+            next = std::lower_bound(next, end, dust - change, less);
+        }
+        if (next == end) next = --end;
+        tx.vin.emplace_back(next->GetID().ToOutPoint());
+        change += next->GetValue();
+        if (change == 0 || change >= dust) return change;
+    }
+
+    // If the largest possible sum leaves dust, only an exact subset can
+    // work. Bound both depth and work, skipping equal-valued alternatives.
+    if (change > 0) {
+        tx.vin.resize(first_input);
+        size_t attempts{100000};
+        const auto exact = [&](auto&& self, auto limit, CAmount remaining, size_t slots) -> bool {
+            auto it = std::upper_bound(coins.begin(), limit, remaining,
+                                       [](CAmount value, const auto& coin) { return value < coin.GetValue(); });
+            while (it != coins.begin() && attempts) {
+                --it;
+                const CAmount value = it->GetValue();
+                if (value * static_cast<CAmount>(slots) < remaining) break;
+                --attempts;
+                tx.vin.emplace_back(it->GetID().ToOutPoint());
+                if (value == remaining || (slots > 1 && self(self, it, remaining - value, slots - 1))) return true;
+                tx.vin.pop_back();
+                it = std::lower_bound(coins.begin(), it, value, less);
+            }
+            return false;
+        };
+        if (exact(exact, coins.end(), target, MAX_INPUTS)) return 0;
+        if (!change_dest) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(change_dest).original);
+    }
+    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Cannot fund this deposit and exact fee with up to 16 confirmed native v0 inputs and non-dust change");
+}
+
+RPCHelpMan walletcreatefundedlip005psbt()
+{
+    constexpr auto REQUIRED = RPCArg::Optional::NO;
+    return RPCHelpMan{"walletcreatefundedlip005psbt",
+        "Check the active LIP007 registration, configured profile and recipient, then prepare an unsigned deposit for review.\n"
+        "Selects up to 16 confirmed, solvable native P2WPKH or P2WSH inputs and fresh bech32 change if needed.\n"
+        "Amounts are integer litoshis. No inputs are locked and nothing is signed or broadcast. Review the PSBT\n"
+        "and fee before signing with walletprocesspsbt using ALL. Rebuild if the treasury changes.",
+        {
+            {"scope", RPCArg::Type::OBJ, REQUIRED, "Registration in wire order", {
+                {"networkgenesis", RPCArg::Type::STR_HEX, REQUIRED, "Litecoin genesis"},
+                {"registration", RPCArg::Type::STR_HEX, REQUIRED, "Registration ID"},
+            }},
+            {"tip", RPCArg::Type::STR_HEX, REQUIRED, "Current Litecoin tip in display order"},
+            {"witnessscript", RPCArg::Type::STR_HEX, REQUIRED, "Recipient's 35-byte compressed public key CHECKSIG script"},
+            {"program", RPCArg::Type::STR_HEX, REQUIRED, "Expected SHA256 of the witness script in wire order"},
+            {"amount", RPCArg::Type::NUM, REQUIRED, "Positive net deposit"},
+            {"fee", RPCArg::Type::NUM, REQUIRED, "Exact nonnegative Litecoin miner fee, subject to the wallet maximum"},
+            {"include_watchonly", RPCArg::Type::BOOL, RPCArg::Default{false}, "Allow watch-only funding for external signing"},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "", {
+            {RPCResult::Type::STR_HEX, "bestblock", "Checked Litecoin tip"},
+            {RPCResult::Type::STR_HEX, "registration", "Registration ID"},
+            {RPCResult::Type::STR_HEX, "program", "Checked recipient"},
+            {RPCResult::Type::NUM, "amount", "Net increase in the treasury"},
+            {RPCResult::Type::NUM, "fee", "Exact miner fee"},
+            {RPCResult::Type::NUM, "vaultbalancebefore", "Prior treasury balance"},
+            {RPCResult::Type::NUM, "vaultbalanceafter", "Proposed treasury balance"},
+            {RPCResult::Type::NUM, "change", "Wallet change, zero for exact funding"},
+            {RPCResult::Type::STR, "changeaddress", /*optional=*/true, "Wallet address receiving change"},
+            {RPCResult::Type::STR, "psbt", "Unsigned base64 PSBT with previous outputs and wallet derivation data"},
+        }},
+        RPCExamples{HelpExampleCli("walletcreatefundedlip005psbt",
+            "'{\"networkgenesis\":\"...\",\"registration\":\"...\"}' tip witnessscript program 100000 1000")},
+        [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
+            const auto wallet = GetWalletForJSONRPCRequest(request);
+            if (!wallet) return NullUniValue;
+            const auto& args = request.params;
+            const auto [network, registration] = LIP007Scope(args[0]);
+            const auto tip = ParseHashV(args[1], "tip");
+            const uint256 program{LIP007Bytes(args[3], 32)};
+            LIP007PubKey(args[2], program);
+            const CAmount amount = LIP007Amount(args[4]);
+            const CAmount fee = LIP007Amount(args[5]);
+            const bool watch_only = !args[6].isNull() && args[6].get_bool();
+            if (!amount || !MoneyRange(amount + fee)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid deposit amount or fee");
+
+            wallet->BlockUntilSyncedToCurrentChain();
+            LOCK(wallet->cs_wallet);
+            std::pair<COutPoint, CAmount> vault;
+            CheckLIP007Profile(*wallet, network, registration, tip, /*deposit=*/true, &vault);
+            if (!MoneyRange(vault.second + amount)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Treasury balance out of range");
+            if (fee > wallet->m_default_max_tx_fee) throw JSONRPCError(RPC_WALLET_ERROR, "Fee exceeds the maximum transaction fee");
+            if (!watch_only && wallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Set include_watchonly=true for a watch-only wallet");
+            }
+
+            CMutableTransaction tx;
+            tx.nVersion = 2;
+            if (!vault.first.IsNull()) tx.vin.emplace_back(vault.first);
+            ReserveDestination reserved{wallet.get(), OutputType::BECH32};
+            const auto dest = reserved.GetReservedDestination(/*internal=*/true);
+            const CAmount change = FundLIP005Deposit(*wallet, tx, amount + fee, watch_only, dest);
+            tx.vout.emplace_back(vault.second + amount, lip005::TreasuryScript(registration));
+            tx.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{registration, program}));
+            UniValue result{UniValue::VOBJ};
+            if (change) {
+                if (!dest) throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(dest).original);
+                tx.vout.emplace_back(change, GetScriptForDestination(*dest));
+                result.pushKV("changeaddress", EncodeDestination(*dest));
+            }
+
+            PartiallySignedTransaction psbt{tx, 0};
+            bool complete{false};
+            const auto err = wallet->FillPSBT(psbt, complete, SIGHASH_ALL, /*sign=*/false, /*bip32derivs=*/true,
+                                              nullptr, /*finalize=*/false);
+            if (err != TransactionError::OK) throw JSONRPCTransactionError(err);
+            // FillPSBT can leave the transaction untouched when the parent
+            // changed during selection. Never export a stale or unfunded PSBT.
+            CheckLIP007Profile(*wallet, network, registration, tip, /*deposit=*/true);
+            if (std::any_of(psbt.inputs.begin(), psbt.inputs.end(), [](const auto& in) { return in.witness_utxo.IsNull(); })) {
+                throw JSONRPCError(RPC_VERIFY_ERROR, "Unavailable or immature LIP005 deposit inputs");
+            }
+
+            result.pushKV("bestblock", tip.GetHex());
+            result.pushKV("registration", HexStr(registration));
+            result.pushKV("program", HexStr(program));
+            result.pushKV("amount", amount);
+            result.pushKV("fee", fee);
+            result.pushKV("vaultbalancebefore", vault.second);
+            result.pushKV("vaultbalanceafter", vault.second + amount);
+            result.pushKV("change", change);
+            result.pushKV("psbt", EncodePSBTResult(psbt));
+            if (change) reserved.KeepDestination();
+            return result;
+        }};
 }
 
 RPCHelpMan walletcreatefundedpsbt()

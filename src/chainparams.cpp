@@ -10,6 +10,7 @@
 #include <deploymentinfo.h>
 #include <hash.h> // for signet block challenge hash
 #include <script/interpreter.h>
+#include <util/strencodings.h>
 #include <util/string.h>
 #include <util/system.h>
 
@@ -564,6 +565,14 @@ void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
 {
     MaybeUpdateHeights(args, consensus);
 
+    if (const auto value = args.GetArg("-lip005height")) {
+        const auto height = ToIntegral<int>(*value);
+        if (!height || *height <= 0) {
+            throw std::runtime_error("-lip005height requires a positive block height");
+        }
+        consensus.lip005_height = *height;
+    }
+
     if (!args.IsArgSet("-vbparams")) return;
 
     for (const std::string& strDeployment : args.GetArgs("-vbparams")) {
@@ -586,7 +595,8 @@ void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
         }
         bool found = false;
         for (int j=0; j < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++j) {
-            if (vDeploymentParams[0] == VersionBitsDeploymentInfo[j].name) {
+            // Regtest keeps its explicit fixed-height peg, never a second activation path.
+            if (j != Consensus::DEPLOYMENT_LIP005 && vDeploymentParams[0] == VersionBitsDeploymentInfo[j].name) {
                 UpdateVersionBitsParameters(Consensus::DeploymentPos(j), nStartTime, nTimeout, nStartHeight, nTimeoutHeight);
                 found = true;
                 LogPrintf("Setting version bits activation parameters for %s to start=%ld, timeout=%ld, start_height=%d, timeout_height=%d\n", vDeploymentParams[0], nStartTime, nTimeout, nStartHeight, nTimeoutHeight);
@@ -608,6 +618,9 @@ const CChainParams &Params() {
 
 std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const std::string& chain)
 {
+    if (chain != CBaseChainParams::REGTEST && args.IsArgSet("-lip005height")) {
+        throw std::runtime_error("-lip005height is only available on regtest");
+    }
     if (chain == CBaseChainParams::MAIN) {
         return std::unique_ptr<CChainParams>(new CMainParams());
     } else if (chain == CBaseChainParams::TESTNET) {

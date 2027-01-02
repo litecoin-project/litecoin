@@ -13,11 +13,16 @@
 #include <stdint.h>
 #include <vector>
 
+#include <consensus/lip005_state.h>
+#include <consensus/lip007_accounts.h>
+#include <core_io.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
+#include <rpc/protocol.h>
 #include <rpc/server.h>
+#include <script/descriptor.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test_framework/TxBuilder.h>
@@ -26,9 +31,11 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/receive.h>
+#include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
+#include <wallet/txlist.h>
 
 #include <boost/test/unit_test.hpp>
 #include <univalue.h>
@@ -37,6 +44,8 @@ using node::MAX_BLOCKFILE_SIZE;
 using node::UnlinkPrunedFiles;
 
 namespace wallet {
+RPCHelpMan approvelip005transaction();
+RPCHelpMan importaddress();
 RPCHelpMan importmulti();
 RPCHelpMan dumpwallet();
 RPCHelpMan importwallet();
@@ -93,6 +102,418 @@ static void AddKey(CWallet& wallet, const CKey& key)
     assert(desc);
     WalletDescriptor w_desc(std::move(desc), 0, 0, 1, 1);
     if (!wallet.AddWalletDescriptor(w_desc, provider, "", false)) assert(false);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_reclassify_held_deposit, TestChain100Setup)
+{
+    CWallet wallet(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    LOCK(wallet.cs_wallet);
+    BOOST_REQUIRE(!m_node.chainman->GetConsensus().LIP005TrackingHeight());
+    const auto tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveTip()->GetBlockHash());
+    wallet.SetLastBlockProcessed(100, tip);
+
+    // Simulate a saved confirmation from a deployment that no longer applies.
+    const uint256 id{7};
+    CMutableTransaction payment;
+    payment.vin.emplace_back(uint256{1}, 0);
+    payment.vout.emplace_back(2 * COIN, lip005::TreasuryScript(id));
+    payment.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{id, uint256{3}}));
+    const TxStateConfirmed confirmed{tip, 100, 1};
+    CWalletTx old{MakeTransactionRef(payment), confirmed, std::nullopt};
+    old.m_lip005_deposit = old.m_lip005_hold = true;
+    old.m_lip005_previous = COIN;
+    old.m_lip005_checked = tip;
+    BOOST_REQUIRE(wallet.LoadToWallet(old));
+
+    // A rescan sees exactly the same confirmation. Only the classification
+    // changes, which must be enough to persist the correction.
+    const auto* current = wallet.AddToWallet(old.tx, std::nullopt, confirmed);
+    BOOST_REQUIRE(current);
+    CWalletTx saved{nullptr, TxStateInactive{}, std::nullopt};
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, old.GetHash()), saved));
+    const auto check = [](const CWalletTx& wtx) {
+        BOOST_CHECK(wtx.isConfirmed());
+        BOOST_CHECK(!wtx.m_lip005_deposit);
+        BOOST_CHECK(!wtx.m_lip005_previous);
+        BOOST_CHECK(wtx.m_lip005_checked.IsNull());
+        BOOST_CHECK(wtx.m_lip005_hold);
+    };
+    check(*current);
+    check(saved);
+}
+
+struct LIP005WalletSetup : TestChain100Setup {
+    LIP005WalletSetup() : TestChain100Setup{CBaseChainParams::REGTEST, {"-lip005height=1"}} {}
+};
+
+static void CheckHoldWriteFailure(interfaces::Chain& chain, const ArgsManager& args, const CWalletTx& pending);
+
+BOOST_FIXTURE_TEST_CASE(lip005_deposit_history, LIP005WalletSetup)
+{
+    CWallet wallet(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    WAIT_LOCK(wallet.cs_wallet, wallet_lock);
+    wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet.SetBroadcastTransactions(false);
+    AddKey(wallet, coinbaseKey);
+
+    // Isolated active registration and confirmed funding in the in-memory
+    // test chain. The wallet independently checks every ordinary input.
+    const auto mine = GetScriptForDestination(WitnessV0KeyHash(coinbaseKey.GetPubKey()));
+    const CScript external = CScript{} << OP_0 << std::vector<unsigned char>(20, 42);
+    CMutableTransaction funding;
+    funding.vin.emplace_back(uint256{42}, 0);
+    funding.vout.emplace_back(12 * COIN + 1000, mine);
+    funding.vout.emplace_back(12 * COIN + 1000, mine);
+    funding.vout.emplace_back(COIN, external);
+    funding.vout.emplace_back(12 * COIN + 1000, mine);
+
+    lip005::RegistrationState reg;
+    reg.proposal = {1, "Wallet", uint256{8}, uint256{9}, 1, false};
+    reg.status = lip005::Status::ACTIVE;
+    reg.activation_height = 2;
+    const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
+    const uint256 id = lip005::RegistrationId(network, 1, uint256{7}, 1);
+    reg.origin = {uint256{7}, 1, 1};
+    reg.activation = uint256{11};
+    const CScript treasury = lip005::TreasuryScript(id);
+    const COutPoint old{uint256{13}, 0};
+    const auto install = [&](int height = 100) {
+        LOCK(cs_main);
+        const auto* tip = m_node.chainman->ActiveChain()[height];
+        auto& coins = m_node.chainman->ActiveChainstate().CoinsTip();
+        lip005::State state;
+        state.registrations.emplace(id, reg);
+        coins.SetLIP005State(std::move(state), m_node.chainman->GetConsensus(), tip->nHeight, tip->GetBlockHash(), tip->pprev->GetBlockHash());
+    };
+    install(99);
+    install();
+    {
+        LOCK(cs_main);
+        auto& coins = m_node.chainman->ActiveChainstate().CoinsTip();
+        wallet.SetLastBlockProcessed(100, m_node.chainman->ActiveTip()->GetBlockHash());
+        for (uint32_t i = 0; i < funding.vout.size(); ++i) {
+            coins.AddCoin({funding.GetHash(), i}, Coin{funding.vout[i], 9, false}, false);
+        }
+    }
+    BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(funding), std::nullopt, TxStateInactive{}));
+
+    CMutableTransaction deposit;
+    deposit.nVersion = 2;
+    deposit.vin.emplace_back(funding.GetHash(), 0);
+    // These synthetic wallet records test contextual accounting only.
+    deposit.vin.back().scriptWitness.stack = {{1}};
+    deposit.vout.emplace_back(10 * COIN, treasury);
+    deposit.vout.emplace_back(0, lip005::EncodeScript(lip005::Deposit{id, uint256{3}}));
+    deposit.vout.emplace_back(2 * COIN, mine);
+    auto* first = wallet.AddToWallet(MakeTransactionRef(deposit), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(first && first->m_lip005_previous == 0);
+    // Qt and listwallettransactions must agree with the wallet amount
+    // breakdown even when the treasury input belongs to no wallet.
+    const auto check_records = [&](const CWalletTx& tx, bool own_change, bool incomplete) {
+        const auto records = TxList(wallet).List(tx, ISMINE_ALL, std::nullopt, std::nullopt);
+        BOOST_REQUIRE_EQUAL(records.size(), incomplete || own_change ? 1U : 2U);
+        const auto& record = records.front();
+        const UniValue row = record.ToUniValue();
+        const CAmount debit = (own_change ? 10 : 12) * COIN + 1000;
+        if (incomplete) {
+            BOOST_CHECK(record.deposit == WalletTxRecord::Deposit::INCOMPLETE);
+            BOOST_CHECK(row["lip005_incomplete"].get_bool());
+            BOOST_CHECK(row["amount"].isNull() && row["fee"].isNull() && row["vout"].isNull());
+            BOOST_CHECK_EQUAL(row["net"].write(), ValueFromAmount(-debit).write());
+            return;
+        }
+        BOOST_CHECK(record.deposit == WalletTxRecord::Deposit::INCREASE);
+        BOOST_CHECK(record.type == WalletTxRecord::SendToOther);
+        BOOST_CHECK_EQUAL(row["vout"].getInt<int>(), 0);
+        BOOST_CHECK_EQUAL(row["amount"].write(), ValueFromAmount(-10 * COIN).write());
+        BOOST_CHECK_EQUAL(row["fee"].write(), ValueFromAmount(-1000).write());
+        BOOST_CHECK_EQUAL(row["net"].write(), ValueFromAmount(-10 * COIN - 1000).write());
+        if (!own_change) {
+            const UniValue change = records.back().ToUniValue();
+            BOOST_CHECK_EQUAL(change["vout"].getInt<int>(), 2);
+            BOOST_CHECK_EQUAL(change["amount"].write(), ValueFromAmount(-2 * COIN).write());
+            BOOST_CHECK(change["fee"].isNull());
+        }
+        BOOST_CHECK(TxList(wallet).List(tx, ISMINE_WATCH_ONLY, std::nullopt, std::nullopt).empty());
+    };
+    check_records(*first, true, false);
+    BOOST_CHECK(wallet.IsSpent(COutPoint{funding.GetHash(), 0}));
+    CMutableTransaction child;
+    child.vin.emplace_back(first->GetHash(), 2);
+    child.vout.emplace_back(COIN, external);
+    auto* descendant = wallet.AddToWallet(MakeTransactionRef(child), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(descendant);
+    // Simulate a pending first deposit that last checked the preceding block.
+    // A clean history check must advance both the in-memory and durable tip.
+    first->m_lip005_checked = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain()[99]->GetBlockHash());
+    BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.WriteTx(*first));
+    wallet.postInitProcess();
+    BOOST_CHECK(!first->m_lip005_hold);
+    CWalletTx saved(nullptr, TxStateInactive{}, std::nullopt);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, first->GetHash()), saved));
+    BOOST_CHECK(first->m_lip005_checked == wallet.GetLastBlockHash());
+    BOOST_CHECK(saved.m_lip005_checked == first->m_lip005_checked);
+
+    // A second deposit was last checked two blocks ago. Model an offline
+    // winner and a full payout without any shared wallet input or output.
+    CMutableTransaction offline{deposit};
+    offline.vin.front().prevout.n = 3;
+    // Give this candidate a real funding signature for explicit submission.
+    FillableSigningProvider keys;
+    BOOST_REQUIRE(keys.AddKey(coinbaseKey));
+    BOOST_REQUIRE(SignSignature(keys, CTransaction{funding}, offline, 0, SIGHASH_ALL));
+    auto* pending = wallet.AddToWallet(MakeTransactionRef(offline), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(pending && pending->m_lip005_previous == 0);
+    CMutableTransaction offline_child{child};
+    offline_child.vin.front().prevout.hash = pending->GetHash();
+    auto* pending_child = wallet.AddToWallet(MakeTransactionRef(offline_child), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(pending_child);
+
+    // Even an otherwise admissible transaction must wait while a block
+    // notification is outstanding. Do not convert the delay into a hold.
+    const auto current_tip = wallet.GetLastBlockHash();
+    const auto prior_tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain()[99]->GetBlockHash());
+    wallet.SetLastBlockProcessed(99, prior_tip);
+    wallet.SetBroadcastTransactions(true);
+    {
+        REVERSE_LOCK(wallet_lock);
+        wallet.ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
+    }
+    BOOST_CHECK(!m_node.chain->isInMempool(pending->GetHash()));
+    BOOST_CHECK(!pending->m_lip005_hold && !pending_child->m_lip005_hold);
+    BOOST_CHECK(pending->m_lip005_checked == current_tip);
+    wallet.SetBroadcastTransactions(false);
+    wallet.SetLastBlockProcessed(100, current_tip);
+
+    {
+        LOCK(cs_main);
+        pending->m_lip005_checked = m_node.chainman->ActiveChain()[98]->GetBlockHash();
+        install(98);
+        reg.escrow = COIN;
+        reg.outpoint = COutPoint{uint256{16}, 0};
+        install(99);
+        reg.escrow = 0;
+        reg.outpoint.SetNull();
+        install();
+    }
+    BOOST_CHECK(m_node.chain->checkLIP005DepositHistory(id, {}, wallet.GetLastBlockHash()) ==
+                interfaces::Chain::LIP005DepositStatus::CURRENT);
+    // Re-observing a valid transaction must not hide intervening history.
+    BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(offline), std::nullopt, TxStateInactive{}));
+    wallet.postInitProcess();
+    BOOST_CHECK(pending->m_lip005_hold && pending_child->m_lip005_hold);
+    BOOST_CHECK(!wallet.IsSpent(COutPoint{funding.GetHash(), 3}));
+    BOOST_CHECK(!first->m_lip005_hold && !descendant->m_lip005_hold);
+    {
+        CWallet restored(m_node.chain.get(), "restored", m_args, CreateMockWalletDatabase());
+        LOCK(restored.cs_wallet);
+        for (const auto* tx : {pending, pending_child}) {
+            BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, tx->GetHash()), saved));
+            BOOST_REQUIRE(restored.LoadToWallet(saved));
+            const auto* loaded = restored.GetWalletTx(tx->GetHash());
+            BOOST_REQUIRE(loaded && loaded->m_lip005_hold);
+            BOOST_CHECK(loaded->m_lip005_deposit == tx->m_lip005_deposit);
+            BOOST_CHECK(loaded->m_lip005_previous == tx->m_lip005_previous);
+            BOOST_CHECK(loaded->m_lip005_checked == tx->m_lip005_checked);
+        }
+    }
+
+    // Interrupted descendant persistence is repaired before resubmission.
+    pending_child->m_lip005_hold = false;
+    wallet.postInitProcess();
+    BOOST_CHECK(pending_child->m_lip005_hold);
+    BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(offline), std::nullopt, TxStateInMempool{}));
+    BOOST_CHECK(pending->m_lip005_hold);
+    BOOST_CHECK(wallet.IsSpent(COutPoint{funding.GetHash(), 3}));
+    BOOST_CHECK_EQUAL(CachedTxGetAvailableCredit(wallet, *pending, ISMINE_SPENDABLE), 0);
+
+    // A held parent can confirm independently. Its confirmed change is
+    // spendable, but confirmation does not clear the durable retry decision.
+    CBlock alternate;
+    alternate.hashPrevBlock = wallet.GetLastBlockHash();
+    alternate.vtx.push_back(pending->tx);
+    const auto alternate_hash = alternate.GetHash();
+    interfaces::BlockInfo confirmation{alternate_hash};
+    confirmation.prev_hash = &alternate.hashPrevBlock;
+    confirmation.height = 101;
+    confirmation.data = &alternate;
+    wallet.blockConnected(confirmation);
+    BOOST_CHECK(pending->m_lip005_hold && pending->isConfirmed());
+    BOOST_CHECK_EQUAL(CachedTxGetAvailableCredit(wallet, *pending, ISMINE_SPENDABLE), 2 * COIN);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, pending->GetHash()), saved));
+    BOOST_CHECK(saved.m_lip005_hold && saved.isConfirmed());
+    CMutableTransaction new_spend{offline_child};
+    new_spend.vout.front().nValue -= 2;
+    const auto* while_confirmed = wallet.AddToWallet(MakeTransactionRef(new_spend), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(while_confirmed && !while_confirmed->m_lip005_hold);
+    wallet.blockDisconnected(confirmation);
+    BOOST_REQUIRE(!pending->isConfirmed());
+    BOOST_CHECK(pending->m_lip005_hold && pending_child->m_lip005_hold && while_confirmed->m_lip005_hold);
+    BOOST_CHECK_EQUAL(CachedTxGetAvailableCredit(wallet, *pending, ISMINE_SPENDABLE), 0);
+
+    offline_child.vout[0].nValue--;
+    auto* late = wallet.AddToWallet(MakeTransactionRef(offline_child), std::nullopt, TxStateInMempool{});
+    BOOST_REQUIRE(late && late->m_lip005_hold);
+    BOOST_REQUIRE(wallet.AddToWallet(MakeTransactionRef(offline), std::nullopt, TxStateInactive{}));
+    BOOST_CHECK(!wallet.IsSpent(COutPoint{funding.GetHash(), 3}));
+
+    // A winner with unrelated funding changes the treasury. Hold this
+    // payment and its descendants, but free our unclaimed funding.
+    reg.escrow = 100 * COIN;
+    reg.outpoint = old;
+    install();
+    WITH_LOCK(cs_main, m_node.chainman->ActiveChainstate().CoinsTip().AddCoin(old, Coin{CTxOut{reg.escrow, treasury}, 10, false}, false));
+    {
+        // A receiver that was offline for the treasury change knows output 2
+        // and its spend but has no wallet record for the funding transaction.
+        CWallet receiver(m_node.chain.get(), "receiver", m_args, CreateMockWalletDatabase());
+        LOCK(receiver.cs_wallet);
+        receiver.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        receiver.SetBroadcastTransactions(false);
+        AddKey(receiver, coinbaseKey);
+        for (const auto* tx : {first, descendant}) {
+            BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, tx->GetHash()), saved));
+            BOOST_REQUIRE(!saved.m_lip005_hold && receiver.LoadToWallet(saved));
+        }
+        const auto* received = receiver.GetWalletTx(first->GetHash());
+        BOOST_REQUIRE(received && !CachedTxIsFromMe(receiver, *received, ISMINE_ALL));
+        BOOST_CHECK_EQUAL(CachedTxGetCredit(receiver, *received, ISMINE_ALL), 2 * COIN);
+        // A lagging wallet must wait for its own confirmation callbacks.
+        const auto previous_tip = received->m_lip005_checked;
+        receiver.SetLastBlockProcessed(99, prior_tip);
+        receiver.postInitProcess();
+        BOOST_CHECK(!received->m_lip005_hold && received->m_lip005_checked == previous_tip);
+        BOOST_CHECK(!receiver.GetWalletTx(descendant->GetHash())->m_lip005_hold);
+        receiver.SetLastBlockProcessed(100, wallet.GetLastBlockHash());
+        receiver.postInitProcess();
+        BOOST_CHECK(received->m_lip005_hold);
+        BOOST_CHECK(receiver.GetWalletTx(descendant->GetHash())->m_lip005_hold);
+    }
+    wallet.postInitProcess();
+    BOOST_CHECK(first->m_lip005_hold);
+    BOOST_CHECK(descendant->m_lip005_hold);
+    BOOST_CHECK(!wallet.IsSpent(COutPoint{funding.GetHash(), 0}));
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, first->GetHash()), saved));
+    BOOST_CHECK(saved.m_lip005_hold && saved.m_lip005_previous == 0);
+
+    deposit.vin[0].prevout.n = 1;
+    deposit.vin.insert(deposit.vin.begin(), CTxIn{old});
+    deposit.vout[0].nValue += reg.escrow;
+    for (bool own_change : {true, false}) {
+        deposit.vout[2].scriptPubKey = own_change ? mine : external;
+        auto* top_up = wallet.AddToWallet(MakeTransactionRef(deposit), std::nullopt, TxStateInactive{});
+        BOOST_REQUIRE(top_up && top_up->m_lip005_previous == reg.escrow);
+        BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, top_up->GetHash()), saved));
+        BOOST_CHECK(saved.m_lip005_previous == reg.escrow);
+        BOOST_CHECK(saved.tx->vin.front().prevout == old);
+        std::list<COutputEntry> received, sent;
+        CAmount fee{0};
+        CachedTxGetAmounts(wallet, *top_up, received, sent, fee, ISMINE_SPENDABLE, false);
+        BOOST_CHECK_EQUAL(fee, 1000);
+        BOOST_CHECK(received.empty());
+        BOOST_REQUIRE_EQUAL(sent.size(), own_change ? 1U : 2U);
+        BOOST_CHECK_EQUAL(sent.front().amount, 10 * COIN);
+        if (!own_change) BOOST_CHECK_EQUAL(sent.back().amount, 2 * COIN);
+        check_records(*top_up, own_change, false);
+        saved.m_lip005_previous.reset();
+        saved.MarkDirty(); // This scratch object is reused for both change destinations.
+        check_records(saved, own_change, true);
+        BOOST_CHECK(!GetLIP005DepositAmounts(wallet, saved, ISMINE_SPENDABLE));
+        CachedTxGetAmounts(wallet, saved, received, sent, fee, ISMINE_SPENDABLE, false);
+        BOOST_CHECK_EQUAL(fee, 0);
+        BOOST_CHECK(sent.empty());
+        BOOST_REQUIRE_EQUAL(received.size(), own_change ? 1U : 0U);
+        if (own_change) BOOST_CHECK_EQUAL(received.front().amount, 2 * COIN);
+    }
+    deposit.vin.emplace_back(funding.GetHash(), 2);
+    deposit.vin.back().scriptWitness.stack = {{1}};
+    auto* shared = wallet.AddToWallet(MakeTransactionRef(deposit), std::nullopt, TxStateInactive{});
+    BOOST_REQUIRE(shared && shared->m_lip005_deposit);
+    BOOST_CHECK(!GetLIP005DepositAmounts(wallet, *shared, ISMINE_SPENDABLE));
+    check_records(*shared, false, true);
+
+    // Explicit approval cannot override a stale treasury. After a full drain,
+    // ordinary startup resubmission still cannot release the deposit or child.
+    wallet.SetBroadcastTransactions(true);
+    const auto& txid = pending->GetHash();
+    bool held;
+    BOOST_CHECK(!wallet.TransactionCanBeRebroadcast(uint256{}, held) && !held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(uint256{}, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
+    BOOST_CHECK(wallet.TransactionCanBeRebroadcast(txid, held) && held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
+    BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().CoinsTip().SpendCoin(old));
+        reg.outpoint.SetNull();
+        reg.escrow = 0;
+        install();
+    }
+    wallet.ResubmitWalletTransactions(/*relay=*/false, /*force=*/true);
+    BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid) == RebroadcastResult::FAILED); // A generic retry cannot approve a new hold.
+    BOOST_CHECK(pending->m_lip005_hold && !m_node.chain->isInMempool(txid));
+    CheckHoldWriteFailure(*m_node.chain, m_args, *pending);
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED);
+    BOOST_CHECK(wallet.TransactionCanBeRebroadcast(txid, held) && !held);
+    BOOST_CHECK(wallet.RebroadcastTransaction(txid, /*approve_lip005=*/true) == RebroadcastResult::FAILED);
+    BOOST_CHECK(!pending->m_lip005_hold && m_node.chain->isInMempool(txid));
+    BOOST_CHECK(wallet.IsSpent(COutPoint{funding.GetHash(), 3}));
+    BOOST_CHECK(pending_child->m_lip005_hold && !m_node.chain->isInMempool(pending_child->GetHash()));
+    BOOST_CHECK(first->m_lip005_hold && descendant->m_lip005_hold);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, txid), saved));
+    BOOST_CHECK(!saved.m_lip005_hold && saved.m_lip005_checked == first->m_lip005_checked);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, pending_child->GetHash()), saved));
+    BOOST_CHECK(saved.m_lip005_hold);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip007_wallet_profile, LIP005WalletSetup)
+{
+    using Profile = interfaces::Chain::LIP007Profile;
+    LOCK(cs_main);
+    const auto* tip = m_node.chainman->ActiveTip();
+    const auto& block = tip->GetBlockHash();
+    const auto& network = m_node.chainman->GetConsensus().hashGenesisBlock;
+    auto& coins = m_node.chainman->ActiveChainstate().CoinsTip();
+    lip005::RegistrationState reg;
+    const auto spec = lip007::ProfileSpec::Regtest(network);
+    reg.proposal = {1, "Wallet", spec.genesis, spec.rules, 1, true};
+    reg.origin = {uint256{7}, 1, 1};
+    reg.activation = uint256{11};
+    reg.activation_height = 2;
+    reg.status = lip005::Status::ACTIVE;
+    const auto id = lip005::RegistrationId(network, 1, reg.origin.block, reg.origin.index);
+    const auto install = [&](int deployment = 1) {
+        lip005::State state;
+        state.registrations.emplace(id, reg);
+        auto params = m_node.chainman->GetConsensus();
+        params.lip005_height = deployment;
+        coins.SetLIP005State(std::move(state), params, tip->nHeight, block, tip->pprev->GetBlockHash());
+    };
+    const auto check = [&](bool deposit) {
+        return m_node.chain->checkLIP007Profile(network, id, block, deposit);
+    };
+
+    install();
+    BOOST_CHECK(check(true) == Profile::VALID && check(false) == Profile::VALID);
+    BOOST_CHECK(m_node.chain->checkLIP007Profile(network, id, reg.activation, true) == Profile::STALE);
+    reg.status = lip005::Status::RETIRING;
+    install();
+    BOOST_CHECK(check(true) == Profile::UNSUPPORTED && check(false) == Profile::VALID);
+    reg.status = lip005::Status::ACTIVE;
+    reg.proposal.rules = uint256{31};
+    install();
+    BOOST_CHECK(check(false) == Profile::UNSUPPORTED);
+    reg.proposal.rules = spec.rules;
+    reg.proposal.aux = false;
+    install();
+    BOOST_CHECK(check(true) == Profile::UNSUPPORTED);
+    reg.proposal.aux = true;
+    install(/*deployment=*/2);
+    BOOST_CHECK(check(false) == Profile::UNAVAILABLE);
+    BOOST_CHECK(m_node.chain->checkLIP005DepositHistory(id, {}, block) == interfaces::Chain::LIP005DepositStatus::HOLD);
+    install();
+    BOOST_CHECK(check(true) == Profile::VALID);
 }
 
 BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
@@ -216,6 +637,91 @@ BOOST_FIXTURE_TEST_CASE(scan_for_wallet_transactions, TestChain100Setup)
         BOOST_CHECK(!result.last_scanned_height);
         BOOST_CHECK_EQUAL(GetBalance(wallet).m_mine_immature, 0);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_importmulti_treasury, TestChain100Setup)
+{
+    const auto* tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveTip());
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, CreateMockWalletDatabase());
+    wallet->SetupLegacyScriptPubKeyMan();
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+        wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        wallet->SetWalletFlag(WALLET_FLAG_BLANK_WALLET);
+    }
+    WalletContext context;
+    context.args = &m_args;
+    AddWallet(context, wallet);
+    const auto run_import = [&](const UniValue& item) {
+        UniValue entries(UniValue::VARR), options(UniValue::VOBJ);
+        entries.push_back(item);
+        options.pushKV("rescan", UniValue(false));
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(entries);
+        request.params.push_back(options);
+        return importmulti().HandleRequest(request);
+    };
+
+    const CScript treasury = lip005::TreasuryScript(uint256{1});
+    UniValue item(UniValue::VOBJ);
+    item.pushKV("timestamp", 0);
+    item.pushKV("watchonly", UniValue(true));
+    auto desc = item;
+    desc.pushKV("desc", InferDescriptor(treasury, DUMMY_SIGNING_PROVIDER)->ToString());
+    auto script = item;
+    script.pushKV("internal", UniValue(true));
+    script.pushKV("scriptPubKey", HexStr(treasury));
+    for (const auto& entry : {desc, script}) {
+        const auto result = run_import(entry);
+        BOOST_REQUIRE_EQUAL(result.size(), 1U);
+        BOOST_CHECK(!result[0]["success"].get_bool());
+        BOOST_CHECK_EQUAL(result[0]["error"]["code"].getInt<int>(), RPC_WALLET_ERROR);
+        BOOST_CHECK(!result[0].exists("warnings"));
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly());
+    }
+
+    const auto import_address = [&](const CScript& output, bool p2sh) {
+        JSONRPCRequest request;
+        request.context = &context;
+        request.params.setArray();
+        request.params.push_back(HexStr(output));
+        request.params.push_back("");
+        request.params.push_back(UniValue(false)); // no rescan
+        request.params.push_back(UniValue(p2sh));
+        return importaddress().HandleRequest(request);
+    };
+    BOOST_CHECK_EXCEPTION(import_address(treasury, false), UniValue, [](const UniValue& error) {
+        return error["code"].getInt<int>() == RPC_WALLET_ERROR;
+    });
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly());
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveCScript(CScriptID(treasury)));
+    }
+
+    // Only the exact script is reserved. A wrapped script remains importable.
+    const CScript wrapped = GetScriptForDestination(ScriptHash(treasury));
+    item.pushKV("desc", InferDescriptor(wrapped, DUMMY_SIGNING_PROVIDER)->ToString());
+    const auto result = run_import(item);
+    BOOST_CHECK(result[0]["success"].get_bool());
+    const CScript redeem = lip005::TreasuryScript(uint256{2});
+    BOOST_CHECK(import_address(redeem, true).isNull());
+    {
+        LOCK(wallet->cs_wallet);
+        auto& legacy = *wallet->GetLegacyScriptPubKeyMan();
+        BOOST_CHECK(legacy.HaveCScript(CScriptID(redeem)));
+        BOOST_CHECK(legacy.HaveWatchOnly(GetScriptForDestination(ScriptHash(redeem))));
+        BOOST_CHECK(!legacy.HaveWatchOnly(redeem));
+        BOOST_CHECK(legacy.HaveWatchOnly(wrapped));
+        BOOST_CHECK(!wallet->GetLegacyScriptPubKeyMan()->HaveWatchOnly(treasury));
+    }
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
 BOOST_FIXTURE_TEST_CASE(importmulti_rescan, TestChain100Setup)
@@ -1548,6 +2054,68 @@ public:
     std::string Format() override { return "faultdb"; }
     std::unique_ptr<DatabaseBatch> MakeBatch(bool flush_on_close = true) override { return std::make_unique<FaultBatch>(m_state); }
 };
+
+static void CheckHoldWriteFailure(interfaces::Chain& chain, const ArgsManager& args, const CWalletTx& pending)
+{
+    // Submit the same held deposit from a wallet whose next transaction write fails.
+    auto state = std::make_shared<FaultDatabaseState>();
+    CWallet wallet(&chain, "failed-release", args, std::make_unique<FaultDatabase>(state));
+    LOCK(wallet.cs_wallet);
+    wallet.SetBroadcastTransactions(true);
+    BOOST_REQUIRE(wallet.LoadToWallet(pending));
+    BOOST_REQUIRE(WalletBatch{wallet.GetDatabase()}.WriteTx(pending));
+    const auto& id = pending.GetHash();
+    auto* tx = wallet.GetWalletTx(id);
+    BOOST_REQUIRE(tx && tx->m_lip005_hold && !chain.isInMempool(id));
+    state->fault = FaultPoint::WRITE_TX;
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(id, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED_HOLD_NOT_SAVED);
+    BOOST_CHECK(state->fault == FaultPoint::NONE);
+    BOOST_CHECK(chain.isInMempool(id) && tx->InMempool());
+    BOOST_CHECK(wallet.IsSpent(pending.tx->vin.front().prevout));
+    BOOST_CHECK(tx->m_lip005_hold && tx->m_lip005_checked == pending.m_lip005_checked);
+    CWalletTx saved(nullptr, TxStateInactive{}, std::nullopt);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, id), saved));
+    BOOST_CHECK(saved.m_lip005_hold && saved.m_lip005_checked == tx->m_lip005_checked);
+    BOOST_CHECK(wallet.RebroadcastTransaction(id) == RebroadcastResult::FAILED);
+
+    // An explicit retry after storage recovers can release this same hold.
+    BOOST_REQUIRE(wallet.RebroadcastTransaction(id, /*approve_lip005=*/true) == RebroadcastResult::SUBMITTED);
+    BOOST_REQUIRE(wallet.GetDatabase().MakeBatch()->Read(std::make_pair(DBKeys::TX, id), saved));
+    BOOST_CHECK(!tx->m_lip005_hold && !saved.m_lip005_hold);
+}
+
+BOOST_FIXTURE_TEST_CASE(lip005_approval_rpc_write_failure, LIP005WalletSetup)
+{
+    // A held descendant can be an ordinary wallet spend. Its RPC caller needs
+    // to know the transaction made it to the mempool despite the write error.
+    auto state = std::make_shared<FaultDatabaseState>();
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", m_args, std::make_unique<FaultDatabase>(state));
+    WalletContext context;
+    context.args = &m_args;
+    BOOST_REQUIRE(AddWallet(context, wallet));
+    auto spend = TestSimpleSpend(*m_coinbase_txns[0], 0, coinbaseKey, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
+    CWalletTx held{MakeTransactionRef(std::move(spend)), TxStateInactive{}, std::nullopt};
+    held.m_lip005_hold = true;
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetBroadcastTransactions(true);
+        BOOST_REQUIRE(wallet->LoadToWallet(held));
+        BOOST_REQUIRE(WalletBatch{wallet->GetDatabase()}.WriteTx(held));
+    }
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    request.params.push_back(held.GetHash().GetHex());
+    state->fault = FaultPoint::WRITE_TX;
+    BOOST_CHECK_EXCEPTION(approvelip005transaction().HandleRequest(request), UniValue, [&](const UniValue& err) {
+        const auto& message = err["message"].get_str();
+        return err["code"].getInt<int>() == RPC_DATABASE_ERROR && message.find(held.GetHash().GetHex()) != std::string::npos &&
+               message.find("was submitted") != std::string::npos && message.find("hold remains") != std::string::npos;
+    });
+    BOOST_CHECK(m_node.chain->isInMempool(held.GetHash()));
+    BOOST_CHECK_EQUAL(approvelip005transaction().HandleRequest(request).get_str(), held.GetHash().GetHex());
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
 
 /**
  * Checks a wallet invalid state where the inputs (prev-txs) of a new arriving transaction are not marked dirty,

@@ -129,6 +129,10 @@ bool AbortNode(BlockValidationState& state, const std::string& strMessage, const
 /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip). */
 double GuessVerificationProgress(const ChainTxData& data, const CBlockIndex* pindex);
 
+/** Inclusive pruning limit for tracked peg state and optional LIP007 journal recovery. */
+[[nodiscard]] int LIP005PruneLimit(const CBlockIndex* durable, const CBlockIndex* target,
+                                   const Consensus::Params& params, VersionBitsCache& cache, bool keep_journal);
+
 /** Prune block files up to a given height */
 void PruneBlockFilesManual(Chainstate& active_chainstate, int nManualPruneHeight);
 
@@ -386,6 +390,8 @@ enum DisconnectResult
 
 class ConnectTrace;
 
+enum class LIP005Readiness { READY, RECOVERING, DATABASE_ERROR };
+
 /** @see Chainstate::FlushStateToDisk */
 enum class FlushStateMode {
     NONE,
@@ -537,6 +543,17 @@ public:
     //! The current chain of blockheaders we consult and build on.
     //! @see CChain, CBlockIndex.
     CChain m_chain;
+    //! Changes on every tip transition, including a round trip to the same tip.
+    uint64_t m_lip005_generation GUARDED_BY(::cs_main){0};
+    //! Watch the single configured LIP007 instance even when no worker or RPC is refreshing it.
+    std::optional<int> m_lip007_activation_height GUARDED_BY(::cs_main);
+
+    /** A configured peg can only be consumed at the fully validated active UTXO tip. */
+    [[nodiscard]] LIP005Readiness GetLIP005Readiness() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    [[nodiscard]] bool LIP005Ready() EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+    {
+        return GetLIP005Readiness() == LIP005Readiness::READY;
+    }
 
     /**
      * The blockhash which is the base of the snapshot this chainstate was created from.
@@ -1090,6 +1107,11 @@ public:
 };
 
 /** Deployment* info via ChainstateManager */
+inline bool LIP005ActiveAfter(const CBlockIndex* parent, const ChainstateManager& chainman)
+{
+    return LIP005ActiveAfter(parent, chainman.GetConsensus(), chainman.m_versionbitscache);
+}
+
 template<typename DEP>
 bool DeploymentActiveAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, DEP dep)
 {

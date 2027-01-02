@@ -18,6 +18,7 @@
 
 #include <node/interface_ui.h>
 #include <wallet/txrecord.h>
+#include <wallet/wallet.h>
 
 #include <chrono>
 #include <optional>
@@ -32,6 +33,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPoint>
 #include <QScrollBar>
 #include <QSettings>
@@ -401,7 +403,9 @@ void TransactionView::contextualMenu(const QPoint &point)
     hash.SetHex(selection.at(0).data(TransactionTableModel::TxHashRole).toString().toStdString());
     abandonAction->setEnabled(model->wallet().transactionCanBeAbandoned(hash));
     bumpFeeAction->setEnabled(model->wallet().transactionCanBeBumped(hash));
-    rebroadcastAction->setEnabled(model->wallet().transactionCanBeRebroadcast(hash));
+    bool held;
+    rebroadcastAction->setEnabled(model->wallet().transactionCanBeRebroadcast(hash, held));
+    rebroadcastAction->setText(held ? tr("Approve &held transaction...") : tr("Re&broadcast transaction"));
     copyAddressAction->setEnabled(GUIUtil::hasEntryData(transactionView, 0, TransactionTableModel::AddressRole));
     copyLabelAction->setEnabled(GUIUtil::hasEntryData(transactionView, 0, TransactionTableModel::LabelRole));
 
@@ -457,13 +461,37 @@ void TransactionView::rebroadcastTx()
         return;
     QModelIndexList selection = transactionView->selectionModel()->selectedRows(0);
 
-    // get the hash from the TxHashRole (QVariant / QString)
+    if (selection.empty()) return;
+    const QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
     uint256 hash;
-    QString hashQStr = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
-    hash.SetHex(hashQStr.toStdString());
+    hash.SetHex(txid.toStdString());
 
-    // Rebroadcast the wallet transaction over the walletModel
-    model->wallet().rebroadcastTransaction(hash);
+    bool held;
+    if (!model->wallet().transactionCanBeRebroadcast(hash, held)) {
+        Q_EMIT message(tr("Rebroadcast failed"), tr("This transaction is no longer eligible for rebroadcast."),
+                       CClientUIInterface::MSG_ERROR);
+        return;
+    }
+    if (held && QMessageBox::question(this, tr("Approve held transaction"),
+            tr("Check for earlier payments before retrying this sidechain transaction. "
+               "Only this transaction will be submitted. Other holds will stay in place.\n\n"
+               "Recheck and submit %1?").arg(txid),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+
+    const auto result = model->wallet().rebroadcastTransaction(hash, held);
+    if (result == wallet::RebroadcastResult::SUBMITTED_HOLD_NOT_SAVED) {
+        Q_EMIT message(tr("Transaction submitted, hold remains"),
+                       tr("The wallet could not save the hold release for %1. Check the transaction before retrying.").arg(txid),
+                       CClientUIInterface::MSG_WARNING);
+    } else if (result == wallet::RebroadcastResult::FAILED) {
+        Q_EMIT message(tr("Rebroadcast failed"),
+                       held ? tr("Could not submit the held transaction. Check the current treasury, inputs and wallet settings.")
+                            : tr("Could not submit the transaction. Check the current transaction status and wallet settings."),
+                       CClientUIInterface::MSG_ERROR);
+    } else if (held) {
+        Q_EMIT message(tr("Transaction submitted"), tr("The hold on %1 was released.").arg(txid),
+                       CClientUIInterface::MSG_INFORMATION);
+    }
 }
 
 void TransactionView::copyAddress()

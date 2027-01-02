@@ -240,6 +240,9 @@ CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, 
 {
     AssertLockHeld(wallet.cs_wallet);
 
+    // A peer may have re-announced a suspended payment after a reorg.
+    if (wtx.m_lip005_hold && !wtx.isConfirmed()) return 0;
+
     // Avoid caching ismine for NO or ALL cases (could remove this check and simplify in the future).
     bool allow_cache = (filter & ISMINE_ALL) && (filter & ISMINE_ALL) != ISMINE_ALL &&
                        !wallet.HasContestedMWEBOutput(wtx);
@@ -274,9 +277,36 @@ CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, 
     return nCredit;
 }
 
+std::optional<LIP005DepositAmounts> GetLIP005DepositAmounts(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!wtx.m_lip005_deposit || !wtx.m_lip005_previous || !MoneyRange(*wtx.m_lip005_previous)) return std::nullopt;
+    const auto& tx = *wtx.tx;
+    if (tx.vout.size() != 2 && tx.vout.size() != 3) return std::nullopt;
+    const CAmount increase = tx.vout[0].nValue - *wtx.m_lip005_previous;
+    const CAmount change = tx.vout.size() == 3 ? tx.vout[2].nValue : 0;
+    if (increase <= 0 || !MoneyRange(increase) || !MoneyRange(change)) return std::nullopt;
+
+    // Only attribute fees when every ordinary funding input belongs to this
+    // wallet. The treasury at vin[0] is never a wallet debit.
+    CAmount funding{0};
+    for (size_t i = *wtx.m_lip005_previous ? 1 : 0; i < tx.vin.size(); ++i) {
+        const AnyInput input{tx.vin[i]};
+        if (!(InputIsMine(wallet, input) & filter)) return std::nullopt;
+        funding += wallet.GetDebit(input, filter);
+        if (!MoneyRange(funding)) return std::nullopt;
+    }
+    if (funding < increase + change) return std::nullopt;
+    return LIP005DepositAmounts{increase, funding - increase - change};
+}
+
 CAmount CachedTxGetFee(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter)
 {
     LOCK(wallet.cs_wallet);
+    if (wtx.m_lip005_deposit) {
+        const auto amounts = GetLIP005DepositAmounts(wallet, wtx, filter);
+        return amounts ? amounts->fee : 0;
+    }
 
     // An ID-only MWEB spend tells us which coin left the wallet, but not its
     // recipients or fee. Treat the value as an unattributed debit instead of
@@ -337,6 +367,24 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
     }
 
     LOCK(wallet.cs_wallet);
+    if (wtx.m_lip005_deposit && nDebit > 0) {
+        const auto amounts = GetLIP005DepositAmounts(wallet, wtx, filter);
+        if (amounts) listSent.push_back({CNoDestination{}, amounts->increase, COutPoint{wtx.GetHash(), 0}});
+        if (wtx.tx->vout.size() == 3) {
+            const auto& change = wtx.tx->vout[2];
+            const bool mine = wallet.IsMine(change.scriptPubKey) & filter;
+            // With incomplete funding history, an owned output remains a
+            // known credit. We cannot attribute any external output to us.
+            if (amounts ? (!mine || include_change) : mine) {
+                CTxDestination destination;
+                ExtractDestination(change.scriptPubKey, destination);
+                COutputEntry entry{destination, change.nValue, COutPoint{wtx.GetHash(), 2}};
+                if (amounts) listSent.push_back(entry);
+                if (mine) listReceived.push_back(entry);
+            }
+        }
+        return;
+    }
     // Sent/received.
     for (const AnyOutputID& output_id : wtx.GetOutputIDs(OutputIdMode::WALLET_OUTPUTS))
     {
@@ -424,7 +472,7 @@ bool CachedTxIsTrusted(const CWallet& wallet, const CWalletTx& wtx, std::set<uin
     AssertLockHeld(wallet.cs_wallet);
     int nDepth = wallet.GetTxDepthInMainChain(wtx);
     if (nDepth >= 1) return true;
-    if (nDepth < 0) return false;
+    if (nDepth < 0 || wtx.m_lip005_hold) return false;
 
     // MWEB: If the HogEx is not in the main chain, then we should assume it has been replaced during a reorg.
     if (wtx.IsHogEx()) return false;

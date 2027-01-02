@@ -2433,13 +2433,23 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
  */
 [[nodiscard]] bool MWEBAccountsForPegins(const PartiallySignedTransaction& psbt);
 
+/** Identify deposits before wallet signing, including PSBT v0 and v2. */
+bool HasLIP005TreasuryOutput(const PartiallySignedTransaction& psbt);
+
+/** Check the deposit template and fill the confirmed previous output for each input. */
+TransactionError PrepareLIP005PSBT(PartiallySignedTransaction& psbt, interfaces::Chain* chain);
+
+/** Verify final funding witnesses and the current treasury before extracting a deposit. */
+util::Result<CMutableTransaction> ExtractLIP005Deposit(const PartiallySignedTransaction& psbt, interfaces::Chain* chain);
+
 /**
  * Finalizes a PSBT if possible, combining partial signatures.
  *
  * @param[in,out] psbtx PartiallySignedTransaction to finalize
+ * @param[in] chain Active chain interface required to authorize a blank treasury input
  * return The finalized CMutableTransaction if the PSBT is now complete. error otherwise
  */
-util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx);
+util::Result<CMutableTransaction> FinalizePSBT(PartiallySignedTransaction& psbtx, interfaces::Chain* chain = nullptr);
 
 /**
  * Combines PSBTs with the same underlying transaction, resulting in a single PSBT with all partial signatures from each input.

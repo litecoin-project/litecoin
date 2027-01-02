@@ -14,6 +14,7 @@
 #include <checkqueue.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/lip005_tx.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
@@ -22,6 +23,7 @@
 #include <flatfile.h>
 #include <fs.h>
 #include <hash.h>
+#include <lip005_view.h>
 #include <logging.h>
 #include <logging/timer.h>
 #include <mw/node/CoinsView.h>
@@ -174,6 +176,11 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
                        bool cacheFullScriptStore, PrecomputedTransactionData& txdata,
                        std::vector<CScriptCheck>* pvChecks = nullptr)
                        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+static bool CheckInputScriptsImpl(const CTransaction& tx, TxValidationState& state,
+                                  const CCoinsViewCache& inputs, unsigned int flags, bool cacheSigStore,
+                                  bool cacheFullScriptStore, PrecomputedTransactionData& txdata,
+                                  std::vector<CScriptCheck>* pvChecks, bool treasury) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 bool CheckFinalTxAtTip(const CBlockIndex& active_chain_tip, const CTransaction& tx)
 {
@@ -433,6 +440,67 @@ static bool ResolveMempoolParentsForReorg(const CTransaction& tx, CTxMemPool& po
     return resurrect;
 }
 
+/** Check the actual coins view, including a freshly reloaded disk snapshot.
+ * During connect and replay the view may have advanced ahead of m_chain. */
+static LIP005Readiness CheckLIP005View(const CCoinsViewCache& coins, const Consensus::Params& params, const CBlockIndex* tip)
+{
+    if (!params.LIP005TrackingHeight()) return LIP005Readiness::READY;
+    if (!tip || coins.GetBestBlock() != tip->GetBlockHash()) return LIP005Readiness::RECOVERING;
+    const auto mweb = coins.GetMWEBCacheView();
+    if (!mweb) return LIP005Readiness::RECOVERING;
+    const auto header = mweb->GetBestHeader();
+    if (header != tip->mweb_header && (!header || !tip->mweb_header || !(*header == *tip->mweb_header))) {
+        return LIP005Readiness::RECOVERING;
+    }
+    const auto peg = coins.GetLIP005Snapshot();
+    if (!peg || !peg->Matches(params, tip->nHeight, tip->GetBlockHash()) ||
+        !lip005::CheckTreasuries(peg->state, coins)) return LIP005Readiness::DATABASE_ERROR;
+    return LIP005Readiness::READY;
+}
+
+LIP005Readiness Chainstate::GetLIP005Readiness()
+{
+    AssertLockHeld(cs_main);
+    const auto& params = m_params.GetConsensus();
+    if (!params.LIP005TrackingHeight()) return LIP005Readiness::READY;
+    if (!CanFlushToDisk() || reliesOnAssumedValid()) return LIP005Readiness::RECOVERING;
+    if (CoinsDB().FlushFailed()) return LIP005Readiness::DATABASE_ERROR;
+    return CheckLIP005View(CoinsTip(), params, m_chain.Tip());
+}
+
+/** Revalidate surviving operations before admitting disconnected transactions.
+ * A competing first deposit shares no input with the one included in a block. */
+static void RecheckLIP005(CTxMemPool& pool, const CCoinsViewCache& coins, const ChainstateManager& chainman, const CBlockIndex* parent)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs)
+{
+    const auto& params = chainman.GetConsensus();
+    if (!params.LIP005TrackingHeight()) return;
+    const int height = parent ? parent->nHeight + 1 : 0;
+    const bool active = LIP005ActiveAfter(parent, chainman);
+    const bool crossing = active && parent && !LIP005ActiveAfter(parent->pprev, chainman);
+    if (pool.m_lip005_operations.empty() && !crossing) return;
+    const bool ready = CheckLIP005View(coins, params, parent) == LIP005Readiness::READY;
+    pool.removeMatching([&](CTxMemPool::txiter it) {
+        const CTransaction& tx = it->GetTx();
+        if (!it->m_lip005_registration) {
+            // Before deployment a non-standard mempool may contain lookalikes.
+            if (!crossing) return false;
+            for (const auto& out : tx.vout) if (lip005::DecodeTreasury(out.scriptPubKey)) return true;
+            if (tx.HasMWEBTx()) {
+                for (const auto& out : tx.mweb_tx.GetPegOuts()) {
+                    if (lip005::DecodeTreasury(out.GetScriptPubKey())) return true;
+                }
+            }
+            return false;
+        }
+        if (!ready || !active) return true;
+        for (const auto& in : tx.vin) if (!coins.HaveCoin(in.prevout)) return true;
+        lip005::BlockView next{coins.GetLIP005State(), static_cast<uint32_t>(height)};
+        std::optional<uint256> registration;
+        return !next.Apply(tx, &coins, &registration) || registration != it->m_lip005_registration;
+    });
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -441,6 +509,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
 
     AssertLockHeld(cs_main);
     AssertLockHeld(m_mempool->cs);
+    RecheckLIP005(*m_mempool, CoinsTip(), m_chainman, m_chain.Tip());
     std::vector<uint256> vHashUpdate;
     std::set<uint256> resurrected;
     // Reverse insertion order preserves block order for canonical transactions,
@@ -919,9 +988,16 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "hogex");
 	}
 
+    const int next_height = tip->nHeight + 1;
+    const bool active = LIP005ActiveAfter(tip, m_active_chainstate.m_chainman);
+    std::optional<uint256> registration;
+    // Defer policy for treasury outputs until the confirmed state is available.
+    const bool treasury_output = active && std::any_of(tx.vout.begin(), tx.vout.end(),
+        [](const CTxOut& out) { return lip005::DecodeTreasury(out.scriptPubKey).has_value(); });
+
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    if (m_pool.m_require_standard && !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig, m_pool.m_dust_relay_feerate, reason, mweb_exit_only)) {
+    if (!treasury_output && m_pool.m_require_standard && !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig, m_pool.m_dust_relay_feerate, reason, mweb_exit_only)) {
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
     }
 
@@ -1041,6 +1117,42 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
+    if (active) {
+        bool candidate = treasury_output || tx.HasMWEBTx();
+        for (const auto& input : tx.vin) {
+            const auto& prev = m_view.AccessCoin(input.prevout);
+            if (!lip005::DecodeTreasury(prev.out.scriptPubKey)) continue;
+            if (prev.nHeight == MEMPOOL_HEIGHT) {
+                return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-unconfirmed-treasury");
+            }
+            candidate = true;
+        }
+        if (candidate) {
+            if (!m_active_chainstate.LIP005Ready()) {
+                return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-view-unavailable");
+            }
+            lip005::BlockView next{coins_cache.GetLIP005State(), static_cast<uint32_t>(next_height)};
+            if (!next.Apply(tx, &m_view, &registration)) {
+                return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "bad-lip005-treasury");
+            }
+        }
+        if (registration) {
+            if (!ws.m_conflicts.empty() || m_pool.m_lip005_operations.count(*registration)) {
+                return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-conflict");
+            }
+            for (const auto& input : tx.vin) {
+                if (!coins_cache.HaveCoin(input.prevout)) {
+                    return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-unconfirmed-input");
+                }
+            }
+        }
+        if (treasury_output && m_pool.m_require_standard &&
+            !IsStandardTx(tx, m_pool.m_max_datacarrier_bytes, m_pool.m_permit_bare_multisig,
+                          m_pool.m_dust_relay_feerate, reason, mweb_exit_only, registration.has_value())) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
+        }
+    }
+
     // MWEB: Validate the MWEB payload's signatures, range proofs and sums.
     // This runs after the input checks so that a transaction with missing
     // inputs is rejected before the expensive verification: orphans are
@@ -1080,7 +1192,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE, "bad-mweb-exit-opening");
     }
 
-    if (m_pool.m_require_standard && !AreInputsStandard(tx, m_view)) {
+    if (m_pool.m_require_standard && !AreInputsStandard(tx, m_view, registration.has_value())) {
         return state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs");
     }
 
@@ -1109,6 +1221,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 
     entry.reset(new CTxMemPoolEntry(ptx, ws.m_base_fees, nAcceptTime, m_active_chainstate.m_chain.Height(),
             fSpendsCoinbaseOrPegout, nSigOpsCost, lp));
+    entry->m_lip005_registration = registration;
     ws.m_vsize = entry->GetTxSize();
     ws.m_mweb_weight = entry->GetMWEBWeight();
 
@@ -1230,6 +1343,9 @@ bool MemPoolAccept::ReplacementChecks(Workspace& ws)
     // Check if it's economically rational to mine this transaction rather than the ones it
     // replaces and pays for its own relay fees. Enforce Rules #3 and #4.
     for (CTxMemPool::txiter it : ws.m_all_conflicting) {
+        if (it->m_lip005_registration) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-replacement-disallowed");
+        }
         ws.m_conflicting_fees += it->GetModifiedFee();
         ws.m_conflicting_size += it->GetTxSize();
     }
@@ -1290,7 +1406,8 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
-    if (!CheckInputScripts(tx, state, m_view, scriptVerifyFlags, true, false, ws.m_precomputed_txdata)) {
+    if (!CheckInputScriptsImpl(tx, state, m_view, scriptVerifyFlags, true, false, ws.m_precomputed_txdata,
+                               nullptr, ws.m_entry->m_lip005_registration.has_value())) {
         // Check whether the failure may be due to a stripped witness, so the
         // transaction itself could be fine with its witness restored and its
         // txid must not be treated as rejected. Deciding this by re-running
@@ -1513,11 +1630,18 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(const std::
 
     LOCK(m_pool.cs);
 
+    std::set<uint256> package_operations;
     // Do all PreChecks first and fail fast to avoid running expensive script checks when unnecessary.
     for (Workspace& ws : workspaces) {
         if (!PreChecks(args, ws)) {
             package_state.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
             // Exit early to avoid doing pointless work. Update the failed tx result; the rest are unfinished.
+            results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
+            return PackageMempoolAcceptResult(package_state, std::move(results));
+        }
+        if (ws.m_entry->m_lip005_registration && !package_operations.insert(*ws.m_entry->m_lip005_registration).second) {
+            package_state.Invalid(PackageValidationResult::PCKG_TX, "lip005-conflict");
+            ws.m_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "lip005-conflict");
             results.emplace(ws.m_ptx->GetWitnessHash(), MempoolAcceptResult::Failure(ws.m_state));
             return PackageMempoolAcceptResult(package_state, std::move(results));
         }
@@ -2088,6 +2212,14 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
                        bool cacheFullScriptStore, PrecomputedTransactionData& txdata,
                        std::vector<CScriptCheck>* pvChecks)
 {
+    return CheckInputScriptsImpl(tx, state, inputs, flags, cacheSigStore, cacheFullScriptStore, txdata, pvChecks, false);
+}
+
+static bool CheckInputScriptsImpl(const CTransaction& tx, TxValidationState& state,
+                                  const CCoinsViewCache& inputs, unsigned int flags, bool cacheSigStore,
+                                  bool cacheFullScriptStore, PrecomputedTransactionData& txdata,
+                                  std::vector<CScriptCheck>* pvChecks, bool treasury)
+{
     if (tx.IsCoinBase()) return true;
 
     if (pvChecks) {
@@ -2103,7 +2235,7 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
     CSHA256 hasher = g_scriptExecutionCacheHasher;
     hasher.Write(tx.GetWitnessHash().begin(), 32).Write((unsigned char*)&flags, sizeof(flags)).Finalize(hashCacheEntry.begin());
     AssertLockHeld(cs_main); //TODO: Remove this requirement by making CuckooCache not require external locks
-    if (g_scriptExecutionCache.contains(hashCacheEntry, !cacheFullScriptStore)) {
+    if (!treasury && g_scriptExecutionCache.contains(hashCacheEntry, !cacheFullScriptStore)) {
         return true;
     }
 
@@ -2130,7 +2262,11 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
         // spent being checked as a part of CScriptCheck.
 
         // Verify signature
-        CScriptCheck check(txdata.m_spent_outputs[i], tx, i, flags, cacheSigStore, &txdata);
+        // This exact template has one leading NOP8. The tracked prevout,
+        // empty scriptSig and witness were already checked against the next block.
+        const bool tracked = treasury && i == 0 && lip005::DecodeTreasury(txdata.m_spent_outputs[i].scriptPubKey);
+        const unsigned input_flags = tracked ? flags & ~SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS : flags;
+        CScriptCheck check(txdata.m_spent_outputs[i], tx, i, input_flags, cacheSigStore, &txdata);
         if (pvChecks) {
             pvChecks->push_back(CScriptCheck());
             check.swap(pvChecks->back());
@@ -2162,7 +2298,7 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
         }
     }
 
-    if (cacheFullScriptStore && !pvChecks) {
+    if (!treasury && cacheFullScriptStore && !pvChecks) {
         // We executed all of the provided scripts, and were told to
         // cache the result. Do so now.
         g_scriptExecutionCache.insert(hashCacheEntry);
@@ -2272,6 +2408,15 @@ DisconnectResult Chainstate::DisconnectBlock(const CBlock& block, const CBlockIn
             view.GetMWEBCacheView()->UndoBlock(blockUndo.mwundo);
         } catch (const std::exception& e) {
             error("DisconnectBlock(): Failed to disconnect MWEB block: %s", e.what());
+            return DISCONNECT_FAILED;
+        }
+    }
+
+    if (m_params.GetConsensus().LIP005TrackingHeight()) {
+        const auto peg = view.GetLIP005Snapshot();
+        if (!peg || !peg->Matches(m_params.GetConsensus(), pindex->nHeight, pindex->GetBlockHash()) ||
+            !view.UndoLIP005(pindex->GetBlockHash(), pindex->pprev->GetBlockHash(), pindex->nHeight)) {
+            error("DisconnectBlock(): missing or inconsistent LIP005 undo for %s", pindex->GetBlockHash().ToString());
             return DISCONNECT_FAILED;
         }
     }
@@ -2435,14 +2580,19 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     // Special case for the genesis block, skipping connection of its transactions
     // (its coinbase is unspendable)
-    if (block_hash == m_params.GetConsensus().hashGenesisBlock) {
+    const auto& consensus = m_params.GetConsensus();
+    if (block_hash == consensus.hashGenesisBlock) {
+        if (consensus.LIP005TrackingHeight()) {
+            view.SetLIP005State({}, consensus, 0, block_hash, {});
+        }
         if (!fJustCheck)
             view.SetBestBlock(pindex->GetBlockHash());
         return true;
     }
 
     bool fScriptChecks = true;
-    if (!hashAssumeValid.IsNull()) {
+    // Configuring a future LIP005 height already requires verified history from genesis.
+    if (!m_params.GetConsensus().LIP005TrackingHeight() && !hashAssumeValid.IsNull()) {
         // We've been configured with the hash of a block which has been externally verified to have a valid history.
         // A suitable default value is included with the software and updated from time to time.  Because validity
         //  relative to a piece of software is an objective fact these defaults can be easily reviewed.
@@ -2588,6 +2738,14 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     CAmount nFees = 0;
     int nInputs = 0;
     int64_t nSigOpsCost = 0;
+    std::optional<lip005::BlockView> peg;
+    if (consensus.LIP005TrackingHeight()) {
+        if (CheckLIP005View(view, consensus, pindex->pprev) != LIP005Readiness::READY) {
+            return state.Error("LIP005 parent view unavailable");
+        }
+        if (LIP005ActiveAfter(pindex->pprev, m_chainman)) peg.emplace(view.GetLIP005State(), pindex->nHeight);
+    }
+
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
     for (unsigned int i = 0; i < block.vtx.size(); i++)
     {
@@ -2654,6 +2812,9 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         if (i > 0) {
             blockundo.vtxundo.push_back(CTxUndo());
         }
+        if (peg && !peg->Apply(tx, &view)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-lip005-treasury");
+        }
         UpdateCoins(tx, view, i == 0 ? undoDummy : blockundo.vtxundo.back(), pindex->nHeight);
     }
     int64_t nTime3 = GetTimeMicros(); nTimeConnect += nTime3 - nTime2;
@@ -2673,6 +2834,13 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // MWEB: Check activation
     if (!MWEB::Node::ConnectBlock(block, m_chainman.GetParams().GetConsensus(), m_chainman, pindex->pprev, blockundo, *view.GetMWEBCacheView(), state)) {
         return false;
+    }
+
+    if (consensus.LIP005TrackingHeight()) {
+        auto next = peg ? std::move(*peg).Finish(consensus.hashGenesisBlock, block_hash, block.vtx[0]->vout) : lip005::State{};
+        if (!lip005::CheckTreasuries(next, view)) return state.Error("LIP005 escrow and UTXOs disagree");
+        view.SetLIP005State(std::move(next), consensus,
+                            pindex->nHeight, block_hash, hashPrevBlock);
     }
 
     int64_t nTime4 = GetTimeMicros(); nTimeVerify += nTime4 - nTime2;
@@ -2755,6 +2923,25 @@ CoinsCacheSizeState Chainstate::GetCoinsCacheSizeState(
     return CoinsCacheSizeState::OK;
 }
 
+int LIP005PruneLimit(const CBlockIndex* durable, const CBlockIndex* target,
+                     const Consensus::Params& params, VersionBitsCache& cache, bool keep_journal)
+{
+    // Recovery across an interrupted flush needs both sides of a reorg.
+    const auto* common = durable && target ? LastCommonAncestor(durable, target) : nullptr;
+    if (!common) return 0;
+
+    // DisconnectTip may flush before m_chain moves to the shorter target.
+    const int limit = std::min(common->nHeight, target->nHeight - static_cast<int>(MIN_BLOCKS_TO_KEEP));
+    if (!keep_journal || !LIP005ActiveAfter(common->pprev, params, cache)) return limit;
+
+    // Only enforcement in the shared prefix can place a deciding block at
+    // or below the limit. Keep the earliest possible one even if a closed
+    // registration is no longer visible in the current peg state.
+    const int deployment = params.lip005_height ? *params.lip005_height :
+        cache.StateSinceHeight(common->pprev, params, Consensus::DEPLOYMENT_LIP005);
+    return std::min<int64_t>(limit, int64_t{deployment} + int64_t{lip005::LIFECYCLE_WINDOW} - 1);
+}
+
 bool Chainstate::FlushStateToDisk(
     BlockValidationState &state,
     FlushStateMode mode,
@@ -2797,7 +2984,19 @@ bool Chainstate::FlushStateToDisk(
                 LogPrint(BCLog::PRUNE, "%s limited pruning to height %d\n", limiting_lock.value(), last_prune);
             }
 
-            if (nManualPruneHeight > 0) {
+            const auto& consensus = m_params.GetConsensus();
+            if (consensus.LIP005TrackingHeight()) {
+                const auto* durable = m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock());
+                const auto* target = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
+                const int peg_limit = LIP005PruneLimit(durable, target, consensus, m_chainman.m_versionbitscache,
+                                                      gArgs.IsArgSet("-lip007registration"));
+                last_prune = std::min(last_prune, peg_limit);
+            }
+
+            if (consensus.LIP005TrackingHeight() && last_prune <= 0) {
+                // Retry after a durable checkpoint.
+                m_blockman.m_check_for_pruning = true;
+            } else if (nManualPruneHeight > 0) {
                 LOG_TIME_MILLIS_WITH_CATEGORY("find files to prune (manual)", BCLog::BENCH);
 
                 m_blockman.FindFilesToPruneManual(setFilesToPrune, std::min(last_prune, nManualPruneHeight), m_chain.Height());
@@ -2878,6 +3077,12 @@ bool Chainstate::FlushStateToDisk(
             // Flush the chainstate (which may refer to block index entries).
             if (!CoinsTip().Flush())
                 return AbortNode(state, "Failed to write to coin database");
+            if (fFlushForPrune && m_params.GetConsensus().LIP005TrackingHeight()) {
+                const auto* target = m_blockman.LookupBlockIndex(CoinsDB().GetBestBlock());
+                if (!target || !CoinsDB().PruneLIP005Undo(*target, MIN_BLOCKS_TO_KEEP)) {
+                    return AbortNode(state, "Failed to prune LIP005 undo");
+                }
+            }
             nLastFlush = nNow;
             full_flush_completed = true;
             TRACE5(utxocache, flush,
@@ -3010,6 +3215,7 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
     }
 
     // New best block
+    if (m_params.GetConsensus().LIP005TrackingHeight()) ++m_lip005_generation;
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
     }
@@ -3112,6 +3318,8 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     m_chain.SetTip(*pindexDelete->pprev);
+    // Reconnecting the same block must not restore the sidechain queue or mining jobs.
+    if (m_lip007_activation_height == pindexDelete->nHeight) m_lip007_activation_height.reset();
 
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to
@@ -3229,6 +3437,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     // Remove conflicting transactions from the mempool.;
     if (m_mempool) {
         m_mempool->removeForBlock(blockConnecting, pindexNew->nHeight, &disconnectpool);
+        RecheckLIP005(*m_mempool, CoinsTip(), m_chainman, pindexNew);
         if (MWEB::Node::IsExitOnly(pindexNew, m_chainman) && !MWEB::Node::IsExitOnly(pindexNew->pprev, m_chainman)) {
             m_mempool->removeMatching([pindexNew](CTxMemPool::txiter it) {
                 const auto& tx = it->GetTx();
@@ -4608,6 +4817,28 @@ void Chainstate::LoadMempool(const fs::path& load_path, FopenFn mockable_fopen_f
     m_mempool->SetLoadTried(!ShutdownRequested());
 }
 
+// A well-formed peg record can still belong to a different branch. During
+// interrupted flush recovery the durable coins head may itself be on a fork.
+// Resolve against that head's ancestors, without requiring pruned block data.
+static bool CheckLIP005Origins(const lip005::State& state, const CBlockIndex& head)
+{
+    const auto matches = [&](uint32_t height, const uint256& block) {
+        if (height > static_cast<uint32_t>(head.nHeight)) return false;
+        const auto* ancestor = head.GetAncestor(static_cast<int>(height));
+        return ancestor && ancestor->GetBlockHash() == block;
+    };
+    const auto on_branch = [&](const lip005::Origin& origin) { return matches(origin.height, origin.block); };
+    for (const auto& [id, reg] : state.registrations) {
+        if (!on_branch(reg.origin) || (reg.vote && !on_branch(reg.vote->origin))) return false;
+        if (reg.status != lip005::Status::PROPOSED && !matches(reg.activation_height, reg.activation)) return false;
+        for (const auto& bundle : reg.pending) {
+            if (!on_branch(bundle.origin)) return false;
+        }
+        if (reg.authorized && !on_branch(reg.authorized->origin)) return false;
+    }
+    return true;
+}
+
 bool Chainstate::LoadChainTip()
 {
     AssertLockHeld(cs_main);
@@ -4615,15 +4846,14 @@ bool Chainstate::LoadChainTip()
     assert(!coins_cache.GetBestBlock().IsNull()); // Never called when the coins view is empty
     const CBlockIndex* tip = m_chain.Tip();
 
-    if (tip && tip->GetBlockHash() == coins_cache.GetBestBlock()) {
-        return true;
-    }
-
-    // Load pointer to end of best chain
     CBlockIndex* pindex = m_blockman.LookupBlockIndex(coins_cache.GetBestBlock());
-    if (!pindex) {
-        return false;
+    if (!pindex) return false;
+    const auto& consensus = m_params.GetConsensus();
+    if (CheckLIP005View(coins_cache, consensus, pindex) != LIP005Readiness::READY ||
+        (consensus.LIP005TrackingHeight() && !CheckLIP005Origins(coins_cache.GetLIP005State(), *pindex))) {
+        return error("LoadChainTip(): LIP005 chainstate unavailable, rebuild with %s", fPruneMode ? "-reindex" : "-reindex-chainstate");
     }
+    if (tip == pindex) return true;
     m_chain.SetTip(*pindex);
     PruneBlockIndexCandidates();
 
@@ -4772,7 +5002,19 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
         return error("ReplayBlock(): ReadBlockFromDisk failed at %d, hash=%s", pindex->nHeight, pindex->GetBlockHash().ToString());
     }
 
+    const auto& consensus = m_params.GetConsensus();
+    std::optional<lip005::BlockView> peg;
+    if (consensus.LIP005TrackingHeight()) {
+        const auto parent = inputs.GetLIP005Snapshot();
+        if (!parent || !pindex->pprev || !parent->Matches(consensus, pindex->nHeight - 1, pindex->pprev->GetBlockHash())) {
+            return error("ReplayBlock(): inconsistent LIP005 parent");
+        }
+        if (LIP005ActiveAfter(pindex->pprev, m_chainman)) peg.emplace(parent->state, pindex->nHeight);
+    }
     for (const CTransactionRef& tx : block.vtx) {
+        // Partial UTXO batches can already contain later spends. Only replay a
+        // validated branch, rebuilding the treasury in transaction order.
+        if (peg && !peg->Apply(*tx, nullptr)) return error("ReplayBlock(): inconsistent LIP005 transaction");
         if (!tx->IsCoinBase()) {
             for (const CTxIn &txin : tx->vin) {
                 inputs.SpendCoin(txin.prevout);
@@ -4792,6 +5034,11 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
         }
     }
 
+    if (consensus.LIP005TrackingHeight()) {
+        auto next = peg ? std::move(*peg).Finish(consensus.hashGenesisBlock, pindex->GetBlockHash(), block.vtx[0]->vout) : lip005::State{};
+        inputs.SetLIP005State(std::move(next), consensus,
+                              pindex->nHeight, pindex->GetBlockHash(), pindex->pprev->GetBlockHash());
+    }
     return true;
 }
 
@@ -4799,12 +5046,44 @@ bool Chainstate::ReplayBlocks()
 {
     LOCK(cs_main);
 
-    CCoinsView& db = this->CoinsDB();
+    auto& db = this->CoinsDB();
     CCoinsViewCache cache(&db);
 
     std::vector<uint256> hashHeads = db.GetHeadBlocks();
-    if (hashHeads.empty()) return true; // We're already in a consistent state.
-    if (hashHeads.size() != 2) return error("ReplayBlocks(): unknown inconsistent state");
+    if (!hashHeads.empty() && hashHeads.size() != 2) return error("ReplayBlocks(): unknown inconsistent state");
+    const auto& consensus = m_params.GetConsensus();
+    const auto tip = cache.GetLIP005Snapshot();
+    const auto old_hash = hashHeads.empty() ? db.GetBestBlock() : hashHeads[1];
+    if (tip || (consensus.LIP005TrackingHeight() && !old_hash.IsNull())) {
+        const auto* index = m_blockman.LookupBlockIndex(old_hash);
+        if (!tip || !index || !tip->Matches(consensus, index->nHeight, old_hash) ||
+            !CheckLIP005Origins(tip->state, *index)) {
+            return error("ReplayBlocks(): incompatible LIP005 history, rebuild with %s",
+                         fPruneMode ? "-reindex" : "-reindex-chainstate, or -reindex if an earlier deployment rejected blocks that are now valid");
+        }
+        // Older pruned databases may have discarded peg undo at the first
+        // missing block undo. Check the entire reserve at the lowest reachable
+        // tip before exposing the view, even when the current tip is clean.
+        const CBlockIndex* lowest_tip{nullptr};
+        for (const CBlockIndex* cursor = index; cursor->pprev; cursor = cursor->pprev) {
+            if (ShutdownRequested()) return false;
+            if (!lowest_tip && !(cursor->nStatus & BLOCK_HAVE_UNDO)) lowest_tip = cursor;
+            if (lowest_tip && lowest_tip->nHeight - cursor->nHeight >= static_cast<int>(MIN_BLOCKS_TO_KEEP)) break;
+            lip005::UndoRecord undo;
+            if (!db.GetLIP005Undo(cursor->GetBlockHash(), undo) || undo.height != cursor->nHeight ||
+                undo.parent != cursor->pprev->GetBlockHash() || undo.checksum != undo.Checksum(cursor->GetBlockHash())) {
+                return error("ReplayBlocks(): invalid LIP005 undo at height %d, rebuild with %s", cursor->nHeight,
+                             fPruneMode ? "-reindex" : "-reindex-chainstate");
+            }
+        }
+        if (hashHeads.empty() && m_blockman.m_have_pruned && !db.PruneLIP005Undo(*index, MIN_BLOCKS_TO_KEEP)) {
+            return error("ReplayBlocks(): interrupted LIP005 prune cleanup failed");
+        }
+    }
+    if (hashHeads.empty()) return true;
+    if (consensus.LIP005TrackingHeight() && !tip) {
+        return error("ReplayBlocks(): no verified LIP005 starting point, rebuild with %s", fPruneMode ? "-reindex" : "-reindex-chainstate");
+    }
 
     uiInterface.ShowProgress(_("Replaying blocks…").translated, 0, false);
     LogPrintf("Replaying blocks\n");
@@ -4862,7 +5141,14 @@ bool Chainstate::ReplayBlocks()
     }
 
     cache.SetBestBlock(pindexNew->GetBlockHash());
-    cache.Flush();
+    if (CheckLIP005View(cache, consensus, pindexNew) != LIP005Readiness::READY ||
+        (consensus.LIP005TrackingHeight() && !CheckLIP005Origins(cache.GetLIP005State(), *pindexNew))) {
+        return error("ReplayBlocks(): inconsistent reconstructed LIP005 chainstate");
+    }
+    if (!cache.Flush()) return error("ReplayBlocks(): failed to flush recovered chainstate");
+    if (consensus.LIP005TrackingHeight() && m_blockman.m_have_pruned && !db.PruneLIP005Undo(*pindexNew, MIN_BLOCKS_TO_KEEP)) {
+        return error("ReplayBlocks(): interrupted LIP005 prune cleanup failed");
+    }
     uiInterface.ShowProgress("", 100, false);
     return true;
 }
@@ -5460,6 +5746,9 @@ Chainstate& ChainstateManager::InitializeChainstate(
 {
     AssertLockHeld(::cs_main);
     bool is_snapshot = snapshot_blockhash.has_value();
+    if (is_snapshot && GetConsensus().LIP005TrackingHeight()) {
+        throw std::logic_error("LIP005 requires a fully validated chainstate");
+    }
     std::unique_ptr<Chainstate>& to_modify =
         is_snapshot ? m_snapshot_chainstate : m_ibd_chainstate;
 
@@ -5496,6 +5785,11 @@ bool ChainstateManager::ActivateSnapshot(
         const SnapshotMetadata& metadata,
         bool in_memory)
 {
+    // Reject before creating the snapshot database or resizing the active caches.
+    if (GetConsensus().LIP005TrackingHeight()) {
+        LogPrintf("[snapshot] LIP005 requires full historical validation from genesis\n");
+        return false;
+    }
     uint256 base_blockhash = metadata.m_base_blockhash;
 
     if (this->SnapshotBlockhash()) {

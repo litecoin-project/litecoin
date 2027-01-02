@@ -139,6 +139,9 @@ public:
                     bool spends_coinbase,
                     int64_t sigops_cost, LockPoints lp);
 
+    /** Present only for a contextually checked, confirmed-input treasury operation. */
+    std::optional<uint256> m_lip005_registration;
+
     const CTransaction& GetTx() const { return *this->tx; }
     CTransactionRef GetSharedTx() const { return this->tx; }
     const CAmount& GetFee() const { return nFee; }
@@ -391,6 +394,9 @@ struct TxMempoolInfo
 
     /** The fee delta. */
     int64_t nFeeDelta;
+
+    /** Classified at admission, so pre-deployment transactions retain ordinary relay policy. */
+    bool m_lip005_operation{false};
 };
 
 /** Reason why a transaction was removed from the mempool,
@@ -671,6 +677,8 @@ private:
 
 public:
     std::map<AnyOutputID, const CTransaction*> mapNextTx GUARDED_BY(cs);
+    /** Additional conflict domain for first deposits with disjoint inputs. */
+    std::map<uint256, uint256> m_lip005_operations GUARDED_BY(cs);
 
     /**
      * Maps MWEB output IDs to mempool transactions that create them.

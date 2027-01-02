@@ -10,6 +10,7 @@
 #include <coins.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/lip005_tx.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
@@ -24,6 +25,7 @@
 #include <validation.h>
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace node {
@@ -98,6 +100,8 @@ BlockAssembler::BlockAssembler(Chainstate& chainstate, const CTxMemPool* mempool
 void BlockAssembler::resetBlock()
 {
     inBlock.clear();
+    m_payout_registrations.clear();
+    m_payout_inputs.clear();
 
     // Reserve space for coinbase tx
     nBlockWeight = 4000;
@@ -110,7 +114,91 @@ void BlockAssembler::resetBlock()
     nFees = 0;
 }
 
-std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& scriptPubKeyIn)
+static std::optional<CMutableTransaction> ResolvePayout(const LIP005Payout& payout, const lip005::State& parent, int height)
+{
+    const auto it = parent.registrations.find(payout.id);
+    if (it == parent.registrations.end()) return std::nullopt;
+    const auto& reg = it->second;
+    if (!reg.authorized || reg.authorized->id != payout.bundle) return std::nullopt;
+    return lip005::CreatePayout(payout.id, reg, height);
+}
+
+void BlockAssembler::AddLIP005Job(const LIP005Job& job)
+{
+    if (!LIP005ActiveAfter(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman) || job.tip != m_chainstate.m_chain.Tip()->GetBlockHash()) {
+        throw std::invalid_argument("Inactive or stale lip005 job");
+    }
+
+    // The normal coinbase reserves one miner output and one witness commitment.
+    // Include any CompactSize growth as well as each output's script length.
+    uint64_t extra_bytes = GetSizeOfCompactSize(2 + job.scripts.size()) - GetSizeOfCompactSize(2);
+    for (const auto& script : job.scripts) extra_bytes += GetSerializeSize(CTxOut{0, script}, PROTOCOL_VERSION);
+    nBlockWeight += WITNESS_SCALE_FACTOR * extra_bytes + job.extra_weight;
+
+    const auto& parent = m_chainstate.CoinsTip().GetLIP005State();
+    for (const auto& payout : job.payouts) {
+        auto tx = ResolvePayout(payout, parent, nHeight);
+        if (!tx || !m_payout_registrations.insert(payout.id).second || !m_payout_inputs.insert(tx->vin.front().prevout).second) {
+            throw std::invalid_argument("Invalid or duplicate lip005 payout");
+        }
+        auto ref = MakeTransactionRef(std::move(*tx));
+        const auto fee = parent.registrations.at(payout.id).authorized->payload->fee;
+        const int64_t sigops = WITNESS_SCALE_FACTOR * GetLegacySigOpCount(*ref);
+        nFees += fee;
+        nBlockWeight += GetTransactionWeight(*ref);
+        nBlockSigOpsCost += sigops;
+        ++nBlockTx;
+        pblocktemplate->block.vtx.push_back(std::move(ref));
+        pblocktemplate->vTxFees.push_back(fee);
+        pblocktemplate->vTxSigOpsCost.push_back(sigops);
+    }
+    if (nBlockWeight > nBlockMaxWeight || nBlockSigOpsCost > MAX_BLOCK_SIGOPS_COST) {
+        throw std::invalid_argument("lip005 job exceeds block limits");
+    }
+}
+
+bool CheckLIP005Job(const LIP005Job& job, const CBlock& block, Chainstate& chainstate)
+{
+    const int height = chainstate.m_chain.Height() + 1;
+    const auto& consensus = chainstate.m_chainman.GetConsensus();
+    if (!chainstate.LIP005Ready() || !LIP005ActiveAfter(chainstate.m_chain.Tip(), chainstate.m_chainman) || job.tip != block.hashPrevBlock ||
+        job.tip != chainstate.m_chain.Tip()->GetBlockHash() || block.vtx.size() <= job.payouts.size()) return false;
+
+    const auto& parent = chainstate.CoinsTip().GetLIP005State();
+    for (size_t i = 0; i < job.payouts.size(); ++i) {
+        const auto& payout = job.payouts[i];
+        const auto expected = ResolvePayout(payout, parent, height);
+        const auto& actual = *block.vtx[i + 1];
+        if (!expected || (payout.txid && *payout.txid != actual.GetHash()) ||
+            actual.nVersion != expected->nVersion || actual.nLockTime != expected->nLockTime ||
+            actual.vin != expected->vin || actual.vout != expected->vout ||
+            actual.HasWitness() || actual.HasMWEBTx() || actual.IsHogEx()) return false;
+    }
+
+    const auto& outputs = block.vtx[0]->vout;
+    const int commitment = GetWitnessCommitmentIndex(block);
+    std::vector<uint32_t> positions;
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        if (!lip005::IsMessageScript(outputs[i].scriptPubKey)) continue;
+        if (outputs[i].nValue != 0 || positions.size() >= job.scripts.size() ||
+            (commitment != NO_WITNESS_COMMITMENT && i >= static_cast<size_t>(commitment)) ||
+            outputs[i].scriptPubKey != job.scripts[positions.size()]) return false;
+        positions.push_back(i);
+    }
+    if (positions.size() != job.scripts.size()) return false;
+
+    // Replay only after TestBlockValidity checked the inputs, witnesses and
+    // commitments. Consensus ignores ineffective votes; a pool must reject them.
+    lip005::BlockView view{parent, static_cast<uint32_t>(height)};
+    for (const auto& tx : block.vtx) {
+        if (!view.Apply(*tx, nullptr)) return false;
+    }
+    std::vector<uint32_t> applied;
+    std::move(view).Finish(consensus.hashGenesisBlock, block.GetHash(), outputs, &applied);
+    return applied == positions;
+}
+
+std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& scriptPubKeyIn, const LIP005Job* job)
 {
     int64_t nTimeStart = GetTimeMicros();
 
@@ -131,6 +219,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     LOCK(::cs_main);
     CBlockIndex* pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
+    if (!m_chainstate.LIP005Ready()) throw std::runtime_error("LIP005 chainstate unavailable");
     nHeight = pindexPrev->nHeight + 1;
 
     pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
@@ -148,6 +237,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         mweb_miner.NewBlock(m_chainstate.m_chainman, nHeight);
     }
 
+    if (job) AddLIP005Job(*job);
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     if (m_mempool) {
@@ -173,6 +263,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     coinbaseTx.vout[0].scriptPubKey = scriptPubKeyIn;
     coinbaseTx.vout[0].nValue = nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus());
     coinbaseTx.vin[0].scriptSig = CScript() << nHeight << OP_0;
+    if (job) {
+        for (const auto& script : job->scripts) coinbaseTx.vout.emplace_back(0, script);
+    }
     pblock->vtx[0] = MakeTransactionRef(std::move(coinbaseTx));
     pblocktemplate->vchCoinbaseCommitment = m_chainstate.m_chainman.GenerateCoinbaseCommitment(*pblock, pindexPrev);
     pblocktemplate->vTxFees[0] = -nFees;
@@ -189,6 +282,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     BlockValidationState state;
     if (!TestBlockValidity(state, chainparams, m_chainstate, *pblock, pindexPrev, GetAdjustedTime, false, false)) {
         throw std::runtime_error(strprintf("%s: TestBlockValidity failed: %s", __func__, state.ToString()));
+    }
+    if (job && (GetBlockWeight(*pblock) + job->extra_weight > MAX_BLOCK_WEIGHT ||
+                !CheckLIP005Job(*job, *pblock, m_chainstate))) {
+        throw std::invalid_argument("Ignored, conflicting or over-limit lip005 instructions");
     }
     int64_t nTime2 = GetTimeMicros();
 
@@ -235,6 +332,14 @@ bool BlockAssembler::TestPackageMWEBInputs(uint64_t packageMWEBInputs) const
 bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& package) const
 {
     for (CTxMemPool::txiter it : package) {
+        // Check all ancestors so a skipped treasury operation cannot re-enter
+        // as part of a high-fee descendant package.
+        if (!m_payout_inputs.empty()) {
+            if (it->m_lip005_registration && m_payout_registrations.count(*it->m_lip005_registration)) return false;
+            for (const auto& input : it->GetTx().vin) {
+                if (m_payout_inputs.count(input.prevout)) return false;
+            }
+        }
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;
         }
@@ -361,6 +466,14 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
     indexed_modified_transaction_set mapModifiedTx;
     // Keep track of entries that failed inclusion, to avoid duplicate work
     CTxMemPool::setEntries failedTx;
+
+    // Explicit payouts may already be in the mempool. Their fees and weight
+    // are counted above, but ordinary children remain eligible for selection.
+    for (size_t i = 1; i < pblocktemplate->block.vtx.size(); ++i) {
+        const auto it = mempool.mapTx.find(pblocktemplate->block.vtx[i]->GetHash());
+        if (it != mempool.mapTx.end()) inBlock.insert(it);
+    }
+    if (!inBlock.empty()) nDescendantsUpdated += UpdatePackagesForAdded(mempool, inBlock, failedTx, mapModifiedTx);
 
     CTxMemPool::indexed_transaction_set::index<ancestor_score>::type::iterator mi = mempool.mapTx.get<ancestor_score>().begin();
     CTxMemPool::txiter iter;

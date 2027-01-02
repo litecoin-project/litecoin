@@ -29,6 +29,7 @@
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QList>
+#include <QScopedValueRollback>
 
 
 // Amount column is right-aligned it contains numbers
@@ -122,6 +123,45 @@ public:
         DispatchNotifications();
     }
 
+    // A rescan can discover more funding or turn a payment into change.
+    // Refresh only this transaction, preserving the rows that still fit.
+    bool refreshDeposit(interfaces::Wallet& wallet, const uint256& hash, int first, int past)
+    {
+        const auto is_deposit = [](const wallet::WalletTxRecord& record) {
+            return record.deposit != wallet::WalletTxRecord::Deposit::NONE;
+        };
+        const bool known = std::any_of(cachedWallet.cbegin() + first, cachedWallet.cbegin() + past, is_deposit);
+        // A wallet that previously owned only output 2 sees a single credit
+        // until it learns that it also funded the deposit.
+        if (!known && (past != first + 1 || cachedWallet[first].credit == 0 ||
+                       cachedWallet[first].GetComponentIndex() != "2")) return false;
+
+        auto records = wallet.getWalletTxRecords(hash);
+        if (!known && !std::any_of(records.begin(), records.end(), is_deposit)) return false;
+        const int end = first + static_cast<int>(records.size());
+        const int common = std::min(past, end);
+        for (int i = first; i < common; ++i) {
+            cachedWallet[i] = records[i - first];
+            cachedWallet[i].status.needsUpdate = true;
+        }
+        if (end < past) {
+            parent->beginRemoveRows({}, end, past - 1);
+            cachedWallet.erase(cachedWallet.begin() + end, cachedWallet.begin() + past);
+            parent->endRemoveRows();
+        } else if (end > past) {
+            // An extra component of a known payment must not trigger a new
+            // transaction notification in WalletView.
+            QScopedValueRollback<bool> suppress(parent->fProcessingQueuedTransactions, true);
+            parent->beginInsertRows({}, past, end - 1);
+            for (int i = past; i < end; ++i) cachedWallet.insert(i, records[i - first]);
+            parent->endInsertRows();
+        }
+        if (common > first) {
+            Q_EMIT parent->dataChanged(parent->index(first, 0), parent->index(common - 1, parent->columnCount({}) - 1));
+        }
+        return true;
+    }
+
     /* Update our model of the wallet incrementally, to synchronize our model of the wallet
        with that of the core.
 
@@ -192,6 +232,7 @@ public:
             parent->endRemoveRows();
             break;
         case CT_UPDATED:
+            if (inModel && refreshDeposit(wallet, hash, lowerIndex, upperIndex)) break;
             // Miscellaneous updates -- nothing to do, status update will take care of this, and is only computed for
             // visible transactions.
             for (int i = lowerIndex; i < upperIndex; i++) {
@@ -362,6 +403,8 @@ QString TransactionTableModel::lookupAddress(const std::string &address, bool to
 
 QString TransactionTableModel::formatTxType(const wallet::WalletTxRecord *wtx) const
 {
+    if (wtx->deposit == wallet::WalletTxRecord::Deposit::INCREASE) return tr("Sidechain deposit");
+    if (wtx->deposit == wallet::WalletTxRecord::Deposit::INCOMPLETE) return tr("Sidechain deposit (incomplete)");
     switch(wtx->type)
     {
     case wallet::WalletTxRecord::RecvWithAddress:

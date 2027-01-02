@@ -145,9 +145,10 @@ This will also rebuild active optional indexes.
 .HP
 \fB\-reindex\-chainstate\fR
 .IP
-Rebuild chain state from the currently indexed blocks. When in pruning
-mode or if blocks on disk might be corrupted, use full \fB\-reindex\fR
-instead. Deactivate all optional indexes before running this.
+Rebuild chain state from the currently indexed blocks. Blocks marked
+invalid remain excluded. Use full \fB\-reindex\fR if earlier rules rejected
+blocks that are now valid, if pruning is enabled, or if blocks on disk
+might be corrupted. Deactivate all optional indexes before running this.
 .HP
 \fB\-sandbox=\fR<mode>
 .IP

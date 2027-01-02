@@ -4,6 +4,7 @@
 
 #include <coins.h>
 #include <consensus/amount.h>
+#include <consensus/lip005.h>
 #include <consensus/tx_verify.h>
 #include <mw/consensus/Weight.h>
 #include <node/psbt.h>
@@ -163,7 +164,7 @@ size_t EstimateMWEBWeight(const PartiallySignedTransaction& psbtx)
 }
 } // namespace
 
-PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
+PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, interfaces::Chain* chain)
 {
     // Go through each input and build status
     PSBTAnalysis result;
@@ -181,6 +182,20 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         return result;
     }
 
+    // A treasury input is intentionally blank. Only whole-deposit verification
+    // can establish that the PSBT is ready for extraction at the current tip.
+    static constexpr char FUNDING_ERROR[] = "LIP005 deposit funding verification failed. Replace the funding signatures using SIGHASH_ALL.";
+    const bool deposit = chain && HasLIP005TreasuryOutput(psbtx);
+    const bool extracted = deposit && ExtractLIP005Deposit(psbtx, chain).has_value();
+    size_t first_funding{0};
+    if (deposit && !extracted) {
+        // Check the template without filling missing UTXOs in the PSBT being analyzed.
+        auto checked = psbtx;
+        if (PrepareLIP005PSBT(checked, chain) != TransactionError::OK) {
+            result.SetInvalid("Invalid or stale LIP005 deposit. Check the current treasury and funding inputs.");
+            return result;
+        }
+    }
     const std::optional<PSBTRole> mweb_role = GetMWEBNextRole(psbtx);
 
     const PrecomputedTransactionData txdata = PrecomputePSBTData(psbtx);
@@ -238,9 +253,22 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
             return result;
         }
 
+        if (deposit && i == 0 && input_analysis.has_utxo && lip005::DecodeTreasury(utxo.scriptPubKey)) {
+            first_funding = 1;
+            input_analysis.is_final = extracted;
+            input_analysis.next = extracted ? PSBTRole::EXTRACTOR : PSBTRole::FINALIZER;
+            continue;
+        }
+
         // Check if it is final
         if (!PSBTInputSignedAndVerified(psbtx, i, &txdata)) {
             input_analysis.is_final = false;
+            // A fee revision can leave a completed funding witness for the
+            // old transaction. A finalizer would keep that same witness.
+            if (deposit && input_analysis.has_utxo && PSBTInputSigned(input)) {
+                result.SetInvalid(FUNDING_ERROR);
+                return result;
+            }
 
             // Figure out what is missing
             SignatureData outdata;
@@ -267,14 +295,18 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         }
     }
 
-    // Calculate next role for PSBT by grabbing "minimum" PSBTInput next role
+    // Only the funding inputs can advance a top-up. Including the blank
+    // treasury here would mask a failed whole-deposit check as "finalizer".
     result.next = PSBTRole::EXTRACTOR;
-    for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
-        PSBTInputAnalysis& input_analysis = result.inputs[i];
-        result.next = std::min(result.next, input_analysis.next);
+    for (size_t i = first_funding; i < result.inputs.size(); ++i) {
+        result.next = std::min(result.next, result.inputs[i].next);
     }
     if (mweb_role.has_value()) {
         result.next = std::min(result.next, *mweb_role);
+    }
+    if (deposit && !extracted && result.next == PSBTRole::EXTRACTOR) {
+        result.SetInvalid(FUNDING_ERROR);
+        return result;
     }
     assert(result.next > PSBTRole::CREATOR);
 
@@ -356,7 +388,7 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
             Coin newcoin;
 
             if (!input.IsMWEB()) {
-                if (!SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1) || !input.GetUTXO(newcoin.out)) {
+                if ((!extracted && !SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1)) || !input.GetUTXO(newcoin.out)) {
                     success = false;
                     break;
                 }

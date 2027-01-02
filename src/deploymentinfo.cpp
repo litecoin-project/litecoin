@@ -23,6 +23,10 @@ const struct VBDeploymentInfo VersionBitsDeploymentInfo[Consensus::MAX_VERSION_B
         /*.name =*/ "mwebexit",
         /*.gbt_force =*/ true,
     },
+    {
+        /*.name =*/ "lip005",
+        /*.gbt_force =*/ false,
+    },
 };
 
 std::string DeploymentName(Consensus::BuriedDeployment dep)

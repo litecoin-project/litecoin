@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <rpc/client.h>
+#include <span.h>
 #include <util/system.h>
 
 #include <set>
@@ -71,6 +72,38 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "listtransactions", 3, "include_watchonly" },
     { "walletpassphrase", 1, "timeout" },
     { "getblocktemplate", 0, "template_request" },
+    { "getlip007info", 0, "scope" },
+    { "verifylip007destination", 0, "scope" },
+    { "signlip007transaction", 0, "scope" },
+    { "signlip007transaction", 1, "tips" },
+    { "signlip007transaction", 4, "sequence" },
+    { "signlip007transaction", 5, "fee" },
+    { "signlip007transaction", 6, "operation" },
+    { "getlip007account", 0, "scope" },
+    { "getlip007account", 1, "tips" },
+    { "getlip007request", 0, "scope" },
+    { "getlip007request", 1, "tips" },
+    { "listlip007requests", 0, "scope" },
+    { "listlip007requests", 1, "tips" },
+    { "listlip007requests", 3, "limit" },
+    { "submitlip007transaction", 0, "scope" },
+    { "submitlip007transaction", 1, "tips" },
+    { "getlip007job", 0, "scope" },
+    { "getlip007job", 1, "tips" },
+    { "getlip007job", 2, "mode" },
+    { "submitlip007work", 0, "scope" },
+    { "submitlip007block", 0, "scope" },
+    { "getlip005events", 2, "limit" },
+    { "getlip005events", 3, "timeout" },
+    { "walletcreatefundedlip005psbt", 0, "scope" },
+    { "walletcreatefundedlip005psbt", 4, "amount" },
+    { "walletcreatefundedlip005psbt", 5, "fee" },
+    { "walletcreatefundedlip005psbt", 6, "include_watchonly" },
+    { "listlip005deposits", 1, "count" },
+    { "listlip005deposits", 2, "skip" },
+    { "createlip005deposit", 3, "amount" },
+    { "createlip005deposit", 4, "inputs" },
+    { "createlip005deposit", 5, "fee" },
     { "listsinceblock", 1, "target_confirmations" },
     { "listsinceblock", 2, "include_watchonly" },
     { "listsinceblock", 3, "include_removed" },
@@ -216,6 +249,11 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "addpeeraddress", 2, "tried"},
     { "stop", 0, "wait" },
 };
+// These arguments accept bare hex (including digits only) or an explicit null.
+static const CRPCConvertParam vRPCNullableStrings[] = {
+    { "createlip005deposit", 6, "change" },
+    { "listlip007requests", 2, "after" },
+};
 // clang-format on
 
 class CRPCConvertTable
@@ -225,7 +263,7 @@ private:
     std::set<std::pair<std::string, std::string>> membersByName;
 
 public:
-    CRPCConvertTable();
+    explicit CRPCConvertTable(Span<const CRPCConvertParam> params);
 
     bool convert(const std::string& method, int idx) {
         return (members.count(std::make_pair(method, idx)) > 0);
@@ -235,15 +273,16 @@ public:
     }
 };
 
-CRPCConvertTable::CRPCConvertTable()
+CRPCConvertTable::CRPCConvertTable(Span<const CRPCConvertParam> params)
 {
-    for (const auto& cp : vRPCConvertParams) {
+    for (const auto& cp : params) {
         members.emplace(cp.methodName, cp.paramIdx);
         membersByName.emplace(cp.methodName, cp.paramName);
     }
 }
 
-static CRPCConvertTable rpcCvtTable;
+static CRPCConvertTable rpcCvtTable{vRPCConvertParams};
+static CRPCConvertTable rpcNullableTable{vRPCNullableStrings};
 
 /** Non-RFC4627 JSON parser, accepts internal values (such as numbers, true, false, null)
  * as well as objects and arrays.
@@ -264,7 +303,9 @@ UniValue RPCConvertValues(const std::string &strMethod, const std::vector<std::s
     for (unsigned int idx = 0; idx < strParams.size(); idx++) {
         const std::string& strVal = strParams[idx];
 
-        if (!rpcCvtTable.convert(strMethod, idx)) {
+        if (strVal == "null" && rpcNullableTable.convert(strMethod, idx)) {
+            params.push_back(UniValue{});
+        } else if (!rpcCvtTable.convert(strMethod, idx)) {
             // insert string value directly
             params.push_back(strVal);
         } else {
@@ -289,7 +330,9 @@ UniValue RPCConvertNamedValues(const std::string &strMethod, const std::vector<s
         std::string name = s.substr(0, pos);
         std::string value = s.substr(pos+1);
 
-        if (!rpcCvtTable.convert(strMethod, name)) {
+        if (value == "null" && rpcNullableTable.convert(strMethod, name)) {
+            params.pushKV(name, UniValue{});
+        } else if (!rpcCvtTable.convert(strMethod, name)) {
             // insert string value directly
             params.pushKV(name, value);
         } else {

@@ -6,6 +6,11 @@
 #include <banman.h>
 #include <chain.h>
 #include <chainparams.h>
+#include <consensus/lip005_tx.h>
+#include <consensus/lip007_accounts.h>
+#include <consensus/tx_check.h>
+#include <consensus/tx_verify.h>
+#include <consensus/validation.h>
 #include <deploymentstatus.h>
 #include <external_signer.h>
 #include <init.h>
@@ -13,6 +18,7 @@
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
+#include <lip005_view.h>
 #include <mapport.h>
 #include <mweb/mweb_node.h>
 #include <net.h>
@@ -25,6 +31,8 @@
 #include <node/context.h>
 #include <node/transaction.h>
 #include <node/interface_ui.h>
+#include <node/lip007_service.h>
+#include <node/psbt.h>
 #include <policy/feerate.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
@@ -32,6 +40,7 @@
 #include <policy/settings.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <psbt.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
 #include <shutdown.h>
@@ -39,9 +48,11 @@
 #include <sync.h>
 #include <txmempool.h>
 #include <uint256.h>
+#include <undo.h>
 #include <univalue.h>
 #include <util/check.h>
 #include <util/system.h>
+#include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
@@ -338,6 +349,18 @@ public:
         }
         return false;
     }
+    bool prepareLIP005PSBT(PartiallySignedTransaction& psbt) override
+    {
+        return PrepareLIP005PSBT(psbt, m_context->chain.get()) == TransactionError::OK;
+    }
+    PSBTAnalysis analyzePSBT(const PartiallySignedTransaction& psbt) override
+    {
+        return AnalyzePSBT(psbt, m_context->chain.get());
+    }
+    util::Result<CMutableTransaction> finalizePSBT(PartiallySignedTransaction& psbt) override
+    {
+        return FinalizePSBT(psbt, m_context->chain.get());
+    }
     TransactionError broadcastTransaction(CTransactionRef tx, CAmount max_tx_fee, std::string& err_string) override
     {
         return BroadcastTransaction(*m_context, std::move(tx), err_string, max_tx_fee, /*relay=*/ true, /*wait_callback=*/ false);
@@ -596,6 +619,163 @@ public:
                int{FillBlock(block2, block2_out, lock, active)};
     }
     void findCoins(std::map<AnyOutputID, AnyCoin>& coins) override { return FindCoins(m_node, coins); }
+    std::vector<CTxOut> checkLIP005Deposit(const CMutableTransaction& tx, bool require_witnesses,
+                                          uint256* checked_tip) override
+    {
+        if (!m_node.chainman || tx.vin.empty() || tx.vin.size() > 17 || tx.vout.empty() ||
+            !tx.mweb_tx.IsNull() || tx.m_hogEx) return {};
+        const auto id = lip005::DecodeTreasury(tx.vout[0].scriptPubKey);
+        if (!id) return {};
+        const CTransaction deposit{tx};
+        TxValidationState state;
+        if (deposit.IsCoinBase() || !CheckTransaction(deposit, state)) return {};
+
+        LOCK(::cs_main);
+        const int height = chainman().ActiveHeight() + 1;
+        if (!LIP005ActiveAfter(chainman().ActiveTip(), chainman()) ||
+            !chainman().ActiveChainstate().LIP005Ready()) return {};
+        const auto& coins = chainman().ActiveChainstate().CoinsTip();
+        const auto& peg = coins.GetLIP005State();
+        CAmount fee{0};
+        if (!Consensus::CheckTxInputs(deposit, state, coins, height, fee)) return {};
+        if (require_witnesses) {
+            lip005::BlockView next{peg, static_cast<uint32_t>(height)};
+            std::optional<uint256> operation;
+            if (!next.Apply(deposit, &coins, &operation) || operation != id) return {};
+        } else if (!lip005::CheckUnsignedDeposit(peg, height, deposit, coins)) {
+            return {};
+        }
+
+        std::vector<CTxOut> prevouts;
+        for (const auto& input : tx.vin) prevouts.push_back(coins.AccessCoin(input.prevout).out);
+        const auto& reg = peg.registrations.at(*id);
+        if (!reg.outpoint.IsNull() && (reg.outpoint != tx.vin[0].prevout || prevouts[0].nValue != reg.escrow ||
+                                      lip005::DecodeTreasury(prevouts[0].scriptPubKey) != id)) return {};
+        if (checked_tip) *checked_tip = chainman().ActiveTip()->GetBlockHash();
+        return prevouts;
+    }
+    LIP005DepositStatus checkLIP005DepositHistory(const uint256& id, const COutPoint& treasury,
+                                                const uint256& wallet_tip, uint256* checked_tip) override
+    {
+        using Status = LIP005DepositStatus;
+        if (!m_node.chainman) return Status::HOLD;
+        LOCK(::cs_main);
+        const auto* tip = chainman().ActiveTip();
+        if (!tip) return Status::HOLD;
+        // During a reorg the final treasury may already include this wallet's
+        // own deposit while its confirmation callback is still queued.
+        if (wallet_tip != tip->GetBlockHash()) return Status::WAIT_FOR_WALLET;
+        if (!LIP005ActiveAfter(tip, chainman()) ||
+            !chainman().ActiveChainstate().LIP005Ready()) return Status::HOLD;
+        const auto& coins = chainman().ActiveChainstate().CoinsTip();
+        const auto& regs = coins.GetLIP005State().registrations;
+        const auto it = regs.find(id);
+        if (it == regs.end() || it->second.status != lip005::Status::ACTIVE || it->second.outpoint != treasury) return Status::HOLD;
+        if (!checked_tip) return Status::CURRENT;
+
+        // A first deposit can be valid again after a competing deposit and
+        // full payout while the wallet was offline. Consult the active branch
+        // even when neither intervening transaction involved any wallet keys.
+        // A spent non-null outpoint cannot recur on the same branch.
+        if (treasury.IsNull() && *checked_tip != tip->GetBlockHash()) {
+            const auto* prior = chainman().m_blockman.LookupBlockIndex(*checked_tip);
+            if (!prior) return Status::HOLD;
+            const auto* fork = chainman().ActiveChain().FindFork(prior);
+            if (!fork || fork->nHeight < static_cast<int>(it->second.activation_height)) return Status::HOLD;
+            for (const auto* cursor = tip; cursor != fork; cursor = cursor->pprev) {
+                lip005::UndoRecord record;
+                const auto& block = cursor->GetBlockHash();
+                if (!coins.GetLIP005Undo(block, record) || record.height != cursor->nHeight ||
+                    record.parent != cursor->pprev->GetBlockHash() || record.checksum != record.Checksum(block)) return Status::HOLD;
+                const auto delta = record.undo.changed.find(id);
+                if (record.undo.created.count(id) || record.undo.removed.count(id) ||
+                    (delta != record.undo.changed.end() && delta->second.treasury)) return Status::HOLD;
+            }
+        }
+        *checked_tip = tip->GetBlockHash();
+        return Status::CURRENT;
+    }
+    LIP007Profile checkLIP007Profile(const uint256& network, const uint256& id, const uint256& tip,
+                                     bool deposit, std::pair<COutPoint, CAmount>* vault = nullptr) override
+    {
+        if (!m_node.chainman) return LIP007Profile::UNAVAILABLE;
+        LOCK(::cs_main);
+        if (!chainman().ActiveTip() || !chainman().ActiveChainstate().LIP005Ready()) return LIP007Profile::UNAVAILABLE;
+        if (tip != chainman().ActiveTip()->GetBlockHash()) return LIP007Profile::STALE;
+        const auto profile = lip007::ConfiguredProfile(chainman().GetParams());
+        if (!profile || network != profile->network || !LIP005ActiveAfter(chainman().ActiveTip()->pprev, chainman())) {
+            return LIP007Profile::UNSUPPORTED;
+        }
+        const auto& regs = chainman().ActiveChainstate().CoinsTip().GetLIP005State().registrations;
+        const auto it = regs.find(id);
+        if (it == regs.end()) return LIP007Profile::UNSUPPORTED;
+        const auto& reg = it->second;
+        const auto& proposal = reg.proposal;
+        if (reg.status != lip005::Status::ACTIVE && (deposit || reg.status != lip005::Status::RETIRING)) {
+            return LIP007Profile::UNSUPPORTED;
+        }
+        if (id != lip005::RegistrationId(network, proposal.slot, reg.origin.block, reg.origin.index) ||
+            !profile->Matches(proposal)) return LIP007Profile::UNSUPPORTED;
+        if (vault) *vault = {reg.outpoint, reg.escrow};
+        return LIP007Profile::VALID;
+    }
+    LIP007Signing checkLIP007Transaction(const uint256& network, const uint256& id, const uint256& tip,
+                                        const uint256& sidechain, uint32_t& reference,
+                                        const std::vector<unsigned char>& tx) override
+    {
+        LOCK(::cs_main);
+        switch (checkLIP007Profile(network, id, tip, /*deposit=*/false)) {
+        case LIP007Profile::STALE: return LIP007Signing::STALE;
+        case LIP007Profile::UNAVAILABLE: return LIP007Signing::UNAVAILABLE;
+        case LIP007Profile::UNSUPPORTED: return LIP007Signing::UNSUPPORTED;
+        case LIP007Profile::VALID: break;
+        }
+        const auto& service = m_node.sidechain;
+        if (!service || service->profile.network != network || service->registration != id) return LIP007Signing::UNSUPPORTED;
+        const auto snapshot = service->Refresh(chainman(), GetTime());
+        const auto* chain = service->GetChain();
+        if (!chain || service->Syncing()) return LIP007Signing::UNAVAILABLE;
+        switch (chain->CheckTips(tip, sidechain)) {
+        case lip007::ViewStatus::UNAVAILABLE: return LIP007Signing::UNAVAILABLE;
+        case lip007::ViewStatus::STALE: return LIP007Signing::STALE;
+        case lip007::ViewStatus::VALID: break;
+        }
+        if (!tx.empty()) {
+            // Run the ordinary next-block checks against a disposable queue.
+            // This also checks the owner of a cancellation and any live coverage.
+            const auto result = lip007::Mining{}.SubmitTransaction(*chain, snapshot, tx);
+            if (result.status == lip007::QueueStatus::UNAVAILABLE) return LIP007Signing::UNAVAILABLE;
+            if (result.status != lip007::QueueStatus::QUEUED) return LIP007Signing::INVALID;
+        }
+        reference = snapshot.height;
+        return LIP007Signing::VALID;
+    }
+    std::optional<bool> lip005ActiveAt(const uint256& block) override
+    {
+        LOCK(::cs_main);
+        const auto* entry = chainman().m_blockman.LookupBlockIndex(block);
+        if (!entry || !chainman().ActiveChain().Contains(entry)) return std::nullopt;
+        return LIP005ActiveAfter(entry->pprev, chainman());
+    }
+
+    std::optional<CTxOut> confirmedLIP005Input(const uint256& block, int index, const CTransaction& tx) override
+    {
+        if (!m_node.chainman || index < 1 || tx.vin.empty() || tx.vout.empty() ||
+            !lip005::DecodeTreasury(tx.vout[0].scriptPubKey)) return std::nullopt;
+        LOCK(::cs_main);
+        const auto& consensus = chainman().GetParams().GetConsensus();
+        const auto* entry = chainman().m_blockman.LookupBlockIndex(block);
+        if (!entry || !chainman().ActiveChainstate().LIP005Ready() ||
+            !chainman().ActiveChain().Contains(entry) || !LIP005ActiveAfter(entry->pprev, chainman()) ||
+            chainman().m_blockman.IsBlockPruned(entry)) return std::nullopt;
+        CBlock data;
+        CBlockUndo undo;
+        const auto pos = static_cast<size_t>(index);
+        if (!ReadBlockFromDisk(data, entry, consensus) || pos >= data.vtx.size() ||
+            data.vtx[pos]->GetHash() != tx.GetHash() || !UndoReadFromDisk(undo, entry) ||
+            pos > undo.vtxundo.size() || undo.vtxundo[pos - 1].vprevout.size() != tx.vin.size()) return std::nullopt;
+        return undo.vtxundo[pos - 1].vprevout[0].out;
+    }
     double guessVerificationProgress(const uint256& block_hash) override
     {
         LOCK(::cs_main);

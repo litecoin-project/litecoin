@@ -6,6 +6,7 @@
 #include <txdb.h>
 
 #include <chain.h>
+#include <lip005_view.h>
 #include <pow.h>
 #include <random.h>
 #include <shutdown.h>
@@ -17,6 +18,8 @@
 #include <stdint.h>
 
 static constexpr uint8_t DB_COIN{'C'};
+static constexpr uint8_t DB_LIP005{'L'}; // tip, or tip prefix plus block hash for undo
+static constexpr auto DB_LIP005_PRUNED = std::make_pair(DB_LIP005, uint8_t{'U'});
 static constexpr uint8_t DB_BLOCK_FILES{'f'};
 static constexpr uint8_t DB_BLOCK_INDEX{'b'};
 
@@ -123,12 +126,285 @@ std::vector<uint256> CCoinsViewDB::GetHeadBlocks() const {
     return vhashHeadBlocks;
 }
 
-bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView) {
-    if (m_mweb_flush_failed) {
-        LogPrintf("%s: refusing to write coin database after a failed MWEB flush\n", __func__);
+namespace lip005 {
+
+using Payloads = std::map<uint256, CScript>;
+
+static auto PayloadKey(const uint256& id)
+{
+    return std::make_pair(DB_LIP005, std::make_pair(uint8_t{'P'}, id));
+}
+
+/** Replace only the immutable script in each disk bundle by its digest.
+ * The ordinary in-memory and checksum serializers remain self-contained. */
+class PayloadStream : public OverrideStream<CDataStream>
+{
+    const CDBWrapper& m_db;
+    Payloads* const m_payloads;
+
+public:
+    PayloadStream(CDataStream& stream, const CDBWrapper& db, Payloads* payloads)
+        : OverrideStream{&stream, stream.GetType(), stream.GetVersion()}, m_db{db}, m_payloads{payloads} {}
+
+    CScript Reference(const uint256& id, const CScript& script)
+    {
+        // Each bundle is live, or retained by the undo which removed it.
+        // Score-only undo and older contest snapshots store its ID only.
+        if (!m_payloads->emplace(id, script).second) throw std::ios_base::failure("Duplicate LIP005 payload owner");
+        const uint256 digest = Hash(script);
+        return CScript{digest.begin(), digest.end()};
+    }
+
+    CScript Resolve(const uint256& id, const CScript& reference)
+    {
+        // Earlier local snapshots and standalone test records have inline scripts.
+        if (reference.size() != 32) return reference;
+        CScript script;
+        if (!m_db.Read(PayloadKey(id), script) || Hash(script) != uint256{std::vector<unsigned char>(reference.begin(), reference.end())}) {
+            throw std::ios_base::failure("Missing or damaged LIP005 payload");
+        }
+        if (m_payloads && !m_payloads->emplace(id, script).second) {
+            throw std::ios_base::failure("Duplicate LIP005 payload owner");
+        }
+        return script;
+    }
+};
+
+/** Check the height-dependent invariants of a decoded snapshot before it
+ * becomes a source of state for RPC, relay, replay or the next flush. */
+static bool CheckLifecycle(const Snapshot& snapshot)
+{
+    if (snapshot.height < 0 || snapshot.activation <= 0) return false;
+    const uint64_t tip = snapshot.height;
+    const auto valid_origin = [&](const Origin& origin) {
+        return !origin.block.IsNull() && origin.height >= uint32_t(snapshot.activation) && origin.height <= tip &&
+               (origin.height != tip || origin.block == snapshot.block);
+    };
+    for (const auto& [id, reg] : snapshot.state.registrations) {
+        const auto& origin = reg.origin;
+        if (!valid_origin(origin) || id != RegistrationId(snapshot.network, reg.proposal.slot, origin.block, origin.index)) return false;
+        if (reg.status == Status::PROPOSED) {
+            // LoadProposal already requires an activation vote and no treasury.
+            const auto& opened = reg.vote->origin;
+            if (!reg.activation.IsNull() || opened.block != origin.block || opened.index != origin.index ||
+                opened.height != origin.height || !reg.pending.empty() || reg.authorized || !reg.closed.empty()) return false;
+        } else {
+            if (reg.activation.IsNull() || reg.activation_height != origin.height + LIFECYCLE_WINDOW ||
+                reg.activation_height > tip || (reg.activation_height == tip && reg.activation != snapshot.block)) return false;
+            // Retirement can only be proposed after the activation block.
+            if (reg.vote && reg.vote->origin.height <= reg.activation_height) return false;
+            if (reg.status == Status::RETIRING && tip <= reg.activation_height + LIFECYCLE_WINDOW) return false;
+        }
+        if (reg.vote) {
+            const auto& opened = reg.vote->origin;
+            if (!valid_origin(opened) || tip >= opened.height + LIFECYCLE_WINDOW ||
+                reg.vote->approvals > tip - opened.height) return false;
+        }
+
+        // A vote cannot count in the proposal block. There is at most one
+        // admission per registration and block, in strictly increasing order.
+        uint64_t previous = reg.activation_height;
+        const auto valid_bundle = [&](const BundleState& bundle) {
+            const uint64_t height = bundle.origin.height;
+            if (!valid_origin(bundle.origin) || height <= previous || bundle.payload->payout + bundle.payload->fee > reg.escrow) return false;
+            for (const auto& entry : bundle.payload->entries) {
+                const uint64_t reference = entry.terms.reference;
+                if (reference < reg.activation_height || reference >= height || height > reference + ADMISSION_WINDOW) return false;
+            }
+            const uint64_t deadline = height + VOTING_WINDOW;
+            if (bundle.approved_height) {
+                return bundle.approved_height >= height + APPROVAL_SCORE && bundle.approved_height <= deadline &&
+                       bundle.approved_height <= tip && tip < bundle.approved_height + PAYOUT_WINDOW;
+            }
+            return bundle.score <= tip - height && tip < deadline && bundle.score + (deadline - tip) >= APPROVAL_SCORE;
+        };
+        for (const auto& pending : reg.pending) {
+            if (!valid_bundle(pending)) return false;
+            previous = pending.origin.height;
+        }
+        if (reg.authorized && !valid_bundle(*reg.authorized)) return false;
+        for (const auto& [deadline, ids] : reg.closed) {
+            if (ids.empty() || deadline < tip || deadline >= tip + ADMISSION_WINDOW ||
+                deadline < reg.activation_height + ADMISSION_WINDOW) return false;
+        }
+    }
+    return true;
+}
+
+template<typename T>
+struct DiskRead {
+    T& record;
+    const CDBWrapper& db;
+    Payloads* payloads{nullptr};
+
+    void Unserialize(CDataStream& stream)
+    {
+        PayloadStream input{stream, db, payloads};
+        ::Unserialize(input, record);
+        if (!stream.empty()) throw std::ios_base::failure("Trailing LIP005 data");
+        if constexpr (std::is_same_v<T, Snapshot>) {
+            if (!CheckLifecycle(record)) throw std::ios_base::failure("Inconsistent LIP005 snapshot lifecycle");
+        }
+    }
+};
+
+template<typename T>
+struct DiskWrite {
+    const T& record;
+    const CDBWrapper& db;
+    Payloads& payloads;
+
+    void Serialize(CDataStream& stream) const
+    {
+        PayloadStream output{stream, db, &payloads};
+        ::Serialize(output, record);
+    }
+};
+
+static bool WriteBatch(const CDBWrapper& db, CDBBatch& batch, const Batch& changes)
+{
+    Payloads before, after;
+    Snapshot old;
+    DiskRead<Snapshot> old_tip{old, db, &before};
+    if (db.Exists(DB_LIP005) && !db.Read(DB_LIP005, old_tip)) return false;
+    for (const auto& [block, record] : changes.undo) {
+        const auto key = std::make_pair(DB_LIP005, block);
+        if (db.Exists(key)) {
+            UndoRecord prior;
+            DiskRead<UndoRecord> previous{prior, db, &before};
+            if (!db.Read(key, previous) || prior.checksum != prior.Checksum(block)) return false;
+        }
+        if (record) batch.Write(key, DiskWrite<UndoRecord>{*record, db, after});
+        else batch.Erase(key);
+    }
+    batch.Write(DB_LIP005, DiskWrite<Snapshot>{*changes.tip, db, after});
+
+    // A live payload can move to undo or back without rewriting any bytes.
+    // Erase it only when its last owner disappears in this same synced batch.
+    for (const auto& [id, script] : after) {
+        auto it = before.find(id);
+        if (it != before.end()) {
+            if (it->second != script) return false;
+            before.erase(it);
+        } else {
+            batch.Write(PayloadKey(id), script);
+        }
+    }
+    for (const auto& item : before) batch.Erase(PayloadKey(item.first));
+    return true;
+}
+
+} // namespace lip005
+
+std::shared_ptr<const lip005::Snapshot> CCoinsViewDB::GetLIP005Snapshot() const
+{
+    try {
+        if (!m_db->Exists(DB_LIP005)) return {};
+        auto snapshot = std::make_shared<lip005::Snapshot>();
+        lip005::DiskRead<lip005::Snapshot> reader{*snapshot, *m_db};
+        if (m_db->Read(DB_LIP005, reader)) return snapshot;
+    } catch (const dbwrapper_error& e) {
+        LogPrintf("LIP005 snapshot read failed: %s\n", e.what());
+    }
+    // Distinguish damage from absence without exposing partially decoded registrations.
+    auto invalid = std::make_shared<lip005::Snapshot>();
+    invalid->version = 0;
+    return invalid;
+}
+
+bool CCoinsViewDB::GetLIP005Undo(const uint256& block, lip005::UndoRecord& record) const
+{
+    try {
+        lip005::DiskRead<lip005::UndoRecord> reader{record, *m_db};
+        return m_db->Read(std::make_pair(DB_LIP005, block), reader);
+    } catch (const dbwrapper_error& e) {
+        return error("LIP005 undo read failed for %s: %s", block.ToString(), e.what());
+    }
+}
+
+static bool ReadLIP005PrunePosition(const CDBWrapper& db, const CBlockIndex& tip, std::pair<int32_t, uint256>& pruned)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    if (!db.Exists(DB_LIP005_PRUNED)) {
+        pruned = {};
+        return true;
+    }
+    if (!db.Read(DB_LIP005_PRUNED, pruned) || pruned.first <= 0 || pruned.first > tip.nHeight ||
+        tip.GetAncestor(pruned.first)->GetBlockHash() != pruned.second) {
+        return error("Inconsistent LIP005 prune position");
+    }
+    return true;
+}
+
+bool CCoinsViewDB::IsLIP005UndoPruned(const CBlockIndex& tip, const CBlockIndex& block) const
+{
+    AssertLockHeld(cs_main);
+    if (m_flush_failed || block.nHeight <= 0 || tip.GetAncestor(block.nHeight) != &block) return false;
+    try {
+        std::pair<int32_t, uint256> pruned;
+        return ReadLIP005PrunePosition(*m_db, tip, pruned) && block.nHeight <= pruned.first;
+    } catch (const dbwrapper_error& e) {
+        return error("LIP005 prune position read failed: %s", e.what());
+    }
+}
+
+bool CCoinsViewDB::PruneLIP005Undo(const CBlockIndex& tip, int reserve)
+{
+    AssertLockHeld(cs_main);
+    // Disconnecting every available block can take the tip all the way to
+    // the most recent pruned block. Keep a full undo window even at that tip.
+    const CBlockIndex* horizon = &tip;
+    while (horizon->pprev && (horizon->nStatus & BLOCK_HAVE_UNDO)) horizon = horizon->pprev;
+    const int through = horizon->nHeight - reserve;
+    if (through <= 0) return true;
+
+    // The block index is committed before the coins flush. If that flush or
+    // this cleanup is interrupted, the same prefix is rediscovered at startup
+    // without relying on dirty index entries or a DB_HEAD_BLOCKS marker.
+    std::pair<int32_t, uint256> pruned{};
+    try {
+        if (m_flush_failed || GetBestBlock() != tip.GetBlockHash()) return false;
+        if (!ReadLIP005PrunePosition(*m_db, tip, pruned)) return false;
+        if (pruned.first >= through) return true;
+        const auto snapshot = GetLIP005Snapshot();
+        if (!snapshot || !snapshot->Supported() || snapshot->block != tip.GetBlockHash()) return false;
+        while (pruned.first < through) {
+            lip005::Batch changes;
+            changes.tip = snapshot;
+            // A block file may contain nonconsecutive heights. Advance only
+            // over a fully pruned prefix. Retry gaps on the next prune pass.
+            while (pruned.first < through && changes.undo.size() < 4096) {
+                const auto* index = tip.GetAncestor(pruned.first + 1);
+                if (index->nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO)) break;
+                pruned = {index->nHeight, index->GetBlockHash()};
+                changes.SetUndo(pruned.second, std::nullopt);
+            }
+            if (changes.undo.empty()) break;
+            CDBBatch batch{*m_db};
+            if (!lip005::WriteBatch(*m_db, batch, changes)) return false;
+            // The cursor, undo erasures and final payload releases move together.
+            batch.Write(DB_LIP005_PRUNED, pruned);
+            if (!m_db->WriteBatch(batch, true)) return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        return error("LIP005 prune cleanup failed: %s", e.what());
+    }
+}
+
+bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, const mw::CoinsViewCache::Ptr& derivedView, lip005::Batch* peg) {
+    if (peg && peg->tip && (!peg->tip->Supported() || peg->tip->block != hashBlock)) {
+        m_flush_failed = true;
+        return error("LIP005 tip does not match the UTXO batch");
+    }
+    if (m_flush_failed) {
+        LogPrintf("%s: refusing to write coin database after a failed chainstate flush\n", __func__);
         return false;
     }
 
+    // LevelDB reports some failures by exception. Keep writes disabled on
+    // every early exit once we start draining the dirty cache.
+    m_flush_failed = true; // reset only after the synced batch succeeds
     std::shared_ptr<CDBBatch> batch = std::make_shared<CDBBatch>(*m_db);
     size_t count = 0;
     size_t changed = 0;
@@ -167,7 +443,9 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
         mapCoins.erase(itOld);
         if (batch->SizeEstimate() > batch_size) {
             LogPrint(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch->SizeEstimate() * (1.0 / 1048576.0));
-            m_db->WriteBatch(*batch);
+            if (!m_db->WriteBatch(*batch)) {
+                return false;
+            }
             batch->Clear();
             if (crash_simulate) {
                 static FastRandomContext rng;
@@ -193,8 +471,16 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
         derivedView->Flush(batch.get());
     } catch (const std::exception& e) {
         LogPrintf("%s: MWEB flush failed: %s\n", __func__, e.what());
-        m_mweb_flush_failed = true;
         return false;
+    }
+
+    // Keep the old peg view and undo intact until all three views advance together.
+    try {
+        if (peg && peg->tip && !lip005::WriteBatch(*m_db, *batch, *peg)) {
+            return error("LIP005 flush failed: inconsistent payload or undo");
+        }
+    } catch (const std::exception& e) {
+        return error("LIP005 flush failed: %s", e.what());
     }
 
     // In the last batch, mark the database as consistent with hashBlock again.
@@ -203,10 +489,17 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock, con
 
     // Publish the new chainstate tip only after the new MWEB files have been durably written.
     LogPrint(BCLog::COINDB, "Writing final batch of %.2f MiB\n", batch->SizeEstimate() * (1.0 / 1048576.0));
-    bool ret = m_db->WriteBatch(*batch, true);
+    try {
+        if (!m_db->WriteBatch(*batch, true)) return false;
+    } catch (const dbwrapper_error& e) {
+        // ReplayBlocks propagates a failed flush to startup before the
+        // chainstate can be published. Keep the failure latched for shutdown.
+        return error("Final chainstate batch failed: %s", e.what());
+    }
+    m_flush_failed = false;
     derivedView->Compact(); // MWEB: Cleanup old MMR files
     LogPrint(BCLog::COINDB, "Committed %u changed transaction outputs (out of %u) to coin database...\n", (unsigned int)changed, (unsigned int)count);
-    return ret;
+    return true;
 }
 
 size_t CCoinsViewDB::EstimateSize() const

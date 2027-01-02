@@ -30,7 +30,12 @@ public:
     template<typename ... Args>
     static std::string Format(const char* format, const Args& ... args)
     {
+#if FMT_VERSION >= 80000
+        return fmt::format(fmt::runtime(format), ConvertArg(args) ...);
+#else
+        // The bundled fmt 7 accepts runtime format strings directly.
         return fmt::format(format, ConvertArg(args) ...);
+#endif
     }
 
     static bool StartsWith(const std::string& value, const std::string& beginning)

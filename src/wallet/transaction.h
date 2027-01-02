@@ -177,6 +177,9 @@ public:
      *     "timesmart"       - serialized nTimeSmart value
      *     "pegout_indices"  - serialized pegout_indices value
      *     "mweb_info"       - serialized mweb_wtx_info value
+     *     "lip005_prev"     - previous escrow in litoshis, or unknown
+     *     "lip005_hold"     - automatic resubmission is suspended
+     *     "lip005_checked"  - last verified Litecoin block for conflict detection
      *     "spent"           - serialized vfSpent value that existed prior to
      *                         2014 (removed in commit 93a18a3)
      */
@@ -205,6 +208,13 @@ public:
     
     std::optional<MWEB::WalletTxInfo> mweb_wtx_info; // MWEB: Received mw::WalletCoin or Hash of spent MWEB coin
     std::vector<std::pair<mw::Hash, size_t>> pegout_indices; // MWEB: For HogEx transactions, output indices of pegouts belonging to this wallet
+
+    // A positive previous balance identifies the treasury as vin[0]. A first
+    // deposit has a known zero balance. A missing prevout cannot imply zero.
+    bool m_lip005_deposit{false};
+    std::optional<CAmount> m_lip005_previous;
+    bool m_lip005_hold{false};
+    uint256 m_lip005_checked;
 
     // memory only
     enum AmountType { DEBIT, CREDIT, IMMATURE_CREDIT, AVAILABLE_CREDIT, FEE, AMOUNTTYPE_ENUM_ELEMENTS };
@@ -254,6 +264,9 @@ public:
             mapValueCopy["timesmart"] = strprintf("%u", nTimeSmart);
         }
 
+        if (m_lip005_deposit) mapValueCopy["lip005_prev"] = m_lip005_previous ? ToString(*m_lip005_previous) : "unknown";
+        if (m_lip005_hold) mapValueCopy["lip005_hold"] = "1";
+        if (m_lip005_deposit && !m_lip005_checked.IsNull()) mapValueCopy["lip005_checked"] = m_lip005_checked.GetHex();
         CWalletTx::WritePegoutIndices(pegout_indices, mapValueCopy);
         if (mweb_wtx_info.has_value()) {
             mapValueCopy["mweb_info"] = mweb_wtx_info->ToHex();
@@ -286,6 +299,15 @@ public:
         const auto it_ts = mapValue.find("timesmart");
         nTimeSmart = (it_ts != mapValue.end()) ? static_cast<unsigned int>(LocaleIndependentAtoi<int64_t>(it_ts->second)) : 0;
 
+        m_lip005_deposit = mapValue.count("lip005_prev") != 0;
+        m_lip005_previous = m_lip005_deposit ? ToIntegral<CAmount>(mapValue.at("lip005_prev")) : std::nullopt;
+        m_lip005_hold = mapValue.count("lip005_hold") != 0;
+        const auto checked = mapValue.find("lip005_checked");
+        m_lip005_checked = checked != mapValue.end() && checked->second.size() == 64 && IsHex(checked->second)
+            ? uint256S(checked->second) : uint256{};
+        mapValue.erase("lip005_checked");
+        mapValue.erase("lip005_prev");
+        mapValue.erase("lip005_hold");
         CWalletTx::ReadPegoutIndices(pegout_indices, mapValue);
         mweb_wtx_info = mapValue.count("mweb_info") ? std::make_optional(MWEB::WalletTxInfo::FromHex(mapValue["mweb_info"])) : std::nullopt;
 

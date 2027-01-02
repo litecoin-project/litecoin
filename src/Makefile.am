@@ -143,6 +143,14 @@ BITCOIN_CORE_H = \
   compat/endian.h \
   compressor.h \
   consensus/consensus.h \
+  consensus/lip005.h \
+  consensus/lip005_state.h \
+  consensus/lip005_tx.h \
+  consensus/lip007.h \
+  consensus/lip007_accounts.h \
+  consensus/lip007_chain.h \
+  consensus/lip007_profile.h \
+  lip005_view.h \
   consensus/tx_check.h \
   consensus/tx_verify.h \
   core_io.h \
@@ -213,6 +221,11 @@ BITCOIN_CORE_H = \
   node/interface_ui.h \
   node/mempool_args.h \
   node/mempool_persist_args.h \
+  node/lip007_journal.h \
+  node/lip007_mining.h \
+  node/lip007_service.h \
+  node/lip007_sync.h \
+  node/lip007_transport.h \
   node/miner.h \
   node/minisketchwrapper.h \
   node/psbt.h \
@@ -239,6 +252,7 @@ BITCOIN_CORE_H = \
   rpc/client.h \
   rpc/mempool.h \
   rpc/mining.h \
+  rpc/lip005.h \
   rpc/protocol.h \
   rpc/rawtransaction_util.h \
   rpc/register.h \
@@ -366,6 +380,15 @@ obj/build.h: FORCE
 	  "$(abs_top_srcdir)"
 libbitcoin_util_a-clientversion.$(OBJEXT): obj/build.h
 
+# MWEB validation is shared by the node and the experimental kernel.
+LIBMW_NODE_SOURCES = \
+  libmw/src/db/CoinDB.cpp \
+  libmw/src/db/LeafDB.cpp \
+  libmw/src/db/MMRInfoDB.cpp \
+  libmw/src/mmr/PMMR.cpp \
+  libmw/src/node/BlockValidator.cpp \
+  libmw/src/node/CoinsViewDB.cpp \
+  mweb/mweb_node.cpp
 
 # server: shared between litecoind and litecoin-qt
 # Contains code accessing mempool and chain state that is meant to be separated
@@ -380,6 +403,10 @@ libbitcoin_node_a_SOURCES = \
   blockencodings.cpp \
   blockfilter.cpp \
   chain.cpp \
+  consensus/lip005_tx.cpp \
+  consensus/lip007.cpp \
+  consensus/lip007_accounts.cpp \
+  consensus/lip007_chain.cpp \
   consensus/tx_verify.cpp \
   dbwrapper.cpp \
   deploymentstatus.cpp \
@@ -398,16 +425,10 @@ libbitcoin_node_a_SOURCES = \
   kernel/coinstats.cpp \
   kernel/context.cpp \
   kernel/mempool_persist.cpp \
-  libmw/src/db/CoinDB.cpp \
-  libmw/src/db/LeafDB.cpp \
-  libmw/src/db/MMRInfoDB.cpp \
-  libmw/src/mmr/PMMR.cpp \
-  libmw/src/node/BlockValidator.cpp \
+  $(LIBMW_NODE_SOURCES) \
   libmw/src/node/BlockBuilder.cpp \
-  libmw/src/node/CoinsViewDB.cpp \
   mapport.cpp \
   mweb/mweb_miner.cpp \
-  mweb/mweb_node.cpp \
   net.cpp \
   net_processing.cpp \
   netgroup.cpp \
@@ -422,6 +443,11 @@ libbitcoin_node_a_SOURCES = \
   node/interfaces.cpp \
   node/mempool_args.cpp \
   node/mempool_persist_args.cpp \
+  node/lip007_journal.cpp \
+  node/lip007_mining.cpp \
+  node/lip007_service.cpp \
+  node/lip007_sync.cpp \
+  node/lip007_transport.cpp \
   node/miner.cpp \
   node/minisketchwrapper.cpp \
   node/psbt.cpp \
@@ -439,6 +465,8 @@ libbitcoin_node_a_SOURCES = \
   rpc/fees.cpp \
   rpc/mempool.cpp \
   rpc/mining.cpp \
+  rpc/lip005.cpp \
+  rpc/lip007.cpp \
   rpc/net.cpp \
   rpc/node.cpp \
   rpc/output_script.cpp \
@@ -660,8 +688,7 @@ LIBBITCOIN_CONSENSUS_BASE_SOURCES = \
   util/strencodings.h \
   version.h
 
-libbitcoin_consensus_a_SOURCES = \
-  $(LIBBITCOIN_CONSENSUS_BASE_SOURCES) \
+LIBMW_CONSENSUS_SOURCES = \
   libmw/src/crypto/Bulletproofs.cpp \
   libmw/src/crypto/ConversionUtil.cpp \
   libmw/src/crypto/KeyDerivation.cpp \
@@ -680,6 +707,25 @@ libbitcoin_consensus_a_SOURCES = \
   libmw/src/models/tx/TransactionValidation.cpp \
   libmw/src/models/tx/TxBody.cpp
 
+libbitcoin_consensus_a_SOURCES = \
+  $(LIBBITCOIN_CONSENSUS_BASE_SOURCES) \
+  consensus/lip005.cpp \
+  consensus/lip005_state.cpp \
+  $(LIBMW_CONSENSUS_SOURCES)
+
+LIBMW_COMMON_SOURCES = \
+  libmw/src/mmr/ILeafSet.cpp \
+  libmw/src/mmr/IMMR.cpp \
+  libmw/src/mmr/Index.cpp \
+  libmw/src/mmr/LeafSet.cpp \
+  libmw/src/mmr/LeafSetCache.cpp \
+  libmw/src/mmr/MemMMR.cpp \
+  libmw/src/mmr/MMRUtil.cpp \
+  libmw/src/mmr/PMMRCache.cpp \
+  libmw/src/mmr/PruneList.cpp \
+  libmw/src/node/CoinsViewCache.cpp \
+  mweb/mweb_policy.cpp
+
 # common: shared between litecoind, and litecoin-qt and non-server tools
 libbitcoin_common_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
 libbitcoin_common_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
@@ -697,20 +743,10 @@ libbitcoin_common_a_SOURCES = \
   init/common.cpp \
   key.cpp \
   key_io.cpp \
-  libmw/src/mmr/ILeafSet.cpp \
-  libmw/src/mmr/IMMR.cpp \
-  libmw/src/mmr/Index.cpp \
-  libmw/src/mmr/LeafSet.cpp \
-  libmw/src/mmr/LeafSetCache.cpp \
-  libmw/src/mmr/MemMMR.cpp \
-  libmw/src/mmr/MMRUtil.cpp \
-  libmw/src/mmr/PMMRCache.cpp \
-  libmw/src/mmr/PruneList.cpp \
+  $(LIBMW_COMMON_SOURCES) \
   libmw/src/mmr/Segment.cpp \
-  libmw/src/node/CoinsViewCache.cpp \
   libmw/src/wallet/Keychain.cpp \
   merkleblock.cpp \
-  mweb/mweb_policy.cpp \
   net_types.cpp \
   netaddress.cpp \
   netbase.cpp \
@@ -932,8 +968,8 @@ if BUILD_BITCOIN_KERNEL_LIB
 lib_LTLIBRARIES += $(LIBBITCOINKERNEL)
 
 libbitcoinkernel_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS) $(PTHREAD_FLAGS)
-libbitcoinkernel_la_LIBADD = $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) $(LIBSECP256K1)
-libbitcoinkernel_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_BITCOIN_INTERNAL $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS) -I$(srcdir)/$(UNIVALUE_INCLUDE_DIR_INT)
+libbitcoinkernel_la_LIBADD = $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) $(LIBSECP256K1) $(CRYPTO_LIBS)
+libbitcoinkernel_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj $(BITCOIN_INCLUDES) -DBUILD_BITCOIN_INTERNAL
 
 # libbitcoinkernel requires default symbol visibility, explicitly specify that
 # here so that things still work even when user configures with
@@ -964,6 +1000,9 @@ libbitcoinkernel_la_SOURCES = \
   clientversion.cpp \
   coins.cpp \
   compressor.cpp \
+  consensus/lip005.cpp \
+  consensus/lip005_state.cpp \
+  consensus/lip005_tx.cpp \
   consensus/merkle.cpp \
   consensus/tx_check.cpp \
   consensus/tx_verify.cpp \
@@ -980,6 +1019,10 @@ libbitcoinkernel_la_SOURCES = \
   kernel/context.cpp \
   kernel/mempool_persist.cpp \
   key.cpp \
+  libmw/src/file/File.cpp \
+  $(LIBMW_COMMON_SOURCES) \
+  $(LIBMW_CONSENSUS_SOURCES) \
+  $(LIBMW_NODE_SOURCES) \
   logging.cpp \
   node/blockstorage.cpp \
   node/chainstate.cpp \
@@ -1087,6 +1130,24 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 CLEANFILES += obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
+
+# libmw uses private headers and includes the portable BLAKE3 sources
+# directly. Automake cannot infer these dependencies from the .cpp lists.
+EXTRA_DIST += \
+  libmw/LICENSE \
+  libmw/deps \
+  libmw/include \
+  libmw/test/framework/include \
+  libmw/src/crypto/Context.h \
+  libmw/src/crypto/ConversionUtil.h \
+  libmw/src/crypto/secp256k1-zkp.h \
+  libmw/src/db/common \
+  libmw/src/node/CoinActions.h \
+  crypto/blake3/blake3.h \
+  crypto/blake3/blake3_impl.h \
+  crypto/blake3/blake3.c \
+  crypto/blake3/blake3_dispatch.c \
+  crypto/blake3/blake3_portable.c
 
 
 config/bitcoin-config.h: config/stamp-h1

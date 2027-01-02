@@ -19,6 +19,7 @@
 #include <node/miner.h>
 #include <pow.h>
 #include <rpc/blockchain.h>
+#include <rpc/lip005.h>
 #include <rpc/mining.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
@@ -39,10 +40,13 @@
 #include <warnings.h>
 
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <stdint.h>
 
 using node::BlockAssembler;
 using node::CBlockTemplate;
+using node::LIP005Job;
 using node::NodeContext;
 using node::RegenerateCommitments;
 using node::UpdateTime;
@@ -365,10 +369,10 @@ static RPCHelpMan generateblock()
         block = blocktemplate->block;
     }
 
-    CHECK_NONFATAL(block.vtx.size() == 1);
-
-    // Add transactions
-    block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
+    // An empty template contains the coinbase and, once MWEB is active,
+    // a mandatory final HogEx. Keep the caller's transactions between them.
+    CHECK_NONFATAL(block.vtx.size() == (block.GetHogEx() ? 2U : 1U));
+    block.vtx.insert(block.vtx.begin() + 1, txs.begin(), txs.end());
     RegenerateCommitments(block, chainman);
 
     {
@@ -506,6 +510,25 @@ static std::string gbt_vb_name(const Consensus::DeploymentPos pos) {
     return s;
 }
 
+static UniValue JobToJSON(const LIP005Job& job, const CBlock& block)
+{
+    UniValue result{UniValue::VOBJ};
+    result.pushKV("tip", job.tip.GetHex());
+    UniValue scripts{UniValue::VARR};
+    for (const auto& script : job.scripts) scripts.push_back(HexStr(script));
+    result.pushKV("scripts", std::move(scripts));
+    UniValue payouts{UniValue::VARR};
+    for (size_t i = 0; i < job.payouts.size(); ++i) {
+        UniValue item{UniValue::VOBJ};
+        item.pushKV("id", HexStr(job.payouts[i].id));
+        item.pushKV("bundle", HexStr(job.payouts[i].bundle));
+        item.pushKV("txid", block.vtx.at(i + 1)->GetHash().GetHex());
+        payouts.push_back(std::move(item));
+    }
+    result.pushKV("payouts", std::move(payouts));
+    return result;
+}
+
 static RPCHelpMan getblocktemplate()
 {
     return RPCHelpMan{"getblocktemplate",
@@ -520,15 +543,32 @@ static RPCHelpMan getblocktemplate()
             {"template_request", RPCArg::Type::OBJ, RPCArg::Default{UniValue::VOBJ}, "Format of the template",
             {
                 {"mode", RPCArg::Type::STR, /* treat as named arg */ RPCArg::Optional::OMITTED_NAMED_ARG, "This must be set to \"template\", \"proposal\" (see BIP 23), or omitted"},
+                {"data", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED_NAMED_ARG, "Required in proposal mode. Full serialized block in hex. Without lip005, only ordinary block validation is performed."},
+                {"longpollid", RPCArg::Type::STR, RPCArg::Optional::OMITTED_NAMED_ARG, "Template mode only. Pass the previous longpollid to wait for an updated template."},
                 {"capabilities", RPCArg::Type::ARR, /* treat as named arg */ RPCArg::Optional::OMITTED_NAMED_ARG, "A list of strings",
                 {
                     {"str", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "client side supported feature, 'longpoll', 'coinbasevalue', 'proposal', 'serverlist', 'workid'"},
                 }},
-                {"rules", RPCArg::Type::ARR, RPCArg::Optional::NO, "A list of strings",
+                {"lip005", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED_NAMED_ARG, "Pool instructions for an enforcing block. Pass the returned object unchanged with a final proposal.", {
+                    {"tip", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Expected Litecoin parent block hash"},
+                    {"scripts", RPCArg::Type::ARR, RPCArg::Optional::NO, "Ordered zero-value coinbase scripts before the witness commitment", {
+                        {"script", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "LIP005 message script"},
+                    }},
+                    {"payouts", RPCArg::Type::ARR, RPCArg::Optional::NO, "Ordered withdrawals", {
+                        {"", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "", {
+                            {"id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Registration ID in wire order"},
+                            {"bundle", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Bundle ID in wire order"},
+                            {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Required in proposal mode only"},
+                        }},
+                    }},
+                    {"extraweight", RPCArg::Type::NUM, RPCArg::Default{0}, "Weight units reserved for pool edits in template mode. Omit in proposal mode."},
+                }},
+                {"rules", RPCArg::Type::ARR, RPCArg::Optional::OMITTED_NAMED_ARG, "Required in template mode only. Include segwit and mweb, signet on signet, and lip005 for enforcing blocks.",
                 {
                     {"segwit", RPCArg::Type::STR, RPCArg::Optional::NO, "(literal) indicates client side segwit support"},
                     {"mweb", RPCArg::Type::STR, RPCArg::Optional::NO, "(literal) indicates client side MWEB support"},
                     {"signet", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "(literal) indicates client side signet support"},
+                    {"lip005", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "(literal) required in template mode when the next block enforces LIP005. The response then includes !lip005."},
                     {"str", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "other client side supported softfork deployment"},
                 }},
             },
@@ -536,7 +576,7 @@ static RPCHelpMan getblocktemplate()
         },
         {
             RPCResult{"If the proposal was accepted with mode=='proposal'", RPCResult::Type::NONE, "", ""},
-            RPCResult{"If the proposal was not accepted with mode=='proposal'", RPCResult::Type::STR, "", "According to BIP22"},
+            RPCResult{"If the proposal was not accepted with mode=='proposal'", RPCResult::Type::STR, "", "BIP22 result, or lip005-mismatch when a valid block does not match the supplied job"},
             RPCResult{"Otherwise", RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::NUM, "version", "The preferred block version"},
@@ -578,7 +618,7 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR, "longpollid", "an id to include with a request to longpoll on an update to this template"},
                 {RPCResult::Type::STR, "target", "The hash target"},
                 {RPCResult::Type::NUM_TIME, "mintime", "The minimum timestamp appropriate for the next block time, expressed in " + UNIX_EPOCH_TIME},
-                {RPCResult::Type::ARR, "mutable", "list of ways the block template may be changed",
+                {RPCResult::Type::ARR, "mutable", "Allowed template changes. Custom lip005 jobs fix the parent and ordered transactions.",
                 {
                     {RPCResult::Type::STR, "value", "A way the block template may be changed, e.g. 'time', 'transactions', 'prevblock'"},
                 }},
@@ -592,11 +632,29 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
                 {RPCResult::Type::STR_HEX, "mweb", /*optional=*/true, "the MWEB block serialized as hex"},
+                {RPCResult::Type::OBJ, "lip005", /*optional=*/true, "Accepted pool instructions. Pass this object unchanged in proposal mode, including payout txids.", {
+                    {RPCResult::Type::STR_HEX, "tip", "Previous block hash"},
+                    {RPCResult::Type::ARR, "scripts", "Insert once each, in order, at zero value before the witness commitment", {
+                        {RPCResult::Type::STR_HEX, "", "LIP005 message script"},
+                    }},
+                    {RPCResult::Type::ARR, "payouts", "Requested settlements already included in transactions", {
+                        {RPCResult::Type::OBJ, "", "", {
+                            {RPCResult::Type::STR_HEX, "id", "Registration ID"},
+                            {RPCResult::Type::STR_HEX, "bundle", "Authorized bundle ID"},
+                            {RPCResult::Type::STR_HEX, "txid", "Settlement transaction ID"},
+                        }},
+                    }},
+                }},
             }},
         },
         RPCExamples{
                     HelpExampleCli("getblocktemplate", "'{\"rules\": [\"mweb\", \"segwit\", \"signet\"]}'")
             + HelpExampleRpc("getblocktemplate", "{\"rules\": [\"mweb\", \"segwit\", \"signet\"]}")
+            + "\nOn regtest when the next block enforces LIP005\n"
+            + HelpExampleCli("-regtest getblocktemplate", "'{\"rules\": [\"segwit\", \"mweb\", \"lip005\"]}'")
+            + R"({"jsonrpc": "1.0", "id": "pool", "method": "getblocktemplate", "params": [{"rules": ["segwit", "mweb", "lip005"]}]})" + "\n"
+            + "\nCheck a finished block against a customized template. Substitute its returned lip005 object unchanged.\n"
+            + R"({"jsonrpc": "1.0", "id": "check", "method": "getblocktemplate", "params": [{"mode":"proposal","data":"BLOCK_HEX","lip005":{"tip":"PARENT_HASH","scripts":[],"payouts":[]}}]})" + "\n"
                 },
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {
@@ -605,6 +663,7 @@ static RPCHelpMan getblocktemplate()
     LOCK(cs_main);
 
     std::string strMode = "template";
+    std::optional<LIP005Job> job;
     UniValue lpval = NullUniValue;
     std::set<std::string> setClientRules;
     Chainstate& active_chainstate = chainman.ActiveChainstate();
@@ -622,7 +681,6 @@ static RPCHelpMan getblocktemplate()
         else
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid mode");
         lpval = find_value(oparam, "longpollid");
-
         if (strMode == "proposal")
         {
             const UniValue& dataval = find_value(oparam, "data");
@@ -647,11 +705,20 @@ static RPCHelpMan getblocktemplate()
             // TestBlockValidity only supports blocks built on the current Tip
             if (block.hashPrevBlock != pindexPrev->GetBlockHash())
                 return "inconclusive-not-best-prevblk";
+            RequireLIP005Ready(active_chainstate);
             BlockValidationState state;
             TestBlockValidity(state, chainman.GetParams(), active_chainstate, block, pindexPrev, GetAdjustedTime, false, true);
+            if (state.IsValid() && oparam.exists("lip005")) {
+                if (!LIP005ActiveAfter(pindexPrev, chainman)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Inactive lip005 deployment");
+                }
+                const auto proposed = ParseLIP005Job(oparam["lip005"], /*proposal=*/true);
+                if (!node::CheckLIP005Job(proposed, block, active_chainstate)) return "lip005-mismatch";
+            }
             return BIP22ValidationResult(state);
         }
 
+        if (oparam.exists("lip005")) job = ParseLIP005Job(oparam["lip005"], /*proposal=*/false);
         const UniValue& aClientRules = find_value(oparam, "rules");
         if (aClientRules.isArray()) {
             for (unsigned int i = 0; i < aClientRules.size(); ++i) {
@@ -736,32 +803,46 @@ static RPCHelpMan getblocktemplate()
         throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate must be called with the segwit & mweb rule set (call with {\"rules\": [\"mweb\", \"segwit\"]})");
     }
 
-    // Update block
-    static CBlockIndex* pindexPrev;
-    static int64_t nStart;
-    static std::unique_ptr<CBlockTemplate> pblocktemplate;
-    if (pindexPrev != active_chain.Tip() ||
-        (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast && GetTime() - nStart > 5))
-    {
-        // Clear pindexPrev so future calls make a new block, despite any failures from here on
-        pindexPrev = nullptr;
-
-        // Store the pindexBest used before CreateNewBlock, to avoid races
-        nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
-        CBlockIndex* pindexPrevNew = active_chain.Tip();
-        nStart = GetTime();
-
-        // Create new block
-        CScript scriptDummy = CScript() << OP_TRUE;
-        pblocktemplate = BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(scriptDummy);
-        if (!pblocktemplate)
-            throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
-
-        // Need to update only after we know CreateNewBlock succeeded
-        pindexPrev = pindexPrevNew;
+    // Recheck the next height after long polling, including on disconnect.
+    const bool lip005_active = LIP005ActiveAfter(active_chain.Tip(), chainman);
+    if (lip005_active && !setClientRules.count("lip005")) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate requires the lip005 rule when LIP005 is active");
     }
-    CHECK_NONFATAL(pindexPrev);
-    CBlock* pblock = &pblocktemplate->block; // pointer for convenience
+
+    // A customized selection must neither read nor replace the shared template.
+    static const CBlockIndex* cached_parent{nullptr};
+    static int64_t nStart;
+    static std::unique_ptr<CBlockTemplate> cached_template;
+    std::unique_ptr<CBlockTemplate> custom_template;
+    const CBlockIndex* pindexPrev = active_chain.Tip();
+    const CScript scriptDummy = CScript() << OP_TRUE;
+    unsigned int updated = nTransactionsUpdatedLast;
+    if (job) {
+        if (!lip005_active) throw JSONRPCError(RPC_INVALID_PARAMETER, "Inactive lip005 deployment");
+        if (job->tip != pindexPrev->GetBlockHash()) throw JSONRPCError(RPC_VERIFY_ERROR, "Stale lip005 tip");
+    }
+    // After long polling, even an unchanged parent or a cached template needs a usable peg view.
+    RequireLIP005Ready(active_chainstate);
+    if (job) {
+        updated = mempool.GetTransactionsUpdated();
+        try {
+            custom_template = BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(scriptDummy, &*job);
+        } catch (const std::invalid_argument& error) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+        }
+    } else if (cached_parent != pindexPrev ||
+               (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast && GetTime() - nStart > 5)) {
+        cached_parent = nullptr;
+        updated = nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
+        nStart = GetTime();
+        cached_template = BlockAssembler{active_chainstate, &mempool}.CreateNewBlock(scriptDummy);
+        if (cached_template) cached_parent = pindexPrev;
+    }
+    const CBlockTemplate* pblocktemplate = job ? custom_template.get() : cached_template.get();
+    if (!pblocktemplate) throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
+    // Keep client-specific version bits and time adjustments out of the shared template.
+    CBlock block{pblocktemplate->block};
+    CBlock* pblock = &block;
 
     // Update nTime
     UpdateTime(pblock, consensusParams, pindexPrev);
@@ -816,8 +897,11 @@ static RPCHelpMan getblocktemplate()
 
     UniValue aMutable(UniValue::VARR);
     aMutable.push_back("time");
-    aMutable.push_back("transactions");
-    aMutable.push_back("prevblock");
+    // A custom job binds the pool's instructions to this parent and transaction list.
+    if (!job) {
+        aMutable.push_back("transactions");
+        aMutable.push_back("prevblock");
+    }
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("capabilities", aCaps);
@@ -826,6 +910,8 @@ static RPCHelpMan getblocktemplate()
     aRules.push_back("csv");
     if (!fPreSegWit) aRules.push_back("!segwit");
     if (consensusParams.signet_blocks) aRules.push_back("!signet");
+    // The versionbits loop adds the signalling deployment once active.
+    if (lip005_active && consensusParams.lip005_height) aRules.push_back("!lip005");
 
     UniValue vbavailable(UniValue::VOBJ);
     for (int j = 0; j < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++j) {
@@ -876,7 +962,8 @@ static RPCHelpMan getblocktemplate()
     result.pushKV("transactions", transactions);
     result.pushKV("coinbaseaux", aux);
     result.pushKV("coinbasevalue", (int64_t)pblock->vtx[0]->vout[0].nValue);
-    result.pushKV("longpollid", active_chain.Tip()->GetBlockHash().GetHex() + ToString(nTransactionsUpdatedLast));
+    result.pushKV("longpollid", pindexPrev->GetBlockHash().GetHex() + ToString(updated));
+    if (job) result.pushKV("lip005", JobToJSON(*job, *pblock));
     result.pushKV("target", hashTarget.GetHex());
     result.pushKV("mintime", (int64_t)pindexPrev->GetMedianTimePast()+1);
     result.pushKV("mutable", aMutable);
@@ -905,7 +992,7 @@ static RPCHelpMan getblocktemplate()
         result.pushKV("default_witness_commitment", HexStr(pblocktemplate->vchCoinbaseCommitment));
     }
 
-    const auto& mweb_block = pblocktemplate->block.mweb_block;
+    const auto& mweb_block = pblock->mweb_block;
     if (!mweb_block.IsNull()) {
         result.pushKV("mweb", HexStr(mweb_block.m_block->Serialized()));
     }

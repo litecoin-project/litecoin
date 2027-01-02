@@ -4,9 +4,12 @@
 
 #include <test/data/bip341_wallet_vectors.json.h>
 
+#include <consensus/lip005.h>
 #include <key.h>
 #include <key_io.h>
+#include <policy/policy.h>
 #include <script/script.h>
+#include <script/sign.h>
 #include <script/signingprovider.h>
 #include <script/standard.h>
 #include <test/util/setup_common.h>
@@ -23,6 +26,37 @@ BOOST_AUTO_TEST_CASE(dest_default_is_no_dest)
 {
     CTxDestination dest;
     BOOST_CHECK(!IsValidDestination(dest));
+}
+
+BOOST_AUTO_TEST_CASE(lip005_treasury)
+{
+    const uint256 id{ParseHex("33015f2b58bd61f3400730de1c4e12ca74757d9c6e72741b1e5077e4ee630e07")};
+    const CScript script = lip005::TreasuryScript(id);
+    std::vector<std::vector<unsigned char>> solutions;
+    TxoutType type;
+    BOOST_CHECK(!IsStandard(script, type));
+    BOOST_CHECK_EQUAL(type, TxoutType::DRIVECHAIN);
+    BOOST_CHECK(IsStandard(script, type, /*treasury=*/true));
+    BOOST_CHECK_EQUAL(Solver(script, solutions), TxoutType::DRIVECHAIN);
+    BOOST_REQUIRE_EQUAL(solutions.size(), 1U);
+    BOOST_CHECK(solutions.front() == std::vector<unsigned char>(id.begin(), id.end()));
+    CTxDestination dest;
+    BOOST_CHECK(!ExtractDestination(script, dest));
+    SignatureData data;
+    BOOST_CHECK(!ProduceSignature(DUMMY_SIGNING_PROVIDER, DUMMY_SIGNATURE_CREATOR, script, data));
+    BOOST_CHECK(!data.complete && data.scriptSig.empty() && data.scriptWitness.IsNull());
+    CMutableTransaction spend;
+    spend.vin.emplace_back(uint256{2}, 0);
+    BOOST_CHECK(!DataFromTransaction(spend, 0, CTxOut(COIN, script)).complete);
+
+    for (size_t i : {0U, 1U, 34U, 35U}) {
+        CScript altered = script;
+        altered[i] ^= 1;
+        BOOST_CHECK_EQUAL(Solver(altered, solutions), TxoutType::NONSTANDARD);
+        BOOST_CHECK(solutions.empty());
+    }
+    BOOST_CHECK_EQUAL(Solver(GetScriptForDestination(ScriptHash(script)), solutions), TxoutType::SCRIPTHASH);
+    BOOST_CHECK_EQUAL(Solver(GetScriptForDestination(WitnessV0ScriptHash(script)), solutions), TxoutType::WITNESS_V0_SCRIPTHASH);
 }
 
 BOOST_AUTO_TEST_CASE(script_standard_Solver_success)

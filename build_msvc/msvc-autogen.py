@@ -32,19 +32,29 @@ lib_sources = {}
 
 def parse_makefile(makefile):
     with open(makefile, 'r', encoding='utf-8') as file:
+        contents = file.read()
+        # Automake shares literal source lists between the node, common and
+        # kernel targets. Resolve those lists before generating project items.
+        shared = {
+            f'$({name})': sources.split()
+            for name, sources in re.findall(r'^([A-Z][A-Z0-9_]*_SOURCES) *= *(.*)$',
+                                            contents.replace('\\\n', ' '), re.MULTILINE)
+        }
         current_lib = ''
-        for line in file.read().splitlines():
+        for line in contents.splitlines():
             if current_lib:
-                source = line.split()[0]
-                if source.endswith('.cpp') and not source.startswith('$') and source not in ignore_list:
-                    source_filename = source.replace('/', '\\')
-                    object_filename = source.replace('/', '_')[:-4] + ".obj"
-                    lib_sources[current_lib].append((source_filename, object_filename))
+                item = line.split()[0]
+                for source in shared.get(item, [item]):
+                    if source.endswith('.cpp') and not source.startswith('$') and source not in ignore_list:
+                        source_filename = source.replace('/', '\\')
+                        object_filename = source.replace('/', '_')[:-4] + ".obj"
+                        lib_sources[current_lib].append((source_filename, object_filename))
                 if not line.endswith('\\'):
                     current_lib = ''
                 continue
             for lib in libs:
-                _lib = lib.replace('-', '_')
+                # The MSVC benchmark project retains its original solution name.
+                _lib = 'bench_litecoin' if lib == 'bench_bitcoin' else lib.replace('-', '_')
                 if re.search(_lib + '.*_SOURCES \\= \\\\', line):
                     current_lib = lib
                     lib_sources[current_lib] = []

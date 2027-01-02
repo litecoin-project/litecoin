@@ -188,6 +188,8 @@ struct WalletDestination
  */
 class ScriptPubKeyMan
 {
+    virtual bool GetLIP007Key(const CPubKey& pubkey, CKey& key) const;
+
 protected:
     WalletStorage& m_storage;
     mw::Keychain::Ptr m_mwebKeychain;
@@ -239,6 +241,11 @@ public:
     virtual bool HavePrivateKeys() const { return false; }
 
     virtual bool GetKey(const CKeyID& address, CKey& keyOut) const { return false; }
+
+    /** Verify local signing capability without exposing the private key to the caller. */
+    bool CanSignLIP007(const CPubKey& pubkey) const;
+    /** Append a v3 signature made with the same local key checked above. */
+    bool SignLIP007(const CPubKey& pubkey, std::vector<unsigned char>& tx) const;
 
     virtual std::optional<int64_t> GetOldestKeyPoolTime() const { return GetTime(); }
 
@@ -650,6 +657,7 @@ private:
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(const GenericAddress& script, bool include_private = false) const;
     // Fetch the SigningProvider for the given pubkey and always include private keys. This should only be called by signing code.
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(const CPubKey& pubkey) const;
+    bool GetLIP007Key(const CPubKey& pubkey, CKey& key) const override;
     // Fetch the SigningProvider for a given index and optionally include private keys. Called by the above functions.
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(int32_t index, bool include_private = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 

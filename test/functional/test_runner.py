@@ -78,6 +78,21 @@ TEST_FRAMEWORK_MODULES = [
 ]
 
 EXTENDED_SCRIPTS = [
+    'feature_lip005_escrow.py --descriptors --offer-selection',
+    'feature_lip005_escrow.py --descriptors --account-boundaries',
+    'feature_lip005_escrow.py --descriptors --history-boundaries',
+    'feature_lip005_escrow.py --descriptors --wallet-reorg',
+    'feature_lip005_escrow.py --descriptors --peg-boundaries',
+    'feature_lip005_escrow.py --descriptors --pruned-retirement',
+    'feature_lip005_escrow.py --descriptors --multi-payouts',
+    'feature_lip005_escrow.py --descriptors --mweb-funding',
+    'feature_lip005_escrow.py --descriptors --final-withdrawal dust',
+    'feature_lip005_escrow.py --descriptors --final-withdrawal relay',
+    'feature_lip005_escrow.py --descriptors --full-payout',
+    'feature_lip005_escrow.py --descriptors --multi-account-payout',
+    'feature_lip005_escrow.py --descriptors --retirement',
+    'feature_lip005_escrow.py --descriptors --wallet-drain',
+    'feature_lip005_escrow.py --descriptors',
     # These tests are not run by default.
     # Longest test should go first, to favor running tests in parallel
     'mweb_weight.py',
@@ -385,6 +400,9 @@ BASE_SCRIPTS = [
     'p2p_i2p_ports.py',
     'p2p_i2p_sessions.py',
     'feature_config_args.py',
+    'feature_lip005_deployment.py',
+    'feature_lip005_pruning.py --descriptors',
+    'feature_lip005_pruning.py --descriptors --delayed-activation',
     'feature_presegwit_node_upgrade.py',
     'feature_settings.py',
     'rpc_getdescriptorinfo.py',
@@ -567,7 +585,7 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
     result = unittest.TextTestRunner(verbosity=1, failfast=True).run(test_framework_tests)
     if not result.wasSuccessful():
         logging.debug("Early exiting after failure in TestFramework unit tests")
-        sys.exit(False)
+        sys.exit(1)
 
     tests_dir = src_dir + '/test/functional/'
 

@@ -5,6 +5,7 @@
 
 #include <script/standard.h>
 
+#include <consensus/lip005.h>
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <pubkey.h>
@@ -58,6 +59,7 @@ std::string GetTxnOutputType(TxoutType t)
     case TxoutType::WITNESS_MWEB_PEGIN: return "witness_mweb_pegin";
     case TxoutType::WITNESS_MWEB_HOGADDR: return "witness_mweb_hogaddr";
     case TxoutType::WITNESS_UNKNOWN: return "witness_unknown";
+    case TxoutType::DRIVECHAIN: return "drivechain";
     } // no default case, so the compiler can warn about missing cases
     assert(false);
 }
@@ -211,6 +213,11 @@ TxoutType Solver(const CScript& scriptPubKey, std::vector<std::vector<unsigned c
         return TxoutType::NONSTANDARD;
     }
 
+    if (const auto registration = lip005::DecodeTreasury(scriptPubKey)) {
+        vSolutionsRet.emplace_back(registration->begin(), registration->end());
+        return TxoutType::DRIVECHAIN;
+    }
+
     // Provably prunable, data-carrying output
     //
     // So long as script passes the IsUnspendable() test and all but the first
@@ -293,6 +300,7 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         return true;
     }
     case TxoutType::MULTISIG:
+    case TxoutType::DRIVECHAIN:
     case TxoutType::NULL_DATA:
     case TxoutType::NONSTANDARD:
 	case TxoutType::WITNESS_MWEB_PEGIN:

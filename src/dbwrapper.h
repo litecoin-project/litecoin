@@ -189,6 +189,7 @@ public:
 
 class CDBWrapper
 {
+    friend class ScopedSyncWriteFailure; // Test-only LevelDB adapter.
     friend const std::vector<unsigned char>& dbwrapper_private::GetObfuscateKey(const CDBWrapper &w);
 private:
     //! custom environment this database is using (may be nullptr in case of default environment)

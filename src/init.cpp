@@ -18,6 +18,7 @@
 #include <blockfilter.h>
 #include <chain.h>
 #include <chainparams.h>
+#include <clientversion.h>
 #include <consensus/amount.h>
 #include <deploymentstatus.h>
 #include <fs.h>
@@ -42,6 +43,8 @@
 #include <node/chainstate.h>
 #include <node/context.h>
 #include <node/interface_ui.h>
+#include <node/lip007_service.h>
+#include <node/lip007_transport.h>
 #include <node/mempool_args.h>
 #include <node/mempool_persist_args.h>
 #include <node/miner.h>
@@ -89,6 +92,7 @@
 #include <fstream>
 #include <functional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -196,6 +200,7 @@ static fs::path GetPidFile(const ArgsManager& args)
 
 void Interrupt(NodeContext& node)
 {
+    if (node.sidechain_transport) node.sidechain_transport->Interrupt();
     InterruptHTTPServer();
     InterruptHTTPRPC();
     InterruptRPC();
@@ -228,6 +233,7 @@ void Shutdown(NodeContext& node)
     util::ThreadRename("shutoff");
     if (node.mempool) node.mempool->AddTransactionsUpdated(1);
 
+    node.sidechain_transport.reset();
     StopHTTPRPC();
     StopREST();
     StopRPC();
@@ -324,6 +330,7 @@ void Shutdown(NodeContext& node)
     node.kernel.reset();
     node.mempool.reset();
     node.fee_estimator.reset();
+    node.sidechain.reset();
     node.chainman.reset();
     node.scheduler.reset();
 
@@ -397,9 +404,11 @@ void SetupServerArgs(ArgsManager& argsman)
     const auto defaultBaseParams = CreateBaseChainParams(CBaseChainParams::MAIN);
     const auto testnetBaseParams = CreateBaseChainParams(CBaseChainParams::TESTNET);
     const auto regtestBaseParams = CreateBaseChainParams(CBaseChainParams::REGTEST);
-    const auto defaultChainParams = CreateChainParams(argsman, CBaseChainParams::MAIN);
-    const auto testnetChainParams = CreateChainParams(argsman, CBaseChainParams::TESTNET);
-    const auto regtestChainParams = CreateChainParams(argsman, CBaseChainParams::REGTEST);
+    // Help defaults must not apply regtest overrides to other networks when argsman is reused.
+    const ArgsManager defaults;
+    const auto defaultChainParams = CreateChainParams(defaults, CBaseChainParams::MAIN);
+    const auto testnetChainParams = CreateChainParams(defaults, CBaseChainParams::TESTNET);
+    const auto regtestChainParams = CreateChainParams(defaults, CBaseChainParams::REGTEST);
 
     // Hidden Options
     std::vector<std::string> hidden_args = {
@@ -411,6 +420,12 @@ void SetupServerArgs(ArgsManager& argsman)
 #if HAVE_SYSTEM
     argsman.AddArg("-alertnotify=<cmd>", "Execute command when an alert is raised (%s in cmd is replaced by message)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #endif
+    argsman.AddArg("-lip007bind=<endpoint>", "Listen for LIP007 peers on one explicit IPv4:port or [IPv6]:port (requires -lip007registration, default: disabled)",
+                   ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-lip007connect=<endpoint>", "Connect directly to a LIP007 peer at IPv4:port or [IPv6]:port (up to 8, requires -lip007registration, default: none)",
+                   ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-lip007registration=<hex>", "Run the configured LIP007 sidechain for one wire-order registration ID (currently regtest only)",
+                   ArgsManager::DISALLOW_NEGATION | ArgsManager::DISALLOW_ELISION | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-assumevalid=<hex>", strprintf("If this block is in the chain assume that it and its ancestors are valid and potentially skip their script verification (0 to verify all, default: %s, testnet: %s)", defaultChainParams->GetConsensus().defaultAssumeValid.GetHex(), testnetChainParams->GetConsensus().defaultAssumeValid.GetHex()), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-blocksdir=<dir>", "Specify directory to hold blocks subdirectory for *.dat files (default: <datadir>)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-fastprune", "Use smaller block files and lower minimum prune height for testing purposes", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
@@ -439,7 +454,7 @@ void SetupServerArgs(ArgsManager& argsman)
             "Warning: Reverting this setting requires re-downloading the entire blockchain. "
             "(default: 0 = disable pruning blocks, 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB)", MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex", "Rebuild chain state and block index from the blk*.dat files on disk. This will also rebuild active optional indexes.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-reindex-chainstate", "Rebuild chain state from the currently indexed blocks. When in pruning mode or if blocks on disk might be corrupted, use full -reindex instead. Deactivate all optional indexes before running this.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-reindex-chainstate", "Rebuild chain state from the currently indexed blocks. Blocks marked invalid remain excluded. Use full -reindex if earlier rules rejected blocks that are now valid, if pruning is enabled, or if blocks on disk might be corrupted. Deactivate all optional indexes before running this.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-settings=<file>", strprintf("Specify path to dynamic settings data file. Can be disabled with -nosettings. File is written at runtime and not meant to be edited by users (use %s instead for custom settings). Relative paths will be prefixed by datadir location. (default: %s)", BITCOIN_CONF_FILENAME, BITCOIN_SETTINGS_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
     argsman.AddArg("-startupnotify=<cmd>", "Execute command on startup.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -947,7 +962,30 @@ bool AppInitParameterInteraction(const ArgsManager& args, bool use_syscall_sandb
     fCheckBlockIndex = args.GetBoolArg("-checkblockindex", chainparams.DefaultConsistencyChecks());
     fCheckpointsEnabled = args.GetBoolArg("-checkpoints", DEFAULT_CHECKPOINTS_ENABLED);
 
+    try {
+        if (!lip007::ParseEndpoints(args).Empty() && !args.IsArgSet("-lip007registration")) {
+            return InitError(Untranslated("-lip007bind and -lip007connect require -lip007registration"));
+        }
+    } catch (const std::invalid_argument& error) {
+        return InitError(Untranslated(error.what()));
+    }
+    if (args.IsArgSet("-lip007registration")) {
+        // Startup only requires a configured deployment. The service checks the
+        // selected branch and registration before making the sidechain eligible.
+        if (!lip007::ConfiguredProfile(chainparams)) {
+            return InitError(Untranslated("-lip007registration requires a configured LIP005 deployment and LIP007 network profile"));
+        }
+        const auto id = args.GetArg("-lip007registration", "");
+        if (args.GetArgs("-lip007registration").size() != 1 ||
+            id.size() != 64 || !IsHex(id) || id.find_first_of("ABCDEF") != std::string::npos) {
+            return InitError(Untranslated("-lip007registration requires one 32-byte lowercase wire-order ID"));
+        }
+    }
     hashAssumeValid = uint256S(args.GetArg("-assumevalid", chainparams.GetConsensus().defaultAssumeValid.GetHex()));
+    if (chainparams.GetConsensus().LIP005TrackingHeight() && !hashAssumeValid.IsNull()) {
+        LogPrintf("LIP005 requires full historical validation. Overriding -assumevalid with 0.\n");
+        hashAssumeValid.SetNull();
+    }
 
     if (args.IsArgSet("-minimumchainwork")) {
         const std::string minChainWorkStr = args.GetArg("-minimumchainwork", "");
@@ -1798,6 +1836,25 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info,
         return false;
     }
 
+    if (args.IsArgSet("-lip007registration")) {
+        try {
+            const auto profile = lip007::ConfiguredProfile(chainparams);
+            if (!profile) return InitError(Untranslated("No LIP007 profile configured for this deployment"));
+            node.sidechain = std::make_shared<lip007::Service>(args.GetDataDirBase(), *profile,
+                                                               uint256{ParseHex(args.GetArg("-lip007registration", ""))});
+            {
+                LOCK(cs_main);
+                node.sidechain->Refresh(chainman, GetTime(), /*initializing=*/true);
+            }
+            const auto endpoints = lip007::ParseEndpoints(args);
+            if (!endpoints.Empty()) {
+                node.sidechain_transport = std::make_shared<lip007::Transport>(chainman, *node.sidechain, endpoints);
+            }
+        } catch (const std::exception& e) {
+            return InitError(Untranslated(strprintf("LIP007 initialization failed: %s", e.what())));
+        }
+    }
+
     // ********************************************************* Step 13: finished
 
     // At this point, the RPC is "started", but still in warmup, which means it
@@ -1808,7 +1865,15 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info,
     // If we do not do this, RPC's view of the best block will be height=0 and
     // hash=0x0. This will lead to erroroneous responses for things like
     // waitforblockheight.
-    RPCNotifyBlockChange(WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
+    const CBlockIndex* rpc_tip;
+    {
+        // Loading an existing tip need not call UpdateTip. Seed the mining
+        // long-poll hash before the first getblocktemplate request can wait.
+        LOCK2(chainman.GetMutex(), g_best_block_mutex);
+        rpc_tip = chainman.ActiveTip();
+        if (rpc_tip) g_best_block = rpc_tip->GetBlockHash();
+    }
+    RPCNotifyBlockChange(rpc_tip);
     SetRPCWarmupFinished();
 
     uiInterface.InitMessage(_("Done loading").translated);
